@@ -444,6 +444,47 @@ if "$RIME" --emit-asm "$TMP_P7/stack_args.rime" > "$TMP_P7/stack_args.s" 2>/dev/
 else
     fail "native stack arguments match C backend"
 fi
+cat > "$TMP_P7/aggregates.rime" <<'EOF'
+struct Point {
+    x: i32
+    y: i32
+}
+struct Pair {
+    a: i64
+    b: i64
+}
+fn make(a: i32, b: i32) -> Point {
+    return Point { x: a, y: b }
+}
+fn sum(p: Point) -> i32 {
+    return p.x + p.y
+}
+fn swap(p: Pair) -> Pair {
+    return Pair { a: p.b, b: p.a }
+}
+pub fn main() -> i32 {
+    let p = make(3, 4)
+    println(sum(p))
+    let q = swap(Pair { a: 10, b: 20 })
+    println(q.a)
+    println(q.b)
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/aggregates.rime" > "$TMP_P7/aggregates.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/aggregates.s" -o "$TMP_P7/aggregates_native" 2>/dev/null \
+   && [ "$("$TMP_P7/aggregates_native")" = "$("$RIME" run "$TMP_P7/aggregates.rime")" ]; then
+    pass "native aggregate arguments and returns match C backend"
+else
+    fail "native aggregate arguments and returns match C backend"
+fi
+if "$RIME" --emit-asm tests/integration/adts_match.rime > "$TMP_P7/adts.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/adts.s" -o "$TMP_P7/adts_native" 2>/dev/null \
+   && [ "$("$TMP_P7/adts_native")" = "$("$RIME" run tests/integration/adts_match.rime)" ]; then
+    pass "native adts_match matches C backend"
+else
+    fail "native adts_match matches C backend"
+fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

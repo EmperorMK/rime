@@ -58,14 +58,23 @@ a growing subset of the C backend:
   overflow on the stack), and a `main` wrapper.
 - Local aggregates: structs, enums, `Option` and `Result` with the same layout
   as the C backend, field/Option/Result/enum-payload projections, literals,
-  enum tags, Option/Result constructors and checks, and byte-exact aggregate
-  copies between locals.
-- Not yet supported: by-value aggregate arguments and returns, regions,
-  concurrency (tasks, channels, atomics, spawn). Unsupported programs fail
-  with a codegen diagnostic instead of miscompiling.
-- Verified by differential tests against the C backend for `hello`,
-  `arith_control`, floats, `str` values/equality/calls and stack arguments
-  (`tests/run_tests.sh`).
+  enum tags, Option/Result constructors and checks, byte-exact aggregate
+  copies between locals, width-correct field loads/stores, and by-value
+  aggregate arguments and returns classified per System V (aggregates up to
+  16 bytes in INTEGER/SSE registers).
+- Not yet supported: by-value aggregates larger than 16 bytes (MEMORY class),
+  aggregate arguments that would spill to the stack, regions, concurrency
+  (tasks, channels, atomics, spawn). Unsupported programs fail with a codegen
+  diagnostic instead of miscompiling.
+- Verified by differential tests against the C backend in `tests/run_tests.sh`
+  (`hello`, `arith_control`, `adts_match`, floats, `str` values/equality/calls,
+  stack arguments, struct arguments and returns). Running all
+  `tests/integration/*.rime` programs through `--emit-asm` matches the C
+  backend for `hello`, `arith_control`, `comptime`, `extern_c`, `mir_opt` and
+  `adts_match`; the rest decline because they need aggregates larger than 16
+  bytes or address-of (`option_result_try`, `structs_enums`, `generics_traits`)
+  or regions/concurrency/module runtime (`channel_atomic`, `scope_spawn`,
+  `regions_drop`, `ownership_disjoint`, `modules_stdlib`).
 
 ## Platform and environment
 

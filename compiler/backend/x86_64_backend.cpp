@@ -213,6 +213,100 @@ private:
         return k == TypeKind::Unit || k == TypeKind::Str || is_integer(k);
     }
 
+    struct AbiPart {
+        bool sse = false;
+        int offset = 0;
+    };
+
+    static bool is_aggregate_kind(TypeKind k) {
+        return k == TypeKind::Struct || k == TypeKind::Enum ||
+               k == TypeKind::Option || k == TypeKind::Result;
+    }
+
+    // System V classification of small aggregates (<= 16 bytes): each eightbyte
+    // is passed in a general-purpose register (INTEGER) or an xmm register (SSE).
+    bool classify_aggregate(TypeId t, std::vector<AbiPart>& parts) {
+        uint32_t size = layouts_.of(t).size;
+        if (size > 16) return false;
+        int n = static_cast<int>((size + 7) / 8);
+        if (n == 0) n = 1;
+        std::vector<bool> has_int(static_cast<size_t>(n), false);
+        std::vector<bool> has_sse(static_cast<size_t>(n), false);
+        if (!collect_leaf_classes(t, 0, has_int, has_sse, 0)) return false;
+        parts.clear();
+        for (int i = 0; i < n; ++i) {
+            const bool sse = has_sse[static_cast<size_t>(i)] && !has_int[static_cast<size_t>(i)];
+            parts.push_back({sse, i * 8});
+        }
+        return true;
+    }
+
+    bool collect_leaf_classes(TypeId t, int base, std::vector<bool>& has_int,
+                               std::vector<bool>& has_sse, int depth) {
+        if (depth > 32) return false;
+        const auto& ti = sem_.types[t];
+        auto mark_int = [&](int off) {
+            int eb = off / 8;
+            if (eb < 0 || eb >= static_cast<int>(has_int.size())) return false;
+            has_int[static_cast<size_t>(eb)] = true;
+            return true;
+        };
+        auto mark_sse = [&](int off) {
+            int eb = off / 8;
+            if (eb < 0 || eb >= static_cast<int>(has_sse.size())) return false;
+            has_sse[static_cast<size_t>(eb)] = true;
+            return true;
+        };
+        switch (ti.kind) {
+            case TypeKind::F32: case TypeKind::F64:
+                return mark_sse(base);
+            case TypeKind::Bool: case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
+            case TypeKind::I64: case TypeKind::Isize: case TypeKind::U8: case TypeKind::U16:
+            case TypeKind::U32: case TypeKind::U64: case TypeKind::Usize: case TypeKind::Char:
+                return mark_int(base);
+            case TypeKind::Str:
+                return mark_int(base) && mark_int(base + 8);
+            case TypeKind::Struct: {
+                const auto& st = sem_.structs[ti.decl_id];
+                for (const auto& f : st.fields) {
+                    if (!collect_leaf_classes(f.type_id,
+                                               base + static_cast<int>(layouts_.field_offset(t, f.name)),
+                                               has_int, has_sse, depth + 1))
+                        return false;
+                }
+                return true;
+            }
+            case TypeKind::Enum: {
+                const auto& en = sem_.enums[ti.decl_id];
+                if (!mark_int(base)) return false;
+                if (!en.has_payload) return true;
+                int uoff = static_cast<int>(layouts_.enum_payload_offset(t, ""));
+                for (const auto& v : en.variants) {
+                    if (v.payload_type == kInvalidId) continue;
+                    if (!collect_leaf_classes(v.payload_type, base + uoff, has_int, has_sse, depth + 1))
+                        return false;
+                }
+                return true;
+            }
+            case TypeKind::Option: {
+                if (!mark_int(base)) return false;
+                if (ti.elem_type != sem_.unit_type())
+                    return collect_leaf_classes(ti.elem_type,
+                                                 base + static_cast<int>(layouts_.option_value_offset(t)),
+                                                 has_int, has_sse, depth + 1);
+                return true;
+            }
+            case TypeKind::Result: {
+                if (!mark_int(base)) return false;
+                int doff = base + static_cast<int>(layouts_.result_data_offset(t));
+                if (!collect_leaf_classes(ti.elem_type, doff, has_int, has_sse, depth + 1)) return false;
+                return collect_leaf_classes(ti.err_type, doff, has_int, has_sse, depth + 1);
+            }
+            default:
+                return false;
+        }
+    }
+
     void allocate_slots() {
         slot_.assign(fn_.locals.size(), 0);
         int off = 0;
@@ -239,8 +333,10 @@ private:
             if (!bb.alive) continue;
             if (bb.term.kind == MirTermKind::Call) {
                 size_t slots = 0;
-                for (const MirOperand& arg : bb.term.args)
-                    slots += (kind(arg.type_id) == TypeKind::Str) ? 2 : 1;
+                for (const MirOperand& arg : bb.term.args) {
+                    if (is_aggregate_kind(kind(arg.type_id))) slots += 2;
+                    else slots += (kind(arg.type_id) == TypeKind::Str) ? 2 : 1;
+                }
                 max_arg_slots = std::max(max_arg_slots, slots);
             }
         }
@@ -270,6 +366,32 @@ private:
                     text_ << "    mov" << sfx << " " << soff << "(%rbp), %xmm0\n";
                     text_ << "    mov" << sfx << " %xmm0, " << mem(slot_[lid]) << "\n";
                     ++stack_idx;
+                }
+                continue;
+            }
+            if (!is_integer(k) && k != TypeKind::Unit && k != TypeKind::Str) {
+                std::vector<AbiPart> parts;
+                if (!classify_aggregate(fn_.locals[lid].type_id, parts)) {
+                    fail("native backend: aggregate parameters larger than 16 bytes are not supported yet");
+                    return;
+                }
+                for (const AbiPart& part : parts) {
+                    const int dst = slot_[lid] + part.offset;
+                    if (part.sse) {
+                        if (xreg >= 8) {
+                            fail("native backend: too many float parameters");
+                            return;
+                        }
+                        text_ << "    movsd %xmm" << xreg << ", " << mem(dst) << "\n";
+                        ++xreg;
+                    } else {
+                        if (reg >= 6) {
+                            fail("native backend: too many parameters");
+                            return;
+                        }
+                        text_ << "    movq " << kArgRegs64[reg] << ", " << mem(dst) << "\n";
+                        ++reg;
+                    }
                 }
                 continue;
             }
@@ -508,6 +630,10 @@ private:
                 text_ << "    movq $" << lbl << "_len, %rdx\n";
                 return true;
             }
+            case MirConstKind::EnumUnitTag:
+                text_ << "    movabsq $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
+                      << ", %rax\n";
+                return true;
             default:
                 return fail("native backend: unsupported constant");
         }
@@ -554,6 +680,34 @@ private:
         return std::to_string(off) + (via_ptr ? "(%r11)" : "(%rbp)");
     }
 
+    // Width-aware scalar load/store: aggregate fields can be narrower than the
+    // 8-byte slot, so loading or storing 8 bytes would touch neighbouring data.
+    void load_scalar_at(int off, bool via_ptr, TypeKind k) {
+        switch (k) {
+            case TypeKind::I8: text_ << "    movsbq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+            case TypeKind::I16: text_ << "    movswq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+            case TypeKind::I32: text_ << "    movslq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+            case TypeKind::U8: case TypeKind::Bool:
+                text_ << "    movzbq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+            case TypeKind::U16: text_ << "    movzwq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+            case TypeKind::U32: case TypeKind::Char:
+                text_ << "    movl " << mem_at(off, via_ptr) << ", %eax\n"; break;
+            default: text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n"; break;
+        }
+    }
+
+    void store_scalar_at(int off, bool via_ptr, TypeKind k) {
+        switch (k) {
+            case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool:
+                text_ << "    movb %al, " << mem_at(off, via_ptr) << "\n"; break;
+            case TypeKind::I16: case TypeKind::U16:
+                text_ << "    movw %ax, " << mem_at(off, via_ptr) << "\n"; break;
+            case TypeKind::I32: case TypeKind::U32: case TypeKind::Char:
+                text_ << "    movl %eax, " << mem_at(off, via_ptr) << "\n"; break;
+            default: text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n"; break;
+        }
+    }
+
     bool load_place(const MirPlace& p) {
         int off = 0;
         TypeId t = 0;
@@ -570,10 +724,14 @@ private:
                   << mem_at(off, via_ptr) << ", %xmm0\n";
             return true;
         }
+        if (k == TypeKind::Enum && !sem_.enums[sem_.types[t].decl_id].has_payload) {
+            text_ << "    movl " << mem_at(off, via_ptr) << ", %eax\n";
+            return true;
+        }
         if (!is_integer(k) && k != TypeKind::Unit) {
             return fail("native backend: aggregate value load is not supported yet");
         }
-        text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
+        load_scalar_at(off, via_ptr, k);
         return true;
     }
 
@@ -593,10 +751,14 @@ private:
             text_ << "    movq %rdx, " << mem_at(off + 8, via_ptr) << "\n";
             return true;
         }
+        if (k == TypeKind::Enum && !sem_.enums[sem_.types[t].decl_id].has_payload) {
+            text_ << "    movl %eax, " << mem_at(off, via_ptr) << "\n";
+            return true;
+        }
         if (!is_integer(k) && k != TypeKind::Unit) {
             return fail("native backend: aggregate value store is not supported yet");
         }
-        text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
+        store_scalar_at(off, via_ptr, k);
         return true;
     }
 
@@ -625,7 +787,7 @@ private:
                     if (!is_integer(kind(ft))) return fail("native backend: only scalar struct fields are supported yet");
                     if (!eval_operand(fi.value)) return false;
                     int foff = off + static_cast<int>(layouts_.field_offset(t, fi.name));
-                    text_ << "    movq %rax, " << mem_at(foff, via_ptr) << "\n";
+                    store_scalar_at(foff, via_ptr, kind(ft));
                 }
                 return true;
             }
@@ -637,7 +799,7 @@ private:
                     if (!is_integer(kind(v.payload_type))) return fail("native backend: only scalar enum payloads are supported yet");
                     if (!eval_operand(rv.a)) return false;
                     int poff = off + static_cast<int>(layouts_.enum_payload_offset(t, "v_" + v.name));
-                    text_ << "    movq %rax, " << mem_at(poff, via_ptr) << "\n";
+                    store_scalar_at(poff, via_ptr, kind(v.payload_type));
                 }
                 return true;
             }
@@ -647,7 +809,7 @@ private:
                 if (et != sem_.unit_type()) {
                     if (!is_integer(kind(et))) return fail("native backend: only scalar option values are supported yet");
                     if (!eval_operand(rv.a)) return false;
-                    text_ << "    movq %rax, " << mem_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr) << "\n";
+                    store_scalar_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr, kind(et));
                 }
                 return true;
             }
@@ -659,7 +821,7 @@ private:
                 if (pt != sem_.unit_type()) {
                     if (!is_integer(kind(pt))) return fail("native backend: only scalar result values are supported yet");
                     if (!eval_operand(rv.a)) return false;
-                    text_ << "    movq %rax, " << mem_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr) << "\n";
+                    store_scalar_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr, kind(pt));
                 }
                 return true;
             }
@@ -914,6 +1076,40 @@ private:
                         } else {
                             return fail("native backend: unsupported str return value");
                         }
+                    } else if (is_aggregate_kind(kind(t.ret_val.type_id))) {
+                        std::vector<AbiPart> parts;
+                        if (!classify_aggregate(t.ret_val.type_id, parts))
+                            return fail("native backend: aggregate return values larger than 16 bytes are not supported yet");
+                        int int_idx = 0;
+                        int sse_idx = 0;
+                        if (t.ret_val.kind == MirOperandKind::Const &&
+                            (t.ret_val.constant.kind == MirConstKind::EnumUnitTag ||
+                             t.ret_val.constant.kind == MirConstKind::OptionNone)) {
+                            const MirConst& c = t.ret_val.constant;
+                            int64_t tag = 0;
+                            if (c.kind == MirConstKind::EnumUnitTag)
+                                tag = sem_.enums[c.enum_idx].variants[c.variant_idx].tag;
+                            text_ << "    xorl %eax, %eax\n";
+                            text_ << "    xorl %edx, %edx\n";
+                            text_ << "    xorpd %xmm0, %xmm0\n";
+                            text_ << "    xorpd %xmm1, %xmm1\n";
+                            if (tag != 0) text_ << "    movq $" << tag << ", %rax\n";
+                        } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
+                                   t.ret_val.place.proj.empty()) {
+                            LocalId lid = t.ret_val.place.local;
+                            for (const AbiPart& part : parts) {
+                                if (part.sse) {
+                                    text_ << "    movsd " << mem(slot_[lid] + part.offset) << ", %xmm" << sse_idx << "\n";
+                                    ++sse_idx;
+                                } else {
+                                    text_ << "    movq " << mem(slot_[lid] + part.offset) << ", "
+                                          << (int_idx == 0 ? "%rax" : "%rdx") << "\n";
+                                    ++int_idx;
+                                }
+                            }
+                        } else {
+                            return fail("native backend: unsupported aggregate return value");
+                        }
                     } else if (!eval_operand(t.ret_val)) return false;
                 }
                 text_ << "    jmp " << ret_label() << "\n";
@@ -969,6 +1165,40 @@ private:
                                 stack_order.push_back(static_cast<int>(staged.size()) - 1);
                             }
                         }
+                    } else if (is_aggregate_kind(ak)) {
+                        std::vector<AbiPart> parts;
+                        if (!classify_aggregate(arg.type_id, parts))
+                            return fail("native backend: aggregate arguments larger than 16 bytes are not supported yet");
+                        for (const AbiPart& part : parts) {
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            if (arg.kind == MirOperandKind::Const &&
+                                (arg.constant.kind == MirConstKind::EnumUnitTag ||
+                                 arg.constant.kind == MirConstKind::OptionNone)) {
+                                int64_t val = 0;
+                                if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
+                                    val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
+                                text_ << "    movq $" << val << ", " << mem(off) << "\n";
+                            } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+                                       arg.place.proj.empty()) {
+                                LocalId lid = arg.place.local;
+                                text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                                text_ << "    movq %rax, " << mem(off) << "\n";
+                            } else {
+                                return fail("native backend: unsupported aggregate call argument");
+                            }
+                            if (part.sse) {
+                                if (xregs_used >= 8)
+                                    return fail("native backend: aggregate argument would spill to the stack");
+                                staged.push_back({off, xregs_used, 4});
+                                ++xregs_used;
+                            } else {
+                                if (regs_used >= 6)
+                                    return fail("native backend: aggregate argument would spill to the stack");
+                                staged.push_back({off, regs_used, 0});
+                                ++regs_used;
+                            }
+                        }
                     } else {
                         if (!eval_operand(arg)) return false;
                         int off = scratch_ + scratch_slots * 8;
@@ -1007,10 +1237,28 @@ private:
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
-                    TypeKind rk = kind(fn_.locals[t.call_dest.local].type_id);
+                    TypeId dest_tid = fn_.locals[t.call_dest.local].type_id;
+                    TypeKind rk = kind(dest_tid);
                     if (is_float(rk)) {
                         text_ << "    mov" << (rk == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
                               << mem(slot_[t.call_dest.local]) << "\n";
+                    } else if (is_aggregate_kind(rk)) {
+                        std::vector<AbiPart> parts;
+                        if (!classify_aggregate(dest_tid, parts))
+                            return fail("native backend: aggregate return values larger than 16 bytes are not supported yet");
+                        int int_idx = 0;
+                        int sse_idx = 0;
+                        for (const AbiPart& part : parts) {
+                            if (part.sse) {
+                                text_ << "    movsd %xmm" << sse_idx << ", "
+                                      << mem(slot_[t.call_dest.local] + part.offset) << "\n";
+                                ++sse_idx;
+                            } else {
+                                text_ << "    movq " << (int_idx == 0 ? "%rax" : "%rdx") << ", "
+                                      << mem(slot_[t.call_dest.local] + part.offset) << "\n";
+                                ++int_idx;
+                            }
+                        }
                     } else {
                         text_ << "    movq %rax, " << mem(slot_[t.call_dest.local]) << "\n";
                         if (rk == TypeKind::Str)
