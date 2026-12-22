@@ -151,3 +151,16 @@ programs in `tests/integration` (medians of 3 runs):
 Per-program peaks: build RSS 23.8-32.9 MB. This confirms that the bootstrap C
 compiler dominates build time and that Rime's own compilation cost is a small
 fraction of a build.
+
+## C bootstrap compiler: gcc vs tcc (2026-12-22)
+
+Timing `rime build --release --cc <compiler>` over `tests/integration` (one run
+per program, wall clock):
+
+- gcc: 14 programs, 677 ms total, **48 ms average**
+- tcc 0.9.27: 12 programs, 113 ms total, **9 ms average** (~5.3x faster)
+
+tcc fails on the two concurrency programs (`channel_atomic`, `scope_spawn`)
+because it does not implement the C11 `__atomic_*` builtins
+(`__ATOMIC_SEQ_CST` / `__ATOMIC_RELEASE` are undeclared). For the 12 programs
+both compilers built, the binaries produced identical output and exit codes.
