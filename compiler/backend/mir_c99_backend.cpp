@@ -98,6 +98,58 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
+        out_ << "typedef struct { int64_t argc; char** argv; } rime_args;\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_args_len(rime_args* a) { return a ? a->argc : 0; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_args_get(rime_args* a, int64_t i, rime_str* out) {\n";
+        out_ << "    if (!a || i < 0 || i >= a->argc) return false;\n";
+        out_ << "    const char* s = a->argv[i];\n";
+        out_ << "    out->ptr = s;\n";
+        out_ << "    out->len = strlen(s);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_stdin_read_line(rime_str* out) {\n";
+        out_ << "    static char* buf = NULL;\n";
+        out_ << "    static size_t cap = 0;\n";
+        out_ << "    size_t len = 0;\n";
+        out_ << "    int c;\n";
+        out_ << "    while ((c = fgetc(stdin)) != EOF && c != '\\n') {\n";
+        out_ << "        if (len + 2 > cap) {\n";
+        out_ << "            size_t ncap = cap ? cap * 2 : 256;\n";
+        out_ << "            char* nb = (char*)realloc(buf, ncap);\n";
+        out_ << "            if (!nb) abort();\n";
+        out_ << "            buf = nb;\n";
+        out_ << "            cap = ncap;\n";
+        out_ << "        }\n";
+        out_ << "        buf[len++] = (char)c;\n";
+        out_ << "    }\n";
+        out_ << "    if (c == EOF && len == 0) return false;\n";
+        out_ << "    if (len > 0 && buf[len - 1] == '\\r') len--;\n";
+        out_ << "    if (!buf) { buf = (char*)malloc(1); if (!buf) abort(); cap = 1; }\n";
+        out_ << "    buf[len] = '\\0';\n";
+        out_ << "    out->ptr = buf;\n";
+        out_ << "    out->len = len;\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_stdin_read_all(void) {\n";
+        out_ << "    static char* buf = NULL;\n";
+        out_ << "    static size_t cap = 0;\n";
+        out_ << "    size_t len = 0;\n";
+        out_ << "    int c;\n";
+        out_ << "    while ((c = fgetc(stdin)) != EOF) {\n";
+        out_ << "        if (len + 2 > cap) {\n";
+        out_ << "            size_t ncap = cap ? cap * 2 : 256;\n";
+        out_ << "            char* nb = (char*)realloc(buf, ncap);\n";
+        out_ << "            if (!nb) abort();\n";
+        out_ << "            buf = nb;\n";
+        out_ << "            cap = ncap;\n";
+        out_ << "        }\n";
+        out_ << "        buf[len++] = (char)c;\n";
+        out_ << "    }\n";
+        out_ << "    if (!buf) { buf = (char*)malloc(1); if (!buf) abort(); cap = 1; }\n";
+        out_ << "    buf[len] = '\\0';\n";
+        out_ << "    rime_str r = {buf, len};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -190,11 +242,23 @@ public:
         // Entry wrapper
         if (!library_ && mir_.entry_fn_idx != kInvalidMirId && mir_.entry_fn_idx < sem_.functions.size()) {
             const auto& msig = sem_.functions[mir_.entry_fn_idx];
-            out_ << "int main(void) {\n";
-            if (msig.ret_type == sem_.unit_type()) {
-                out_ << "    " << msig.c_name << "();\n    return 0;\n";
+            const bool takes_args = msig.param_types.size() == 1 &&
+                                     sem_.types[msig.param_types[0]].kind == TypeKind::Args;
+            if (takes_args) {
+                out_ << "int main(int argc, char** argv) {\n";
+                out_ << "    rime_args _rime_args = {(int64_t)argc, argv};\n";
+                if (msig.ret_type == sem_.unit_type()) {
+                    out_ << "    " << msig.c_name << "(&_rime_args);\n    return 0;\n";
+                } else {
+                    out_ << "    return (int)" << msig.c_name << "(&_rime_args);\n";
+                }
             } else {
-                out_ << "    return (int)" << msig.c_name << "();\n";
+                out_ << "int main(void) {\n";
+                if (msig.ret_type == sem_.unit_type()) {
+                    out_ << "    " << msig.c_name << "();\n    return 0;\n";
+                } else {
+                    out_ << "    return (int)" << msig.c_name << "();\n";
+                }
             }
             out_ << "}\n";
         }
@@ -218,13 +282,16 @@ private:
         return k != MirRvalueKind::RegionNew &&
                k != MirRvalueKind::StructLit &&
                k != MirRvalueKind::ScopeNew &&
-               k != MirRvalueKind::ScopeIsCancelled;
+               k != MirRvalueKind::ScopeIsCancelled &&
+               k != MirRvalueKind::StdinReadLine &&
+               k != MirRvalueKind::StdinReadAll;
     }
 
     static bool rvalue_uses_b(MirRvalueKind k) {
         return k == MirRvalueKind::Binary ||
                k == MirRvalueKind::ChanSend ||
-               k == MirRvalueKind::AtomicAdd;
+               k == MirRvalueKind::AtomicAdd ||
+               k == MirRvalueKind::ArgsGet;
     }
 
     void emit_concurrency_runtime() {
@@ -828,6 +895,27 @@ private:
                              << ", (int64_t)(" << fmt_op(rv.b) << "));\n";
                         break;
                     }
+                    case MirRvalueKind::ArgsLen:
+                        out_ << "    " << lhs_s << " = rime_args_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::ArgsGet: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    { rime_str _rv; if (rime_args_get(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", &_rv)) { " << lhs_s << " = (" << ti.c_name
+                             << "){.is_some = true, .value = _rv}; } else { " << lhs_s << " = ("
+                             << ti.c_name << "){.is_some = false}; } }\n";
+                        break;
+                    }
+                    case MirRvalueKind::StdinReadLine: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    { rime_str _rv; if (rime_stdin_read_line(&_rv)) { " << lhs_s
+                             << " = (" << ti.c_name << "){.is_some = true, .value = _rv}; } else { "
+                             << lhs_s << " = (" << ti.c_name << "){.is_some = false}; } }\n";
+                        break;
+                    }
+                    case MirRvalueKind::StdinReadAll:
+                        out_ << "    " << lhs_s << " = rime_stdin_read_all();\n";
+                        break;
                 }
                 break;
             }

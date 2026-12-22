@@ -1135,6 +1135,39 @@ private:
             return assign_to_temp(std::move(rv), sem_.i64_type());
         }
 
+        if (rc.kind == CallKind::ArgsLen) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::ArgsLen;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = sem_.i64_type();
+            return assign_to_temp(std::move(rv), sem_.i64_type());
+        }
+
+        if (rc.kind == CallKind::ArgsGet) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::ArgsGet;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::BuiltinReadLine) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::StdinReadLine;
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::BuiltinReadAll) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::StdinReadAll;
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
         // Direct call terminator
         const auto& sig = sem_.functions[rc.target_id];
         std::vector<MirOperand> args;

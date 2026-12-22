@@ -215,6 +215,24 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::ArgsLen:
+            os << "args_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::ArgsGet:
+            os << "args_get(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StdinReadLine:
+            os << "stdin_read_line()";
+            break;
+        case MirRvalueKind::StdinReadAll:
+            os << "stdin_read_all()";
+            break;
     }
 }
 

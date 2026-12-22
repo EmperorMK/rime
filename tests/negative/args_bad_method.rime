@@ -1,0 +1,4 @@
+pub fn main(args: Args) -> i32 {
+    println(args.count())
+    return 0
+}

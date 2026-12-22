@@ -1,0 +1,16 @@
+// Command-line arguments: `main(args: Args)` receives argv.
+// With no arguments, len() is 1 (the program path) and get(1) is None.
+fn show(args: Args, index: i64) -> str {
+    return match args.get(index) {
+        Some(v) => v
+        None => "none"
+    }
+}
+
+pub fn main(args: Args) -> i32 {
+    println(args.len())
+    println(show(args, 1))
+    println(show(args, -1))
+    println(show(args, args.len()))
+    return 0
+}

@@ -315,9 +315,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::vector<std::string> program_args;
+    bool args_separator = false;
     for (int i = arg_start; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "-o" && i + 1 < argc) {
+        if (args_separator) {
+            program_args.push_back(a);
+            continue;
+        }
+        if (a == "--") {
+            args_separator = true;
+        } else if (a == "-o" && i + 1 < argc) {
             out_path = argv[++i];
         } else if (a == "--release") {
             profile = rime::OptProfile::Release;
@@ -349,6 +357,17 @@ int main(int argc, char** argv) {
         std::cerr << "error: --lib and --shared are mutually exclusive\n";
         return 1;
     }
+    if (!program_args.empty() && cmd != "run") {
+        std::cerr << "error: program arguments after '--' require 'rime run'\n";
+        return 1;
+    }
+    std::string program_args_suffix;
+    for (const auto& pa : program_args) program_args_suffix += " " + shell_quote(pa);
+    auto run_binary = [&](const std::string& bin) -> int {
+        int run_rc = std::system((shell_quote(bin) + program_args_suffix).c_str());
+        if (run_rc == -1) return 1;
+        return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+    };
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";
         return 1;
@@ -457,9 +476,7 @@ int main(int argc, char** argv) {
             if (fs::exists(out_path) && read_file(cache_hash_file, cached_hash) && cached_hash == build_hash) {
                 if (show_stats) std::cerr << "cache: hit (" << build_hash << ")\n";
                 if (cmd == "run") {
-                    int run_rc = std::system(shell_quote(out_path).c_str());
-                    if (run_rc == -1) return 1;
-                    return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                    return run_binary(out_path);
                 }
                 return 0;
             }
@@ -473,9 +490,7 @@ int main(int argc, char** argv) {
                 if (fs::is_regular_file(entry, ec)) {
                     if (cmd == "run" && !manifest.found) {
                         fs::last_write_time(entry, fs::file_time_type::clock::now(), ec);
-                        int run_rc = std::system(shell_quote(entry).c_str());
-                        if (run_rc == -1) return 1;
-                        return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                        return run_binary(entry);
                     }
                     if (shared_cache_fetch(shared_dir, build_hash, out_path)) {
                         if (manifest.found) {
@@ -487,9 +502,7 @@ int main(int argc, char** argv) {
                             write_file(cache_hash_file, build_hash);
                         }
                         if (cmd == "run") {
-                            int run_rc = std::system(shell_quote(out_path).c_str());
-                            if (run_rc == -1) return 1;
-                            return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                            return run_binary(out_path);
                         }
                         return 0;
                     }
@@ -795,10 +808,9 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "run") {
-        int run_rc = std::system(shell_quote(bin_path.string()).c_str());
+        int rc = run_binary(bin_path.string());
         if (!manifest.found) fs::remove_all(work_dir);
-        if (run_rc == -1) return 1;
-        return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+        return rc;
     }
 
     fs::remove_all(work_dir);

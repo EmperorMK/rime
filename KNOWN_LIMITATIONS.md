@@ -12,7 +12,9 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.
 - **No dynamic containers or slices:** no `Vec`, `Map`, `String`, arrays, or
-  slices; `str` is the only string type and comes from literals.
+  slices; `str` is the only string type. `str` values come from literals, the
+  built-in `read_line()`/`read_all()` stdin readers (backed by runtime buffers,
+  valid until the next call), and the `Args` handle passed to `main`.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`

@@ -129,6 +129,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::RegionRef:
         case TypeKind::Channel:
         case TypeKind::AtomicI64:
+        case TypeKind::Args:
             return true;
         case TypeKind::Task:
             return false;
@@ -178,6 +179,7 @@ void Resolver::register_builtins() {
     add(TypeKind::F32, "f32", "float");         // 15
     add(TypeKind::F64, "f64", "double");        // 16
     add(TypeKind::AtomicI64, "AtomicI64", "rime_atomic_i64*"); // 17
+    add(TypeKind::Args, "Args", "rime_args*");                 // 18
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -915,6 +917,18 @@ SemanticInfo Resolver::analyze() {
     collect_declarations();
     for (auto& ci : sem_.consts) check_const(ci);
 
+    auto mit = sem_.fn_by_name.find("main");
+    if (mit != sem_.fn_by_name.end()) {
+        const auto& msig = sem_.functions[mit->second];
+        bool ok = msig.param_types.empty() ||
+                  (msig.param_types.size() == 1 &&
+                   sem_.types[msig.param_types[0]].kind == TypeKind::Args);
+        if (!ok) {
+            diags_.error("E0238", "main expects 0 parameters or a single 'Args' parameter",
+                         ast_.nodes[msig.decl_node].span);
+        }
+    }
+
     // Worklist loop: checking a function may instantiate generic functions, pushing more indices!
     for (size_t i = 0; i < pending_fn_checks_.size(); ++i) {
         check_fn_body(pending_fn_checks_[i]);
@@ -1278,6 +1292,23 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "AtomicI64 supports '.load()', '.store(val)', and '.add(delta)'", callee.name);
             return 0;
         }
+        // Check Args `.len()`, `.get(index)`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Args) {
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::ArgsLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "get" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(sem_.str_type());
+                cur_meta().calls[id] = {CallKind::ArgsGet, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            diags_.error("E0506", "Args supports '.len()' and '.get(index)'", callee.name);
+            return 0;
+        }
         return check_method_call(id, callee.a, member, raw_args, n.span);
     }
 
@@ -1298,6 +1329,27 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {ck, kInvalidId, 0, sem_.unit_type()};
         cur_meta().node_types[id] = sem_.unit_type();
         return sem_.unit_type();
+    }
+
+    // Built-in stdin reading
+    if (fname == "read_line") {
+        if (!raw_args.empty()) {
+            diags_.error("E0231", "'read_line' expects no arguments", n.span);
+            return 0;
+        }
+        TypeId opt_t = get_or_create_option(sem_.str_type());
+        cur_meta().calls[id] = {CallKind::BuiltinReadLine, kInvalidId, 0, opt_t};
+        cur_meta().node_types[id] = opt_t;
+        return opt_t;
+    }
+    if (fname == "read_all") {
+        if (!raw_args.empty()) {
+            diags_.error("E0231", "'read_all' expects no arguments", n.span);
+            return 0;
+        }
+        cur_meta().calls[id] = {CallKind::BuiltinReadAll, kInvalidId, 0, sem_.str_type()};
+        cur_meta().node_types[id] = sem_.str_type();
+        return sem_.str_type();
     }
 
     // Built-in Option/Result constructors

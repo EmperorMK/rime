@@ -29,6 +29,7 @@ enum class TypeKind : uint8_t {
     Task,      // Task<s, T> bound to generative lexical ScopeExpr NodeId
     Channel,   // Channel<T> bounded thread-safe MPMC queue handle
     AtomicI64, // AtomicI64 lock-free atomic counter handle
+    Args,      // command-line arguments handle
     TypeParam,
 };
 
@@ -121,6 +122,10 @@ enum class CallKind : uint8_t {
     AtomicLoad,       // a.load() -> i64
     AtomicStore,      // a.store(val) -> ()
     AtomicAdd,        // a.add(delta) -> i64
+    ArgsLen,          // args.len() -> i64
+    ArgsGet,          // args.get(i) -> str?
+    BuiltinReadLine, // read_line() -> str?
+    BuiltinReadAll,  // read_all() -> str
 };
 
 struct ResolvedCall {

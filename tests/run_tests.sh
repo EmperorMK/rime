@@ -74,6 +74,7 @@ run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
+run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -90,6 +91,7 @@ run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME_SAN"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME_SAN"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME_SAN"
+run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -116,6 +118,8 @@ run_negative "circular_import"       tests/negative/circular_import.rime       "
 run_negative "extern_bad_abi"        tests/negative/extern_bad_abi.rime        "E0143" "$RIME_SAN"
 run_negative "extern_with_body"      tests/negative/extern_with_body.rime      "E0144" "$RIME_SAN"
 run_negative "extern_generic"        tests/negative/extern_generic.rime        "E0207" "$RIME_SAN"
+run_negative "args_bad_method"       tests/negative/args_bad_method.rime       "E0506" "$RIME_SAN"
+run_negative "main_bad_param"        tests/negative/main_bad_param.rime        "E0238" "$RIME_SAN"
 
 echo "=== Adversarial memory-safety tests (build/rime-san ASan+UBSan) ==="
 run_negative "use_after_move"          tests/adversarial_memory/use_after_move.rime          "E0401" "$RIME_SAN"
@@ -767,7 +771,86 @@ else
 fi
 
 echo "=== Strict C portability checks ==="
-for t in hello channel_atomic scope_spawn modules_stdlib; do
+echo "=== CLI argv and stdin tests ==="
+ARGS_OUT="$($RIME run tests/integration/cli_args.rime -- alpha beta)"
+if [ "$ARGS_OUT" = $'3\nalpha\nnone\nnone' ]; then
+    pass "run forwards program arguments after --"
+else
+    fail "run forwards program arguments after -- (got [$ARGS_OUT])"
+fi
+ARGS_NATIVE_OUT="$($RIME run tests/integration/cli_args.rime --native -- alpha beta)"
+if [ "$ARGS_NATIVE_OUT" = "$ARGS_OUT" ]; then
+    pass "native run forwards program arguments after --"
+else
+    fail "native run forwards program arguments after -- (got [$ARGS_NATIVE_OUT])"
+fi
+if "$RIME" build tests/integration/cli_args.rime -- alpha 2>/dev/null; then
+    fail "build rejects program arguments after --"
+else
+    pass "build rejects program arguments after --"
+fi
+cat > "$TMP_P7/stdin_lines.rime" <<'RIME_EOF'
+pub fn main() -> i32 {
+    var more = true
+    while more {
+        match read_line() {
+            Some(line) => println(line)
+            None => more = false
+        }
+    }
+    return 0
+}
+RIME_EOF
+STDIN_EXPECTED=$'one\ntwo\n\nthree'
+STDIN_INPUT=$'one\ntwo\r\n\nthree'
+STDIN_OUT="$(printf '%s' "$STDIN_INPUT" | "$RIME" run "$TMP_P7/stdin_lines.rime")"
+if [ "$STDIN_OUT" = "$STDIN_EXPECTED" ]; then
+    pass "read_line strips newlines and CR and reports EOF"
+else
+    fail "read_line strips newlines and CR and reports EOF (got [$STDIN_OUT])"
+fi
+STDIN_NATIVE_OUT="$(printf '%s' "$STDIN_INPUT" | "$RIME" run "$TMP_P7/stdin_lines.rime" --native)"
+if [ "$STDIN_NATIVE_OUT" = "$STDIN_EXPECTED" ]; then
+    pass "native read_line matches C backend"
+else
+    fail "native read_line matches C backend (got [$STDIN_NATIVE_OUT])"
+fi
+cat > "$TMP_P7/stdin_all.rime" <<'RIME_EOF'
+pub fn main() -> i32 {
+    let all = read_all()
+    println(all)
+    return 0
+}
+RIME_EOF
+STDIN_ALL_OUT="$(printf 'a\nb\nc' | "$RIME" run "$TMP_P7/stdin_all.rime")"
+if [ "$STDIN_ALL_OUT" = $'a\nb\nc' ]; then
+    pass "read_all returns all stdin"
+else
+    fail "read_all returns all stdin (got [$STDIN_ALL_OUT])"
+fi
+STDIN_ALL_NATIVE_OUT="$(printf 'a\nb\nc' | "$RIME" run "$TMP_P7/stdin_all.rime" --native)"
+if [ "$STDIN_ALL_NATIVE_OUT" = $'a\nb\nc' ]; then
+    pass "native read_all matches C backend"
+else
+    fail "native read_all matches C backend (got [$STDIN_ALL_NATIVE_OUT])"
+fi
+STDIN_EMPTY_OUT="$(printf '' | "$RIME" run "$TMP_P7/stdin_lines.rime")"
+if [ -z "$STDIN_EMPTY_OUT" ]; then
+    pass "read_line returns None on empty stdin"
+else
+    fail "read_line returns None on empty stdin (got [$STDIN_EMPTY_OUT])"
+fi
+
+if "$RIME" --emit-c "$TMP_P7/stdin_lines.rime" > "$TMP_P7/stdin_lines.c" 2>/dev/null \
+   && gcc -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/stdin_lines.c" \
+          -o "$TMP_P7/stdin_lines_strict" 2>/dev/null \
+   && [ "$(printf 'x\ny\n' | "$TMP_P7/stdin_lines_strict")" = $'x\ny' ]; then
+    pass "strict C (gcc -pedantic -Werror) stdin runtime"
+else
+    fail "strict C (gcc -pedantic -Werror) stdin runtime"
+fi
+
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

@@ -125,6 +125,10 @@ enum class MirRvalueKind : uint8_t {
     AtomicNew,
     AtomicLoad,
     AtomicAdd,
+    ArgsLen,
+    ArgsGet,
+    StdinReadLine,
+    StdinReadAll,
 };
 
 struct MirFieldInit {

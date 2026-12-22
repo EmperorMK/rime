@@ -37,6 +37,8 @@ bool is_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::AtomicNew:
         case MirRvalueKind::AtomicLoad:
         case MirRvalueKind::AtomicAdd:
+        case MirRvalueKind::StdinReadLine:
+        case MirRvalueKind::StdinReadAll:
             return false;
         case MirRvalueKind::Binary:
             // Avoid eliminating potentially trapping integer div/mod
@@ -51,13 +53,16 @@ bool rvalue_uses_a(MirRvalueKind k) {
     return k != MirRvalueKind::RegionNew &&
            k != MirRvalueKind::StructLit &&
            k != MirRvalueKind::ScopeNew &&
-           k != MirRvalueKind::ScopeIsCancelled;
+           k != MirRvalueKind::ScopeIsCancelled &&
+           k != MirRvalueKind::StdinReadLine &&
+           k != MirRvalueKind::StdinReadAll;
 }
 
 bool rvalue_uses_b(MirRvalueKind k) {
     return k == MirRvalueKind::Binary ||
            k == MirRvalueKind::ChanSend ||
-           k == MirRvalueKind::AtomicAdd;
+           k == MirRvalueKind::AtomicAdd ||
+           k == MirRvalueKind::ArgsGet;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {

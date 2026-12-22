@@ -48,7 +48,8 @@ uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; 
 
 bool is_pointer_local_kind(TypeKind k) {
     return k == TypeKind::RegionRef || k == TypeKind::Error ||
-           k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task;
+           k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task ||
+           k == TypeKind::Args;
 }
 
 bool is_aggregate_type_kind(TypeKind k) {
@@ -801,14 +802,15 @@ private:
         for (const MirLocal& loc : fn_.locals) {
             TypeKind k = kind(loc.type_id);
             if (k == TypeKind::RegionRef || k == TypeKind::Task || k == TypeKind::Channel ||
-                k == TypeKind::AtomicI64 ||
+                k == TypeKind::AtomicI64 || k == TypeKind::Args ||
                 (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
                 // Region reference / arena handle / concurrency handle: a pointer
                 // (or a rime_scope value for concurrent scopes).
             } else {
                 switch (k) {
                     case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
-                    case TypeKind::AtomicI64: case TypeKind::TypeParam: case TypeKind::Error:
+                    case TypeKind::AtomicI64: case TypeKind::Args: case TypeKind::TypeParam:
+                    case TypeKind::Error:
                         fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
                         return;
                     default:
@@ -1050,6 +1052,63 @@ private:
                     if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
                     for (int i = 0; i < 32; i += 8)
                         text_ << "    movq $0, " << mem_at(off + i, via_ptr) << "\n";
+                    return true;
+                }
+                if (st.rhs.kind == MirRvalueKind::StdinReadLine) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(t).size);
+                    const int voff = static_cast<int>(layouts_.option_value_offset(t));
+                    if (via_ptr) {
+                        text_ << "    movq %r11, " << mem(scratch_) << "\n";
+                        zero_range(off, size, true);
+                    } else {
+                        zero_range(off, size, false);
+                    }
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    leaq " << (off + voff) << "(%r11), %rdi\n";
+                    } else {
+                        text_ << "    leaq " << mem(off + voff) << ", %rdi\n";
+                    }
+                    text_ << "    call .Lrime_stdin_read_line\n";
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    movb %al, " << off << "(%r11)\n";
+                    } else {
+                        text_ << "    movb %al, " << mem(off) << "\n";
+                    }
+                    return true;
+                }
+                if (st.rhs.kind == MirRvalueKind::ArgsGet) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(t).size);
+                    const int voff = static_cast<int>(layouts_.option_value_offset(t));
+                    if (via_ptr) {
+                        text_ << "    movq %r11, " << mem(scratch_) << "\n";
+                        zero_range(off, size, true);
+                    } else {
+                        zero_range(off, size, false);
+                    }
+                    if (!eval_operand(st.rhs.a)) return false;
+                    text_ << "    movq %rax, " << mem(scratch_ + 8) << "\n";
+                    if (!eval_operand(st.rhs.b)) return false;
+                    text_ << "    movq %rax, %rsi\n";
+                    text_ << "    movq " << mem(scratch_ + 8) << ", %rdi\n";
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    leaq " << (off + voff) << "(%r11), %rdx\n";
+                    } else {
+                        text_ << "    leaq " << mem(off + voff) << ", %rdx\n";
+                    }
+                    text_ << "    call .Lrime_args_get\n";
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    movb %al, " << off << "(%r11)\n";
+                    } else {
+                        text_ << "    movb %al, " << mem(off) << "\n";
+                    }
                     return true;
                 }
                 if (st.rhs.kind == MirRvalueKind::ChanRecv) {
@@ -1420,6 +1479,13 @@ private:
             case MirRvalueKind::AtomicLoad:
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq (%rax), %rax\n";
+                return true;
+            case MirRvalueKind::ArgsLen:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq (%rax), %rax\n";
+                return true;
+            case MirRvalueKind::StdinReadAll:
+                text_ << "    call .Lrime_stdin_read_all\n";
                 return true;
             case MirRvalueKind::AtomicAdd:
                 if (!eval_operand(rv.a)) return false;
@@ -2429,11 +2495,20 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
 
     if (mir.entry_fn_idx != kInvalidMirId) {
         const FnSig& main_sig = sem.functions[mir.entry_fn_idx];
+        const bool takes_args = main_sig.param_types.size() == 1 &&
+                                 sem.types[main_sig.param_types[0]].kind == TypeKind::Args;
         text << "    .globl main\n";
         text << "    .type main, @function\n";
         text << "main:\n";
         text << "    pushq %rbp\n";
         text << "    movq %rsp, %rbp\n";
+        if (takes_args) {
+            text << "    leaq .Lrime_args(%rip), %rax\n";
+            text << "    movslq %edi, %rcx\n";
+            text << "    movq %rcx, (%rax)\n";
+            text << "    movq %rsi, 8(%rax)\n";
+            text << "    movq %rax, %rdi\n";
+        }
         text << "    call " << main_sig.c_name << "\n";
         text << "    leave\n";
         text << "    ret\n";
@@ -2518,7 +2593,107 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    popq %rbp\n";
     text << "    ret\n";
 
+    // Args and stdin runtime.
+    text << "    .section .bss\n";
+    text << "    .p2align 3\n";
+    text << ".Lrime_args:\n";
+    text << "    .zero 16\n";
+    text << ".Lrime_line_buf:\n";
+    text << "    .zero 8\n";
+    text << ".Lrime_line_cap:\n";
+    text << "    .zero 8\n";
+    text << ".Lrime_all_buf:\n";
+    text << "    .zero 8\n";
+    text << ".Lrime_all_cap:\n";
+    text << "    .zero 8\n";
+    text << "    .section .text\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_args_get:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_args_get_none\n";
+    text << "    testq %rsi, %rsi\n";
+    text << "    js .Lrime_args_get_none\n";
+    text << "    cmpq (%rdi), %rsi\n";
+    text << "    jge .Lrime_args_get_none\n";
+    text << "    movq 8(%rdi), %rcx\n";
+    text << "    movq (%rcx,%rsi,8), %rdi\n";
+    text << "    movq %rdi, (%rdx)\n";
+    text << "    xorq %rax, %rax\n";
+    text << ".Lrime_args_get_len:\n";
+    text << "    cmpb $0, (%rdi,%rax)\n";
+    text << "    je .Lrime_args_get_done\n";
+    text << "    incq %rax\n";
+    text << "    jmp .Lrime_args_get_len\n";
+    text << ".Lrime_args_get_done:\n";
+    text << "    movq %rax, 8(%rdx)\n";
+    text << "    movl $1, %eax\n";
+    text << "    ret\n";
+    text << ".Lrime_args_get_none:\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_stdin_read_line:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    leaq .Lrime_line_buf(%rip), %rdi\n";
+    text << "    leaq .Lrime_line_cap(%rip), %rsi\n";
+    text << "    movq stdin@GOTPCREL(%rip), %rax\n";
+    text << "    movq (%rax), %rdx\n";
+    text << "    call getline@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jle .Lrime_stdin_read_line_none\n";
+    text << "    movq .Lrime_line_buf(%rip), %rcx\n";
+    text << "    cmpb $10, -1(%rcx,%rax)\n";
+    text << "    jne .Lrime_stdin_read_line_cr\n";
+    text << "    decq %rax\n";
+    text << ".Lrime_stdin_read_line_cr:\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jle .Lrime_stdin_read_line_store\n";
+    text << "    cmpb $13, -1(%rcx,%rax)\n";
+    text << "    jne .Lrime_stdin_read_line_store\n";
+    text << "    decq %rax\n";
+    text << ".Lrime_stdin_read_line_store:\n";
+    text << "    movb $0, (%rcx,%rax)\n";
+    text << "    movq %rcx, (%rbx)\n";
+    text << "    movq %rax, 8(%rbx)\n";
+    text << "    movl $1, %eax\n";
+    text << "    jmp .Lrime_stdin_read_line_done\n";
+    text << ".Lrime_stdin_read_line_none:\n";
+    text << "    xorl %eax, %eax\n";
+    text << ".Lrime_stdin_read_line_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_stdin_read_all:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    subq $16, %rsp\n";
+    text << "    leaq .Lrime_all_buf(%rip), %rdi\n";
+    text << "    leaq .Lrime_all_cap(%rip), %rsi\n";
+    text << "    movl $-1, %edx\n";
+    text << "    movq stdin@GOTPCREL(%rip), %rax\n";
+    text << "    movq (%rax), %rcx\n";
+    text << "    call getdelim@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    js .Lrime_stdin_read_all_empty\n";
+    text << "    movq %rax, %r8\n";
+    text << "    movq .Lrime_all_buf(%rip), %rax\n";
+    text << "    movq %r8, %rdx\n";
+    text << "    jmp .Lrime_stdin_read_all_done\n";
+    text << ".Lrime_stdin_read_all_empty:\n";
+    text << "    leaq .Lrime_empty(%rip), %rax\n";
+    text << "    xorl %edx, %edx\n";
+    text << ".Lrime_stdin_read_all_done:\n";
+    text << "    leave\n";
+    text << "    ret\n";
+
     text << "    .section .rodata\n";
+    text << ".Lrime_empty: .string \"\"\n";
     text << ".Lfmt_i64: .string \"%lld\"\n";
     text << ".Lfmt_i64_nl: .string \"%lld\\n\"\n";
     text << ".Lfmt_u64: .string \"%llu\"\n";
