@@ -241,31 +241,38 @@ private:
         text_ << "    pushq %rbp\n";
         text_ << "    movq %rsp, %rbp\n";
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
-        for (size_t i = 0; i < fn_.param_locals.size(); ++i) {
-            LocalId lid = fn_.param_locals[i];
-            if (i >= 6) {
-                fail("native backend: more than 6 parameters");
-                return;
-            }
+        size_t reg = 0;
+        for (LocalId lid : fn_.param_locals) {
             TypeKind k = kind(fn_.locals[lid].type_id);
             if (k == TypeKind::Str) {
-                fail("native backend: str parameters are not supported yet");
+                if (reg + 2 > 6) {
+                    fail("native backend: too many parameters");
+                    return;
+                }
+                text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
+                text_ << "    movq " << kArgRegs64[reg + 1] << ", " << mem(slot_[lid] + 8) << "\n";
+                reg += 2;
+                continue;
+            }
+            if (reg >= 6) {
+                fail("native backend: more than 6 parameters");
                 return;
             }
             switch (k) {
                 case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
-                    text_ << "    movslq " << kArgRegs32[i] << ", %rax\n";
+                    text_ << "    movslq " << kArgRegs32[reg] << ", %rax\n";
                     text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
                     break;
                 case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
                 case TypeKind::Bool: case TypeKind::Char:
-                    text_ << "    movl " << kArgRegs32[i] << ", %eax\n";
+                    text_ << "    movl " << kArgRegs32[reg] << ", %eax\n";
                     text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
                     break;
                 default:
-                    text_ << "    movq " << kArgRegs64[i] << ", " << mem(slot_[lid]) << "\n";
+                    text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
                     break;
             }
+            ++reg;
         }
     }
 
@@ -706,24 +713,59 @@ private:
                 text_ << "    jmp " << bb_label(t.else_target) << "\n";
                 return true;
             case MirTermKind::Return:
-                if (t.has_ret_val && !eval_operand(t.ret_val)) return false;
+                if (t.has_ret_val) {
+                    if (kind(t.ret_val.type_id) == TypeKind::Str) {
+                        if (t.ret_val.kind == MirOperandKind::Const && t.ret_val.constant.kind == MirConstKind::Str) {
+                            std::string lbl = str_label_for(t.ret_val.constant.text);
+                            text_ << "    leaq " << lbl << "(%rip), %rax\n";
+                            text_ << "    movq $" << lbl << "_len, %rdx\n";
+                        } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) && t.ret_val.place.proj.empty()) {
+                            LocalId lid = t.ret_val.place.local;
+                            text_ << "    movq " << mem(slot_[lid]) << ", %rax\n";
+                            text_ << "    movq " << mem(slot_[lid] + 8) << ", %rdx\n";
+                        } else {
+                            return fail("native backend: unsupported str return value");
+                        }
+                    } else if (!eval_operand(t.ret_val)) return false;
+                }
                 text_ << "    jmp " << ret_label() << "\n";
                 return true;
             case MirTermKind::Call: {
-                if (t.args.size() > 6) return fail("native backend: more than 6 call arguments");
-                for (size_t i = 0; i < t.args.size(); ++i) {
-                    if (!eval_operand(t.args[i])) return false;
-                    text_ << "    movq %rax, " << mem(scratch_ + static_cast<int>(i) * 8) << "\n";
+                int total = 0;
+                for (const MirOperand& arg : t.args) {
+                    if (kind(arg.type_id) == TypeKind::Str) {
+                        if (arg.kind == MirOperandKind::Const && arg.constant.kind == MirConstKind::Str) {
+                            std::string lbl = str_label_for(arg.constant.text);
+                            text_ << "    leaq " << lbl << "(%rip), %rax\n";
+                            text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
+                            text_ << "    movq $" << lbl << "_len, " << mem(scratch_ + (total + 1) * 8) << "\n";
+                        } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) && arg.place.proj.empty()) {
+                            LocalId lid = arg.place.local;
+                            text_ << "    movq " << mem(slot_[lid]) << ", %rax\n";
+                            text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
+                            text_ << "    movq " << mem(slot_[lid] + 8) << ", %rax\n";
+                            text_ << "    movq %rax, " << mem(scratch_ + (total + 1) * 8) << "\n";
+                        } else {
+                            return fail("native backend: unsupported str call argument");
+                        }
+                        total += 2;
+                    } else {
+                        if (!eval_operand(arg)) return false;
+                        text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
+                        ++total;
+                    }
                 }
-                for (size_t i = 0; i < t.args.size(); ++i)
-                    text_ << "    movq " << mem(scratch_ + static_cast<int>(i) * 8) << ", "
-                          << kArgRegs64[i] << "\n";
+                if (total > 6) return fail("native backend: more than 6 call arguments");
+                for (int i = 0; i < total; ++i)
+                    text_ << "    movq " << mem(scratch_ + i * 8) << ", " << kArgRegs64[i] << "\n";
                 const FnSig& sig = sem_.functions[t.fn_idx];
                 text_ << "    call " << sig.c_name << (sig.is_extern ? "@PLT" : "") << "\n";
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
                     text_ << "    movq %rax, " << mem(slot_[t.call_dest.local]) << "\n";
+                    if (kind(fn_.locals[t.call_dest.local].type_id) == TypeKind::Str)
+                        text_ << "    movq %rdx, " << mem(slot_[t.call_dest.local] + 8) << "\n";
                 }
                 if (t.target != kInvalidMirId) text_ << "    jmp " << bb_label(t.target) << "\n";
                 return true;
@@ -741,6 +783,7 @@ private:
         std::string lbl = ".Lstr" + std::to_string(str_counter_++);
         str_labels_.emplace(raw, lbl);
         rodata_ << lbl << ": .string " << raw << "\n";
+        rodata_ << ".set " << lbl << "_len, . - " << lbl << " - 1\n";
         return lbl;
     }
 
