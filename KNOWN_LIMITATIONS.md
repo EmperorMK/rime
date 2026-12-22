@@ -64,19 +64,20 @@ a growing subset of the C backend:
   16 bytes in INTEGER/SSE registers, larger ones on the stack with a hidden
   return pointer), and `inout` parameters (passed as a pointer in one integer
   register or stack slot).
-- Not yet supported: regions, concurrency (tasks, channels, atomics, spawn).
+- Regions: `region r { ... }` arenas with the C backend's chunk layout
+  (`{void* head}`, 4096-byte minimum chunks, 16-byte alignment, native
+  `.Lrime_arena_alloc`/`.Lrime_arena_free` assembly), `Ref<r, T>`
+  locals/parameters, `r.alloc`, `p.read()`/`p.write()`, and `Drop` calls.
+- Not yet supported: concurrency (tasks, channels, atomics, spawn).
   Unsupported programs fail with a codegen diagnostic instead of miscompiling.
 - Verified by differential tests against the C backend in `tests/run_tests.sh`
   (`hello`, `arith_control`, `adts_match`, `structs_enums`, `generics_traits`,
-  `option_result_try`, floats, `str` values/equality/calls, stack arguments,
-  struct arguments and returns, large aggregate arguments and returns,
-  `inout`, float and str aggregate fields). Running all
-  `tests/integration/*.rime` programs through `--emit-asm` matches the C
-  backend for `hello`, `arith_control`, `comptime`, `extern_c`, `mir_opt`,
-  `adts_match`, `structs_enums`, `generics_traits` and `option_result_try`;
-  the rest decline because they need regions/concurrency/module runtime
-  (`channel_atomic`, `scope_spawn`, `regions_drop`, `ownership_disjoint`,
-  `modules_stdlib`).
+  `option_result_try`, `modules_stdlib`, `ownership_disjoint`, `regions_drop`,
+  floats, `str` values/equality/calls, stack arguments, struct arguments and
+  returns, large aggregate arguments and returns, `inout`, float and str
+  aggregate fields). Running all `tests/integration/*.rime` programs through
+  `--emit-asm` matches the C backend for all except `channel_atomic` and
+  `scope_spawn`, which need the concurrency runtime.
 
 ## Platform and environment
 

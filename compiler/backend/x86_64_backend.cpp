@@ -316,13 +316,17 @@ private:
         int off = 0;
         for (const MirLocal& loc : fn_.locals) {
             TypeKind k = kind(loc.type_id);
-            switch (k) {
-                case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
-                case TypeKind::AtomicI64: case TypeKind::TypeParam: case TypeKind::Error:
-                    fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
-                    return;
-                default:
-                    break;
+            if (k == TypeKind::RegionRef || (k == TypeKind::Error && loc.is_arena)) {
+                // Region reference / arena handle: a pointer.
+            } else {
+                switch (k) {
+                    case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
+                    case TypeKind::AtomicI64: case TypeKind::TypeParam: case TypeKind::Error:
+                        fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
+                        return;
+                    default:
+                        break;
+                }
             }
             int sz = static_cast<int>(layouts_.of(loc.type_id).size);
             if (k == TypeKind::Str) sz = 16;
@@ -488,8 +492,14 @@ private:
     bool emit_stmt(const MirStmt& st) {
         switch (st.kind) {
             case MirStmtKind::Nop:
-            case MirStmtKind::Drop:
                 return true;
+            case MirStmtKind::Drop: {
+                if (st.drop_fn_idx == kInvalidMirId || st.drop_fn_idx >= sem_.functions.size())
+                    return true;
+                text_ << "    leaq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call " << sem_.functions[st.drop_fn_idx].c_name << "\n";
+                return true;
+            }
             case MirStmtKind::Assign: {
                 if (st.rhs.kind == MirRvalueKind::Use &&
                     (st.rhs.a.kind == MirOperandKind::Copy || st.rhs.a.kind == MirOperandKind::Move)) {
@@ -545,6 +555,22 @@ private:
                     st.rhs.kind == MirRvalueKind::ResultOk ||
                     st.rhs.kind == MirRvalueKind::ResultErr)
                     return emit_aggregate_assign(st.lhs, st.rhs);
+                if (st.rhs.kind == MirRvalueKind::RegionRead &&
+                    is_aggregate_kind(kind(st.rhs.type_id))) {
+                    if (!emit_addr_of_reg(st.lhs, "%r10")) return false;
+                    if (!load_pointer_reg(st.rhs.a, "%r11")) return false;
+                    const int size = static_cast<int>(layouts_.of(st.rhs.type_id).size);
+                    int i = 0;
+                    for (; i + 8 <= size; i += 8) {
+                        text_ << "    movq " << i << "(%r11), %rax\n";
+                        text_ << "    movq %rax, " << i << "(%r10)\n";
+                    }
+                    for (; i < size; ++i) {
+                        text_ << "    movb " << i << "(%r11), %al\n";
+                        text_ << "    movb %al, " << i << "(%r10)\n";
+                    }
+                    return true;
+                }
                 if (!emit_rvalue(st.rhs)) return false;
                 return store_lhs(st.lhs);
             }
@@ -567,6 +593,42 @@ private:
             }
             case MirStmtKind::Print:
                 return emit_print(st);
+            case MirStmtKind::RegionWrite: {
+                const TypeKind vk = kind(st.rhs.b.type_id);
+                const int size = (vk == TypeKind::Str) ? 16
+                    : static_cast<int>(layouts_.of(st.rhs.b.type_id).size);
+                if (is_aggregate_kind(vk)) {
+                    if (!load_pointer_reg(st.rhs.a, "%r11")) return false;
+                    if (!emit_addr_of_reg(st.rhs.b.place, "%r10")) return false;
+                    int i = 0;
+                    for (; i + 8 <= size; i += 8) {
+                        text_ << "    movq " << i << "(%r10), %rax\n";
+                        text_ << "    movq %rax, " << i << "(%r11)\n";
+                    }
+                    for (; i < size; ++i) {
+                        text_ << "    movb " << i << "(%r10), %al\n";
+                        text_ << "    movb %al, " << i << "(%r11)\n";
+                    }
+                    return true;
+                }
+                if (!eval_operand(st.rhs.b)) return false;
+                store_value_at(scratch_, false, vk);
+                if (!load_pointer_reg(st.rhs.a, "%r11")) return false;
+                int i = 0;
+                for (; i + 8 <= size; i += 8) {
+                    text_ << "    movq " << mem(scratch_ + i) << ", %rax\n";
+                    text_ << "    movq %rax, " << i << "(%r11)\n";
+                }
+                for (; i < size; ++i) {
+                    text_ << "    movb " << mem(scratch_ + i) << ", %al\n";
+                    text_ << "    movb %al, " << i << "(%r11)\n";
+                }
+                return true;
+            }
+            case MirStmtKind::RegionFree:
+                text_ << "    leaq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_arena_free\n";
+                return true;
             default:
                 return fail("native backend: unsupported statement");
         }
@@ -615,6 +677,53 @@ private:
             case MirRvalueKind::Cast: {
                 if (!eval_operand(rv.a)) return false;
                 return emit_cast(kind(rv.a.type_id), kind(rv.type_id));
+            }
+            case MirRvalueKind::RegionNew:
+                text_ << "    xorl %eax, %eax\n";
+                return true;
+            case MirRvalueKind::RegionAlloc: {
+                const TypeKind ek = kind(rv.a.type_id);
+                const int size = static_cast<int>(layouts_.of(rv.a.type_id).size);
+                const int dst_off = scratch_ + 8;
+                if (size > 0 && !is_aggregate_kind(ek)) {
+                    if (!eval_operand(rv.a)) return false;
+                    store_value_at(scratch_, false, ek);
+                }
+                text_ << "    leaq " << mem(slot_[rv.arena_local]) << ", %rdi\n";
+                text_ << "    movq $" << (size > 0 ? size : 1) << ", %rsi\n";
+                text_ << "    call .Lrime_arena_alloc\n";
+                text_ << "    movq %rax, " << mem(dst_off) << "\n";
+                if (size > 0) {
+                    text_ << "    movq %rax, %rdi\n";
+                    if (is_aggregate_kind(ek)) {
+                        if (rv.a.kind != MirOperandKind::Copy && rv.a.kind != MirOperandKind::Move)
+                            return fail("native backend: unsupported region alloc operand");
+                        if (!emit_addr_of_reg(rv.a.place, "%rsi")) return false;
+                    } else {
+                        text_ << "    leaq " << mem(scratch_) << ", %rsi\n";
+                    }
+                    text_ << "    movq $" << size << ", %rdx\n";
+                    text_ << "    call memcpy@PLT\n";
+                }
+                text_ << "    movq " << mem(dst_off) << ", %rax\n";
+                return true;
+            }
+            case MirRvalueKind::RegionRead: {
+                const TypeKind tk = kind(rv.type_id);
+                if (is_aggregate_kind(tk))
+                    return fail("native backend: aggregate region read must be handled by assignment");
+                if (!load_pointer_reg(rv.a, "%r11")) return false;
+                if (tk == TypeKind::Str) {
+                    text_ << "    movq 0(%r11), %rax\n";
+                    text_ << "    movq 8(%r11), %rdx\n";
+                    return true;
+                }
+                if (is_float(tk)) {
+                    text_ << "    mov" << (tk == TypeKind::F32 ? "ss" : "sd") << " 0(%r11), %xmm0\n";
+                    return true;
+                }
+                load_scalar_at(0, true, tk);
+                return true;
             }
             default:
                 return fail("native backend: unsupported rvalue");
@@ -678,16 +787,16 @@ private:
         }
     }
 
-    // Computes the address of a place into %rax.
-    bool emit_addr_of(const MirPlace& p) {
+    // Computes the address of a place into the given register.
+    bool emit_addr_of_reg(const MirPlace& p, const char* reg) {
         int off = slot_[p.local];
         TypeId t = fn_.locals[p.local].type_id;
         size_t i = 0;
         if (!p.proj.empty() && p.proj[0].kind == MirProjection::Kind::Deref) {
-            text_ << "    movq " << mem_at(off, false) << ", %rax\n";
+            text_ << "    movq " << mem_at(off, false) << ", " << reg << "\n";
             i = 1;
         } else {
-            text_ << "    leaq " << mem_at(off, false) << ", %rax\n";
+            text_ << "    leaq " << mem_at(off, false) << ", " << reg << "\n";
         }
         int add = 0;
         for (; i < p.proj.size(); ++i) {
@@ -717,7 +826,25 @@ private:
                     return fail("native backend: multiple derefs are not supported");
             }
         }
-        if (add != 0) text_ << "    addq $" << add << ", %rax\n";
+        if (add != 0) text_ << "    addq $" << add << ", " << reg << "\n";
+        return true;
+    }
+
+    // Computes the address of a place into %rax.
+    bool emit_addr_of(const MirPlace& p) {
+        return emit_addr_of_reg(p, "%rax");
+    }
+
+    // Loads the pointer value produced by an operand into the given register.
+    bool load_pointer_reg(const MirOperand& op, const char* reg) {
+        if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) {
+            int off = 0; TypeId t = 0; bool via_ptr = false;
+            if (!resolve_place(op.place, off, t, via_ptr)) return false;
+            text_ << "    movq " << mem_at(off, via_ptr) << ", " << reg << "\n";
+            return true;
+        }
+        if (!eval_operand(op)) return false;
+        text_ << "    movq %rax, " << reg << "\n";
         return true;
     }
 
@@ -823,6 +950,10 @@ private:
             text_ << "    movl " << mem_at(off, via_ptr) << ", %eax\n";
             return true;
         }
+        if (k == TypeKind::RegionRef || k == TypeKind::Error) {
+            text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
+            return true;
+        }
         if (!is_integer(k) && k != TypeKind::Unit) {
             return fail("native backend: aggregate value load is not supported yet");
         }
@@ -848,6 +979,10 @@ private:
         }
         if (k == TypeKind::Enum && !sem_.enums[sem_.types[t].decl_id].has_payload) {
             text_ << "    movl %eax, " << mem_at(off, via_ptr) << "\n";
+            return true;
+        }
+        if (k == TypeKind::RegionRef || k == TypeKind::Error) {
+            text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
             return true;
         }
         if (!is_integer(k) && k != TypeKind::Unit) {
@@ -1546,6 +1681,83 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         text << "    leave\n";
         text << "    ret\n";
     }
+
+    // Arena runtime: arena = { void* head }; chunk = { void* prev; size_t cap; size_t used; u8 data[]; }.
+    text << "    .p2align 4\n";
+    text << ".Lrime_arena_alloc:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    leaq 15(%rsi), %r12\n";
+    text << "    andq $-16, %r12\n";
+    text << "    testq %r12, %r12\n";
+    text << "    jne .Lrime_arena_alloc_aligned\n";
+    text << "    movq $16, %r12\n";
+    text << ".Lrime_arena_alloc_aligned:\n";
+    text << "    movq (%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lrime_arena_alloc_grow\n";
+    text << "    movq 8(%rax), %rcx\n";
+    text << "    subq 16(%rax), %rcx\n";
+    text << "    cmpq %r12, %rcx\n";
+    text << "    jae .Lrime_arena_alloc_fit\n";
+    text << ".Lrime_arena_alloc_grow:\n";
+    text << "    movq $4096, %r13\n";
+    text << "    cmpq %r13, %r12\n";
+    text << "    jbe .Lrime_arena_alloc_cap\n";
+    text << "    movq %r12, %r13\n";
+    text << ".Lrime_arena_alloc_cap:\n";
+    text << "    leaq 24(%r13), %rdi\n";
+    text << "    call malloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lrime_arena_alloc_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lrime_arena_alloc_ok:\n";
+    text << "    movq (%rbx), %rcx\n";
+    text << "    movq %rcx, (%rax)\n";
+    text << "    movq %r13, 8(%rax)\n";
+    text << "    movq $0, 16(%rax)\n";
+    text << "    movq %rax, (%rbx)\n";
+    text << ".Lrime_arena_alloc_fit:\n";
+    text << "    movq (%rbx), %rax\n";
+    text << "    movq 16(%rax), %rcx\n";
+    text << "    leaq 24(%rax), %rdx\n";
+    text << "    addq %rcx, %rdx\n";
+    text << "    addq %r12, %rcx\n";
+    text << "    movq %rcx, 16(%rax)\n";
+    text << "    movq %rdx, %rax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_arena_free:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_arena_free_done\n";
+    text << ".Lrime_arena_free_loop:\n";
+    text << "    movq (%rdi), %r12\n";
+    text << "    call free@PLT\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    jne .Lrime_arena_free_loop\n";
+    text << ".Lrime_arena_free_done:\n";
+    text << "    movq $0, (%rbx)\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
 
     text << "    .section .rodata\n";
     text << ".Lfmt_i64: .string \"%lld\"\n";
