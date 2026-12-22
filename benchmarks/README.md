@@ -1,6 +1,10 @@
 # Benchmarking Suite Directory
 
-Status: **Phase 0 — Protocol Defined (No benchmark results exist yet)**
+Status: **Programs restored after a workspace rollback.** The five workloads
+(`fib`, `primes`, `collatz`, `mandelbrot`, `match_eval`) live in
+`benchmarks/programs/` as `.rime`, `.c`, `.cpp`, `.go`, `.rs` and `.zig`
+sources. Recorded measurements and the honest conclusions are in
+`BENCHMARKS.md`. The container benchmark measurements are indicative only.
 
 ## Fairness & Reproducibility Protocol
 1. Never publish simulated, estimated, or extrapolated numbers.

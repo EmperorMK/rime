@@ -1,0 +1,26 @@
+pub enum Op {
+    Lit(i64)
+    Add
+    Mul
+}
+
+fn apply(op: Op, acc: i64) -> i64 {
+    return match op {
+        Op.Lit(v) => v
+        Op.Add => acc + 3
+        Op.Mul => acc * 2
+    }
+}
+
+pub fn main() -> i32 {
+    var acc: i64 = 0
+    var i: i64 = 0
+    while i < 500000 {
+        acc = apply(Op.Lit(i), acc)
+        acc = apply(Op.Add, acc)
+        acc = apply(Op.Mul, acc)
+        i += 1
+    }
+    println(acc)
+    return 0
+}

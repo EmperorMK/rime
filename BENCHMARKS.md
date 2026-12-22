@@ -2,9 +2,11 @@
 
 > **Status:** Measured once on 2026-12-22 on the host below. The benchmark program
 > sources live under `benchmarks/programs/` (five workloads in Rime, C, C++, Go,
-> Rust and Zig equivalents). The workspace copy was lost to a rollback after the
-> run and is being restored; the numbers below are the recorded measurements, not
-> estimates.
+> Rust and Zig equivalents). The sources were recovered verbatim from the session
+> store after a workspace rollback and verified against the recorded checksums
+> (Rime, C and C++ outputs match in this container; Go/Rust/Zig toolchains are
+> not installed here, so their sources are restored but not re-run). The numbers
+> below are the recorded measurements, not estimates.
 
 The protocol in `benchmarks/README.md` applies: no simulated or extrapolated
 numbers, exact toolchain versions and environment recorded, equivalent algorithms
