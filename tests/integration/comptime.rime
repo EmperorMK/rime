@@ -1,0 +1,23 @@
+comptime fn fib(n: i32) -> i32 {
+    if n <= 1 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+const FIB10: i32 = fib(10)
+
+pub fn main() -> i32 {
+    let sum = comptime {
+        var acc = 0
+        var i = 1
+        while i <= 5 {
+            acc += i * i
+            i += 1
+        }
+        acc
+    }
+    println(FIB10)
+    println(sum)
+    return 0
+}

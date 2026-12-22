@@ -1,0 +1,23 @@
+// std // io
+//
+// Thin wrappers over Rime's built-in printing builtins for callers that want
+// explicitly named helpers.
+//
+// Usage:
+//     use std.io
+
+pub fn print_i64(value: i64) {
+    println(value)
+}
+
+pub fn print_bool(value: bool) {
+    println(value)
+}
+
+pub fn print_str(value: str) {
+    println(value)
+}
+
+pub fn print_f64(value: f64) {
+    println(value)
+}

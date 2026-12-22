@@ -1,0 +1,60 @@
+# Known Limitations
+
+Honest list of what Rime does not do yet, as of 2026-12-22 (Phase 8 complete,
+Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
+
+## Language and compiler
+
+- **Module system:** single flat namespace. Two modules cannot export the same
+  name, and an exported module function cannot call a private helper in its own
+  module (non-`pub` items are not merged). `pub(pkg)` is not implemented.
+- **No package graph or registry:** only local files and the bundled
+  `stdlib/` are resolved; there is no remote dependency resolution.
+- **No dynamic containers or slices:** no `Vec`, `Map`, `String`, arrays, or
+  slices; `str` is the only string type and comes from literals.
+- **Generic and trait coverage is partial:** no associated types, no operator
+  traits, no struct-pattern variants (enum variants carry at most one payload).
+- **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`
+  (passed as `const char*`). Struct layout interop, function pointers, and a
+  dedicated `cstr` type are not implemented.
+- **Cross-compilation** is only possible by overriding the C compiler
+  (`--cc`/`CC`); there are no target triples.
+- **Concurrency** is OS threads (`pthread`), not the planned M:N scheduler;
+  `async`/`await` are specified but not implemented.
+- **Debug backend only:** the C99 bootstrap backend is the only codegen path;
+  Cranelift/LLVM backends are not implemented.
+
+## Tooling
+
+- **LSP** covers diagnostics, document symbols, hover, and definition only; it
+  has no completion, rename, or semantic tokens, and it does not resolve `use`
+  imports (it analyzes one in-memory file).
+- **`rime doc`** parses one file at a time and does not resolve `use` imports.
+- **`rime fmt`** is token-based: it preserves comments and literals but is not
+  AST-aware and does not re-wrap long lines.
+- **`rime test`** writes a synthesized runner (`rime_test_<pid>.rime`) into the
+  test file's directory (falling back to the temp directory).
+
+## Diagnostics and error reporting
+
+- Errors in imported modules are rendered against the combined source text;
+  the line numbers are offset past the main file, with module marker comments
+  identifying each file's start.
+- Spans are 32-bit, so individual source files are effectively limited to
+  4 GiB.
+
+## Platform and environment
+
+- Tested only on Linux/x86-64 (Debian 13). The compiler relies on POSIX headers
+  (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins;
+  Windows and other targets are untested.
+- No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
+  virtualized 2-CPU container and are indicative only.
+- No signed releases or supply-chain verification.
+
+## Performance
+
+- Build time is dominated by the host C compiler invoked by the bootstrap
+  backend, not by Rime's own frontend.
+- On `collatz`, Rime (like gcc-compiled C) is about 2x slower than LLVM-backed
+  Rust/Zig; this is inherited from gcc codegen.

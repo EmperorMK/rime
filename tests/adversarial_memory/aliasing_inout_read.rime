@@ -1,0 +1,9 @@
+fn add_into(inout dst: i32, src: i32) {
+    dst += src
+}
+
+pub fn main() -> i32 {
+    var x = 10
+    add_into(inout x, x)
+    return x
+}

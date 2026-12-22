@@ -1,0 +1,47 @@
+// Example: custom bump allocator with an Allocator trait
+// Demonstrates: traits, generic functions, bitwise operations, regions, and `use alloc.arena`.
+use alloc.arena.{alloc_roundtrip}
+use std.io.{print_i64}
+
+pub trait Allocator {
+    fn alloc_bytes(inout self, size: i64, align: i64) -> i64
+    fn reset(inout self)
+}
+
+pub struct Bump {
+    pub capacity: i64
+    pub offset: i64
+}
+
+impl Allocator for Bump {
+    fn alloc_bytes(inout self, size: i64, align: i64) -> i64 {
+        let mask = align - 1
+        let aligned = (self.offset + mask) & ~mask
+        let next = aligned + size
+        if next > self.capacity {
+            return -1
+        }
+        self.offset = next
+        return aligned
+    }
+
+    fn reset(inout self) {
+        self.offset = 0
+    }
+}
+
+fn bump_alloc(inout b: Bump, size: i64, align: i64) -> i64 {
+    return b.alloc_bytes(size, align)
+}
+
+pub fn main() -> i32 {
+    var bump = Bump { capacity: 64, offset: 0
+    }
+    print_i64(bump_alloc(inout bump, 8, 8))
+    print_i64(bump_alloc(inout bump, 12, 8))
+    print_i64(bump_alloc(inout bump, 100, 8))
+    bump.reset()
+    print_i64(bump_alloc(inout bump, 4, 4))
+    print_i64(alloc_roundtrip(10, 32))
+    return 0
+}

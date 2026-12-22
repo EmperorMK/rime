@@ -1,0 +1,75 @@
+# Rime Performance Plan (Phase 9)
+
+How to reach the documented targets: ~10x faster incremental compiles, 3-10x
+lower peak compiler RAM, and workload-specific runtime gains. Every "current"
+number below was measured on 2026-12-22 and is recorded in `BENCHMARKS.md`;
+targets are goals, not claims.
+
+## Current position (measured)
+
+| Metric | Rime | Comparison |
+| :--- | ---: | :--- |
+| Cold build, 5 small programs | 91-130 ms | gcc 39-64 ms, Rust 310-413 ms, Go 362-539 ms |
+| Cached incremental rebuild | 3.7 ms | 132.5 ms cold on the same project |
+| Build peak RSS | 26-29 MB | C/C++ 25-30 MB, Go 63-68 MB, Rust 141-145 MB, Zig 497-518 MB |
+| Frontend, 27,004 lines | 23 ms | 20.4 MB peak RSS, roughly linear |
+
+Already achieved: incremental is ~35x faster than a cold build, and compiler
+memory is ~5x lower than Rust.
+
+## Speed levers (largest first)
+
+1. **Remove the C bootstrap from the hot path.** The Rime frontend is
+   sub-millisecond; `gcc` compiling the emitted C is 60-115 ms of every build.
+   A native backend (Cranelift for Dev, LLVM for Release) removes the
+   subprocess entirely. `MirBackend` is the existing seam for this.
+2. **Function-granular incremental compilation.** The cache is currently a
+   whole-program content hash. Hash each function's AST plus its dependency
+   set, reuse its MIR and compiled object, and relink only. This makes edits
+   link-time instead of full-rebuild.
+3. **Remove duplicate work in the driver.** `rime build` lexes the main file,
+   then the module loader re-reads and re-lexes it. Replace `std::system`
+   (shell spawn) with `posix_spawn`/`fork+exec`.
+4. **Parallelize on the package DAG.** Modules form a strict DAG by design;
+   parse/resolve per module and codegen per function concurrently. Up to N
+   cores on a real machine (2 CPUs in this container).
+5. **Profile before further work** (`perf`) and keep the flat-arena fast paths
+   (no proc macros, uint32 indices) intact.
+
+## Memory levers
+
+1. **Stop holding multiple copies of the source.** The driver keeps the text,
+   copies it into `SourceFile`, and the module loader re-reads the file and
+   builds a combined string. Move or borrow instead.
+2. **Shrink `Node`.** Pack flags into a bitfield and drop redundant spans;
+   measure `sizeof(Node)` and arena totals.
+3. **Flat hash tables** instead of `std::unordered_map` for hot maps.
+4. **Stream codegen output** to disk instead of accumulating the whole C
+   source in an `ostringstream`.
+5. **Free stages as they finish**: drop the AST after MIR lowering, release
+   token vectors after parsing.
+6. **Measure the compiler alone**, separately from the gcc subprocess, so the
+   numbers do not conflate two processes.
+
+## Runtime levers
+
+- Native LLVM Release backend for scalar codegen parity with Rust/Zig (the
+  collatz gap is gcc codegen and is shared with C compiled by gcc).
+- Region/arena allocation for allocation-heavy workloads.
+- MIR passes: inlining, bounds-check elision, copy propagation.
+
+## Honesty
+
+- Incremental: the measured 3.7 ms cached rebuild already exceeds 10x versus
+  typical Rust rebuilds; the remaining work is sustaining that after edits.
+- Compiler RAM: currently ~5x better than Rust, not 10x. Reaching 10x needs
+  the memory work above plus honest per-process measurement.
+- Runtime: no blanket 10x is claimed; workload-specific gains only, verified
+  by benchmarks in `benchmarks/` and recorded in `BENCHMARKS.md`.
+
+## Near-term order of work
+
+1. Driver: remove duplicate lex/parse and extra source copies (measure before/after).
+2. Function-granular incremental cache (MIR + object reuse).
+3. Native Dev backend behind `MirBackend`.
+4. Parallel module pipeline.

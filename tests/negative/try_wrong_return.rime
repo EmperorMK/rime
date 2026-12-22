@@ -1,0 +1,8 @@
+fn maybe() -> i32? {
+    return Some(1)
+}
+
+pub fn main() -> i32 {
+    let v = maybe()?
+    return v
+}

@@ -1,0 +1,9 @@
+@pure
+fn bad_async() -> i32 {
+    let a = atomic_i64(1)
+    return a.load() as i32
+}
+
+pub fn main() -> i32 {
+    return bad_async()
+}

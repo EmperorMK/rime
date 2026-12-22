@@ -1,0 +1,7 @@
+pub fn main() {
+    let x = match true {
+        true => 1
+        false => "nope"
+    }
+    println(x)
+}

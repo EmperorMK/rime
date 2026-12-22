@@ -1,0 +1,31 @@
+pub enum Shape {
+    Point
+    Square(i32)
+    Circle(i32)
+}
+
+fn score(s: Shape) -> i32 {
+    return match s {
+        Shape.Point => 0
+        Shape.Square(side) => side * side
+        Shape.Circle(r) => r * r * 3
+    }
+}
+
+fn classify(n: i32) -> str {
+    return match n {
+        1 | 2 | 3 => "small"
+        x if x > 10 => "large"
+        _ => "medium"
+    }
+}
+
+pub fn main() -> i32 {
+    println(score(Shape.Point))
+    println(score(Shape.Square(5)))
+    println(score(Shape.Circle(2)))
+    println(classify(2))
+    println(classify(7))
+    println(classify(99))
+    return 0
+}

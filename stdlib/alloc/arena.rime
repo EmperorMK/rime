@@ -1,0 +1,31 @@
+// alloc // arena
+//
+// Region-backed allocation helpers. Rime's primary allocation primitive is
+// the lexical `region` expression: `r.alloc(value)` reserves storage that is
+// released when the region ends (see MEMORY_MODEL.md).
+//
+// Usage:
+//     use alloc.arena
+
+pub fn alloc_i64(x: i64) -> i64 {
+    return region r {
+        let p = r.alloc(x)
+        p.read()
+    }
+}
+
+pub fn alloc_sum(a: i64, b: i64) -> i64 {
+    return region r {
+        let p = r.alloc(a)
+        let q = r.alloc(b)
+        p.read() + q.read()
+    }
+}
+
+pub fn alloc_roundtrip(x: i64, delta: i64) -> i64 {
+    return region r {
+        let p = r.alloc(x)
+        p.write(p.read() + delta)
+        p.read()
+    }
+}

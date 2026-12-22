@@ -1,0 +1,16 @@
+fn write_it(inout x: i32) {
+    x += 1
+}
+
+fn read_it(x: i32) -> i32 {
+    return x * 2
+}
+
+pub fn main() -> i32 {
+    var v = 5
+    scope s {
+        s.spawn(write_it(inout v))
+        s.spawn(read_it(v))
+    }
+    return v
+}

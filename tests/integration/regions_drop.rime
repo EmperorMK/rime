@@ -1,0 +1,53 @@
+pub struct Token {
+    pub id: i32
+}
+
+impl Drop for Token {
+    fn drop(inout self) {
+        println(self.id)
+    }
+}
+
+pub struct Pair {
+    pub a: i32
+    pub b: i32
+}
+
+fn early_exit() -> i32 {
+    let t1 = Token { id: 100
+    }
+    let t2 = Token { id: 200
+    }
+    if t1.id < t2.id {
+        return 7
+    }
+    return 0
+}
+
+pub fn main() -> i32 {
+    let rval = region r {
+        let p = r.alloc(10)
+        p.write(p.read () + 5)
+        let q = r.alloc(Pair { a: 2, b: 3
+        })
+        let a = q.read ().a
+        let b = q.read ().b
+        p.read () + a * b
+    }
+    println(rval)
+
+    {
+        var cur = Token { id: 1
+        }
+        let next = Token { id: 2
+        }
+        cur = Token { id: 3
+        }
+        println(next.id)
+        println(cur.id)
+    }
+
+    let rc = early_exit()
+    println(rc)
+    return 0
+}

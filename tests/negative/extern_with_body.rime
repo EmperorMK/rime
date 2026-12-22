@@ -1,0 +1,7 @@
+extern "C" fn foo(x: i32) -> i32 {
+    return x
+}
+
+pub fn main() -> i32 {
+    return 0
+}

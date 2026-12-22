@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RIME="./build/rime"
+RIME_SAN="./build/rime-san"
+PASS=0
+FAIL=0
+
+pass() {
+    echo "  PASS: $1"
+    PASS=$((PASS + 1))
+}
+
+fail() {
+    echo "  FAIL: $1"
+    FAIL=$((FAIL + 1))
+}
+
+run_integration() {
+    local name="$1"
+    local file="$2"
+    local expected="$3"
+    local bin="$4"
+    local out
+    if ! out="$("$bin" run "$file" 2>&1)"; then
+        fail "$name ($bin) exited non-zero: $out"
+        return
+    fi
+    if [[ "$out" == "$expected" ]]; then
+        pass "$name ($bin)"
+    else
+        fail "$name ($bin) expected [$expected], got [$out]"
+    fi
+}
+
+run_negative() {
+    local name="$1"
+    local file="$2"
+    local expected_code="$3"
+    local bin="$4"
+    local out
+    set +e
+    out="$("$bin" check "$file" 2>&1)"
+    local rc=$?
+    set -e
+    if [[ "$rc" -eq 0 ]]; then
+        fail "$name ($bin) unexpectedly succeeded"
+        return
+    fi
+    if [[ "$out" == *"$expected_code"* ]]; then
+        pass "$name ($bin -> $expected_code)"
+    else
+        fail "$name ($bin) expected code $expected_code, got: $out"
+    fi
+}
+
+echo "=== Integration tests (build/rime) ==="
+run_integration "hello"             tests/integration/hello.rime             "hello from rime"               "$RIME"
+run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4'                   "$RIME"
+run_integration "structs_enums"     tests/integration/structs_enums.rime     $'10\n3\n1'                     "$RIME"
+run_integration "adts_match"        tests/integration/adts_match.rime        $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME"
+run_integration "option_result_try" tests/integration/option_result_try.rime $'5\n-1\n6\n-9'                 "$RIME"
+run_integration "generics_traits"   tests/integration/generics_traits.rime   $'7\ntrue\n42\n2.5\n9\n18'      "$RIME"
+run_integration "comptime"           tests/integration/comptime.rime           $'55\n55'                       "$RIME"
+run_integration "regions_drop"       tests/integration/regions_drop.rime       $'21\n1\n2\n3\n2\n3\n200\n100\n7' "$RIME"
+run_integration "ownership_disjoint" tests/integration/ownership_disjoint.rime $'9\n1\n42\n99\n7\n22\n12'      "$RIME"
+run_integration "mir_opt"            tests/integration/mir_opt.rime            $'42\n2\n1'                    "$RIME"
+run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME"
+run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
+run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
+run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
+
+echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
+run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
+run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4'                   "$RIME_SAN"
+run_integration "structs_enums"      tests/integration/structs_enums.rime      $'10\n3\n1'                     "$RIME_SAN"
+run_integration "adts_match"         tests/integration/adts_match.rime         $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME_SAN"
+run_integration "option_result_try"  tests/integration/option_result_try.rime  $'5\n-1\n6\n-9'                 "$RIME_SAN"
+run_integration "generics_traits"    tests/integration/generics_traits.rime    $'7\ntrue\n42\n2.5\n9\n18'      "$RIME_SAN"
+run_integration "comptime"           tests/integration/comptime.rime           $'55\n55'                       "$RIME_SAN"
+run_integration "regions_drop"       tests/integration/regions_drop.rime       $'21\n1\n2\n3\n2\n3\n200\n100\n7' "$RIME_SAN"
+run_integration "ownership_disjoint" tests/integration/ownership_disjoint.rime $'9\n1\n42\n99\n7\n22\n12'      "$RIME_SAN"
+run_integration "mir_opt"            tests/integration/mir_opt.rime            $'42\n2\n1'                    "$RIME_SAN"
+run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME_SAN"
+run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME_SAN"
+run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME_SAN"
+run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME_SAN"
+
+echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
+run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
+run_negative "missing_inout"           tests/negative/missing_inout.rime           "E0234" "$RIME_SAN"
+run_negative "immutable_inout"         tests/negative/immutable_inout.rime         "E0235" "$RIME_SAN"
+run_negative "type_mismatch"           tests/negative/type_mismatch.rime           "E0220" "$RIME_SAN"
+run_negative "undefined_var"           tests/negative/undefined_var.rime           "E0240" "$RIME_SAN"
+run_negative "break_outside_loop"      tests/negative/break_outside_loop.rime      "E0224" "$RIME_SAN"
+run_negative "lifetime_tick"           tests/negative/lifetime_tick.rime           "E0003" "$RIME_SAN"
+run_negative "bad_struct_field"        tests/negative/bad_struct_field.rime        "E0254" "$RIME_SAN"
+run_negative "non_exhaustive_match"    tests/negative/non_exhaustive_match.rime    "E0320" "$RIME_SAN"
+run_negative "non_exhaustive_option"   tests/negative/non_exhaustive_option.rime   "E0320" "$RIME_SAN"
+run_negative "trait_bound_fail"        tests/negative/trait_bound_fail.rime        "E0312" "$RIME_SAN"
+run_negative "missing_trait_method"    tests/negative/missing_trait_method.rime    "E0316" "$RIME_SAN"
+run_negative "try_wrong_return"        tests/negative/try_wrong_return.rime        "E0305" "$RIME_SAN"
+run_negative "comptime_infinite_loop"  tests/negative/comptime_infinite_loop.rime  "E0330" "$RIME_SAN"
+run_negative "match_arm_type_mismatch" tests/negative/match_arm_type_mismatch.rime "E0326" "$RIME_SAN"
+
+# Phase 8 modules & C ABI negative tests (build/rime-san ASan+UBSan)
+run_negative "missing_module"        tests/negative/missing_module.rime        "E0601" "$RIME_SAN"
+run_negative "unknown_import_name"   tests/negative/unknown_import_name.rime   "E0603" "$RIME_SAN"
+run_negative "import_private"        tests/negative/import_private.rime        "E0603" "$RIME_SAN"
+run_negative "extern_bad_abi"        tests/negative/extern_bad_abi.rime        "E0143" "$RIME_SAN"
+run_negative "extern_with_body"      tests/negative/extern_with_body.rime      "E0144" "$RIME_SAN"
+run_negative "extern_generic"        tests/negative/extern_generic.rime        "E0207" "$RIME_SAN"
+
+echo "=== Adversarial memory-safety tests (build/rime-san ASan+UBSan) ==="
+run_negative "use_after_move"          tests/adversarial_memory/use_after_move.rime          "E0401" "$RIME_SAN"
+run_negative "double_move"             tests/adversarial_memory/double_move.rime             "E0402" "$RIME_SAN"
+run_negative "move_in_loop"            tests/adversarial_memory/move_in_loop.rime            "E0403" "$RIME_SAN"
+run_negative "partial_move_conflict"   tests/adversarial_memory/partial_move_conflict.rime   "E0404" "$RIME_SAN"
+run_negative "move_borrowed_param"     tests/adversarial_memory/move_borrowed_param.rime     "E0405" "$RIME_SAN"
+run_negative "aliasing_inout_inout"    tests/adversarial_memory/aliasing_inout_inout.rime    "E0410" "$RIME_SAN"
+run_negative "aliasing_inout_read"     tests/adversarial_memory/aliasing_inout_read.rime     "E0411" "$RIME_SAN"
+run_negative "region_escape_return"    tests/adversarial_memory/region_escape_return.rime    "E0420" "$RIME_SAN"
+run_negative "region_escape_assign"    tests/adversarial_memory/region_escape_assign.rime    "E0421" "$RIME_SAN"
+run_negative "unsafe_fn_outside_block" tests/adversarial_memory/unsafe_fn_outside_block.rime "E0430" "$RIME_SAN"
+run_negative "noalloc_violation"       tests/adversarial_memory/noalloc_violation.rime       "E0431" "$RIME_SAN"
+run_negative "noio_violation"          tests/adversarial_memory/noio_violation.rime          "E0432" "$RIME_SAN"
+run_negative "pure_violation"          tests/adversarial_memory/pure_violation.rime          "E0433" "$RIME_SAN"
+
+echo "=== Adversarial concurrency tests (build/rime-san ASan+UBSan) ==="
+run_negative "spawn_inout_alias"       tests/adversarial_concurrency/spawn_inout_alias.rime       "E0501" "$RIME_SAN"
+run_negative "spawn_inout_read_race"   tests/adversarial_concurrency/spawn_inout_read_race.rime   "E0501" "$RIME_SAN"
+run_negative "task_escape_return"      tests/adversarial_concurrency/task_escape_return.rime      "E0502" "$RIME_SAN"
+run_negative "task_escape_tail"        tests/adversarial_concurrency/task_escape_tail.rime        "E0502" "$RIME_SAN"
+run_negative "spawn_inner_region_ref"  tests/adversarial_concurrency/spawn_inner_region_ref.rime  "E0503" "$RIME_SAN"
+run_negative "pure_async_violation"    tests/adversarial_concurrency/pure_async_violation.rime    "E0433" "$RIME_SAN"
+run_negative "spawn_bad_expr"          tests/adversarial_concurrency/spawn_bad_expr.rime          "E0505" "$RIME_SAN"
+
+echo "=== CLI mode smoke checks (--tokens / --ast / --mir / --stats / --release / --legacy-c99) ==="
+"$RIME" --tokens  tests/integration/hello.rime >/dev/null && pass "cli --tokens" || fail "cli --tokens"
+"$RIME" --ast     tests/integration/adts_match.rime >/dev/null && pass "cli --ast" || fail "cli --ast"
+"$RIME" --mir-raw tests/integration/mir_opt.rime >/dev/null && pass "cli --mir-raw" || fail "cli --mir-raw"
+MIR_STATS="$("$RIME" --mir tests/integration/mir_opt.rime --release --stats 2>&1 >/dev/null)"
+[[ "$MIR_STATS" == *"folds="* && "$MIR_STATS" == *"dead="* ]] && pass "cli --mir --release --stats" || fail "cli --mir --release --stats got [$MIR_STATS]"
+OUT_DEV="$("$RIME" run tests/integration/regions_drop.rime --dev)"
+[[ "$OUT_DEV" == $'21\n1\n2\n3\n2\n3\n200\n100\n7' ]] && pass "cli --dev (MIR)" || fail "cli --dev got [$OUT_DEV]"
+OUT_REL="$("$RIME" run tests/integration/mir_opt.rime --release)"
+[[ "$OUT_REL" == $'42\n2\n1' ]] && pass "cli --release (MIR opt)" || fail "cli --release got [$OUT_REL]"
+OUT_LEG="$("$RIME" run tests/integration/regions_drop.rime --legacy-c99)"
+[[ "$OUT_LEG" == $'21\n1\n2\n3\n2\n3\n200\n100\n7' ]] && pass "cli --legacy-c99 parity" || fail "cli --legacy-c99 got [$OUT_LEG]"
+
+echo "=== Phase 7 tooling checks (init / cache / test / fmt / lint / doc / lsp) ==="
+TMP_P7="$(mktemp -d /tmp/rime_p7_XXXXXX)"
+trap 'rm -rf "$TMP_P7"' EXIT
+
+"$RIME" init "$TMP_P7/app" >/dev/null \
+    && [[ -f "$TMP_P7/app/rime.toml" && -f "$TMP_P7/app/src/main.rime" && -f "$TMP_P7/app/tests/basic_test.rime" ]] \
+    && pass "tooling init" || fail "tooling init"
+
+"$RIME" build "$TMP_P7/app" --stats >/dev/null 2>&1 \
+    && CACHE_OUT="$("$RIME" build "$TMP_P7/app" --stats 2>&1)" \
+    && [[ "$CACHE_OUT" == *"cache: hit"* ]] \
+    && pass "tooling build cache hit" || fail "tooling build cache hit got [$CACHE_OUT]"
+
+RUN_APP="$("$RIME" run "$TMP_P7/app" 2>&1)"
+[[ "$RUN_APP" == "hello from app" ]] \
+    && pass "tooling manifest run" || fail "tooling manifest run got [$RUN_APP]"
+
+TEST_APP="$("$RIME_SAN" test "$TMP_P7/app/tests" 2>&1)"
+[[ "$TEST_APP" == *"PASS: test_basic_math"* ]] \
+    && pass "tooling test runner" || fail "tooling test runner got [$TEST_APP]"
+
+cat >"$TMP_P7/ugly.rime" <<'EOF'
+@pure
+fn  Add( a : i32 , b : i32 ) -> i32 {
+let x= -1 + a - b ;
+return x;
+}
+fn  main()->i32{
+let v : Option< i32 > = Option.Some(Add( 10 , 20 ));
+return 0;
+}
+EOF
+set +e
+"$RIME" fmt --check "$TMP_P7/ugly.rime" >/dev/null 2>&1
+FMT_RC1=$?
+set -e
+"$RIME" fmt --write "$TMP_P7/ugly.rime" \
+    && FMT_OUT1="$(cat "$TMP_P7/ugly.rime")" \
+    && "$RIME" fmt --check "$TMP_P7/ugly.rime" >/dev/null 2>&1 \
+    && "$RIME" fmt --write "$TMP_P7/ugly.rime" \
+    && FMT_OUT2="$(cat "$TMP_P7/ugly.rime")" \
+    && [[ "$FMT_RC1" -ne 0 && "$FMT_OUT1" == "$FMT_OUT2" && "$FMT_OUT1" == *"Option<i32>"* ]] \
+    && pass "tooling fmt (--check / --write / idempotent)" || fail "tooling fmt"
+
+cat >"$TMP_P7/lint.rime" <<'EOF'
+struct bad_struct { x: i32 }
+fn BadName(BadParam: i32) -> i32 {
+    let unused_val: i32 = 1;
+    var never_mut: i32 = 2;
+    unsafe {}
+    return never_mut + BadParam;
+    let dead: i32 = 9;
+}
+fn main() -> i32 {
+    return BadName(1);
+}
+EOF
+LINT_OUT="$("$RIME_SAN" lint "$TMP_P7/lint.rime" 2>&1)"
+if [[ "$LINT_OUT" == *"W0601"* && "$LINT_OUT" == *"W0602"* && "$LINT_OUT" == *"W0603"* && "$LINT_OUT" == *"W0604"* && "$LINT_OUT" == *"W0605"* ]]; then
+    pass "tooling lint (W0601-W0605)"
+else
+    fail "tooling lint missing codes: $LINT_OUT"
+fi
+
+LINT_INT="$("$RIME" lint tests/integration 2>&1)"
+[[ "$LINT_INT" == *"0 warning(s)"* ]] \
+    && pass "tooling lint clean on integration suite" || fail "tooling lint integration got [$LINT_INT]"
+
+cat >"$TMP_P7/lib.rime" <<'EOF'
+/// A 2D point.
+pub struct Point {
+    x: i32,
+    y: i32,
+}
+/// Computes sum of coordinates.
+@pure
+pub fn sum_pt(p: Point) -> i32 {
+    return p.x + p.y;
+}
+/// Internal helper.
+fn secret() -> i32 {
+    return 0;
+}
+EOF
+"$RIME_SAN" doc "$TMP_P7/lib.rime" -o "$TMP_P7/API.md" >/dev/null
+DOC_MD="$(cat "$TMP_P7/API.md")"
+if [[ "$DOC_MD" == *"struct Point"* && "$DOC_MD" == *"fn sum_pt"* && "$DOC_MD" == *"pure"* && "$DOC_MD" != *"secret"* ]]; then
+    pass "tooling doc"
+else
+    fail "tooling doc got [$DOC_MD]"
+fi
+
+if python3 - "$RIME_SAN" <<'PY'
+import json, subprocess, sys
+rime = sys.argv[1]
+def frame(obj):
+    b = json.dumps(obj).encode("utf-8")
+    return f"Content-Length: {len(b)}\r\n\r\n".encode("ascii") + b
+good = "fn greet(x: i32) -> i32 {\n    return x + 1;\n}\nfn main() -> i32 {\n    return greet(41);\n}\n"
+bad = "fn broken() -> i32 { return missing_var; }\n"
+inp = b"".join([
+    frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///a.rime", "languageId": "rime", "version": 1, "text": good}}}),
+    frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///bad.rime", "languageId": "rime", "version": 1, "text": bad}}}),
+    frame({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "file:///a.rime"}}}),
+    frame({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
+    frame({"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
+    frame({"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None}),
+    frame({"jsonrpc": "2.0", "method": "exit", "params": None}),
+])
+p = subprocess.run([rime, "lsp"], input=inp, capture_output=True)
+assert p.returncode == 0
+raw, i, msgs = p.stdout, 0, []
+while i < len(raw):
+    end = raw.index(b"\r\n\r\n", i)
+    ln = int([l.split(":", 1)[1].strip() for l in raw[i:end].decode().split("\r\n") if l.lower().startswith("content-length")][0])
+    msgs.append(json.loads(raw[end+4:end+4+ln]))
+    i = end + 4 + ln
+assert any(m.get("id") == 1 and "capabilities" in m.get("result", {}) for m in msgs)
+assert any(m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == "file:///bad.rime" and m["params"]["diagnostics"] for m in msgs)
+assert any(m.get("id") == 2 and len(m.get("result", [])) == 2 for m in msgs)
+assert any(m.get("id") == 3 and m.get("result") is not None for m in msgs)
+assert any(m.get("id") == 4 and m.get("result") is not None for m in msgs)
+PY
+then
+    pass "tooling lsp (stdio JSON-RPC 2.0)"
+else
+    fail "tooling lsp (stdio JSON-RPC 2.0)"
+fi
+
+echo "=== Examples (build/rime) ==="
+run_integration "example cli_parser"       examples/cli_parser.rime       $'build linux\nbuild other\ntest parser\nerror: missing target\nerror: unknown --target\nerror: unknown command\nhelp\n4' "$RIME"
+run_integration "example arena_ast"        examples/arena_ast.rime        $'10\n7\n9\ntrue' "$RIME"
+run_integration "example graph_bfs"        examples/graph_bfs.rime        $'1\n2\n-1\n8' "$RIME"
+run_integration "example worker_pool"      examples/worker_pool.rime      $'62\n1000\n2' "$RIME"
+run_integration "example custom_allocator" examples/custom_allocator.rime $'0\n8\n-1\n0\n42' "$RIME"
+run_integration "example http_handler"     examples/http_handler.rime     $'200\nok\n200\nrime\n404\nnot found\n405\nmethod not allowed\nhandled by libc puts\ntrue' "$RIME"
+
+# Phase 8 legacy backend parity for modules / extern C
+OUT_MOD_LEG="$("$RIME" run tests/integration/modules_stdlib.rime --legacy-c99 2>&1)"
+[[ "$OUT_MOD_LEG" == $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' ]] && pass "cli --legacy-c99 modules_stdlib parity" || fail "cli --legacy-c99 modules_stdlib got [$OUT_MOD_LEG]"
+OUT_EXT_LEG="$("$RIME" run tests/integration/extern_c.rime --legacy-c99 2>&1)"
+[[ "$OUT_EXT_LEG" == $'7\n4\n5' ]] && pass "cli --legacy-c99 extern_c parity" || fail "cli --legacy-c99 extern_c got [$OUT_EXT_LEG]"
+
+echo "=== Phase 8 interop checks (C header, static/shared libraries) ==="
+TMP_P8="$(mktemp -d /tmp/rime_p8_XXXXXX)"
+trap 'rm -rf "$TMP_P7" "$TMP_P8"' EXIT
+
+cat >"$TMP_P8/rime_math.rime" <<'EOF'
+pub fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+EOF
+"$RIME" --emit-h "$TMP_P8/rime_math.rime" -o "$TMP_P8/rime_math.h" \
+    && grep -q 'rm_fn_add' "$TMP_P8/rime_math.h" \
+    && grep -q 'rime_str' "$TMP_P8/rime_math.h" \
+    && pass "phase8 --emit-h header" || fail "phase8 --emit-h header"
+
+cat >"$TMP_P8/consumer.c" <<'EOF'
+#include <stdio.h>
+#include "rime_math.h"
+int main(void) { printf("%d\n", rm_fn_add(40, 2)); return 0; }
+EOF
+
+"$RIME" build "$TMP_P8/rime_math.rime" --lib -o "$TMP_P8/librime_math.a" \
+    && gcc "$TMP_P8/consumer.c" "$TMP_P8/librime_math.a" -o "$TMP_P8/consumer_a" \
+    && [[ "$("$TMP_P8/consumer_a")" == "42" ]] \
+    && pass "phase8 static library (--lib)" || fail "phase8 static library (--lib)"
+
+"$RIME" build "$TMP_P8/rime_math.rime" --shared -o "$TMP_P8/librime_math.so" \
+    && gcc "$TMP_P8/consumer.c" -L"$TMP_P8" -lrime_math -o "$TMP_P8/consumer_so" \
+    && [[ "$(LD_LIBRARY_PATH="$TMP_P8" "$TMP_P8/consumer_so")" == "42" ]] \
+    && pass "phase8 shared library (--shared)" || fail "phase8 shared library (--shared)"
+
+"$RIME" build "$TMP_P8/rime_math.rime" --lib --legacy-c99 -o "$TMP_P8/liblegacy.a" \
+    && gcc "$TMP_P8/consumer.c" "$TMP_P8/liblegacy.a" -o "$TMP_P8/consumer_legacy" \
+    && [[ "$("$TMP_P8/consumer_legacy")" == "42" ]] \
+    && pass "phase8 static library (--lib --legacy-c99)" || fail "phase8 static library (--lib --legacy-c99)"
+
+"$RIME" --emit-c "$TMP_P8/rime_math.rime" --lib | grep -q 'extern int32_t rm_fn_add' \
+    && pass "phase8 --emit-c --lib exports pub functions" || fail "phase8 --emit-c --lib exports pub functions"
+
+echo "=== Robustness regression checks (adversarial nesting) ==="
+python3 - "$TMP_P7/deep_nesting.rime" <<'PY'
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("pub fn main() -> i32 {\n")
+    f.write("if true {\n" * 20000)
+    f.write("println(1)\n")
+    f.write("}\n" * 20000)
+    f.write("    return 0\n}\n")
+PY
+run_negative "deep_nesting" "$TMP_P7/deep_nesting.rime" "E0150" "$RIME_SAN"
+
+echo "=== Summary: $PASS passed, $FAIL failed ==="
+[[ "$FAIL" -eq 0 ]]

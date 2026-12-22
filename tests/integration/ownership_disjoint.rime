@@ -1,0 +1,62 @@
+pub struct Vec2 {
+    pub x: i32
+    pub y: i32
+}
+
+pub struct Holder {
+    pub val: i32
+}
+
+fn swap_i32(inout a: i32, inout b: i32) {
+    let tmp = a
+    a = b
+    b = tmp
+}
+
+@pure
+fn add_pure(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+@noalloc
+fn noalloc_print(v: i32) {
+    println(v)
+}
+
+@noio
+fn noio_region_sum(n: i32) -> i32 {
+    return region r {
+        let p = r.alloc(n)
+        p.write(p.read () * 2)
+        p.read ()
+    }
+}
+
+unsafe fn raw_double(x: i32) -> i32 {
+    return x * 2
+}
+
+pub fn main() -> i32 {
+    var p = Vec2 { x: 1, y: 9
+    }
+    swap_i32(inout p.x, inout p.y)
+    println(p.x)
+    println(p.y)
+
+    var h1 = Holder { val: 42
+    }
+    let h2 = h1
+    h1 = Holder { val: 99
+    }
+    println(h2.val)
+    println(h1.val)
+
+    noalloc_print(add_pure(3, 4))
+    println(noio_region_sum(11))
+
+    let u = unsafe {
+        raw_double(6)
+    }
+    println(u)
+    return 0
+}

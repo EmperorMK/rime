@@ -1,0 +1,10 @@
+@pure
+fn bad_pure(inout x: i32) {
+    x += 1
+}
+
+pub fn main() -> i32 {
+    var v = 1
+    bad_pure(inout v)
+    return v
+}

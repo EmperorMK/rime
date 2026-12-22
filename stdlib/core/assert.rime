@@ -1,0 +1,35 @@
+// core // assert
+//
+// Allocator-free, OS-free assertions. `assert` aborts the process with a
+// non-zero exit code when the condition is false.
+//
+// Usage:
+//     use core.assert
+//
+//     pub fn main() -> i32 {
+//         assert(1 + 1 == 2)
+//         return 0
+//     }
+
+extern "C" fn exit(code: i32)
+
+pub fn assert(cond: bool) {
+    if !cond {
+        println("assertion failed")
+        exit(1)
+    }
+}
+
+pub fn assert_eq_i64(actual: i64, expected: i64) {
+    if actual != expected {
+        println("assertion failed: integer values differ")
+        exit(1)
+    }
+}
+
+pub fn assert_eq_bool(actual: bool, expected: bool) {
+    if actual != expected {
+        println("assertion failed: boolean values differ")
+        exit(1)
+    }
+}

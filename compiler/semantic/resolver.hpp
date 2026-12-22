@@ -1,0 +1,329 @@
+#pragma once
+
+#include "compiler/ast/ast.hpp"
+#include "compiler/diagnostics/diagnostics.hpp"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace rime {
+
+using TypeId = uint32_t;
+
+enum class TypeKind : uint8_t {
+    Error = 0,
+    Unit,
+    Bool,
+    Char,
+    Str,
+    I8, I16, I32, I64, Isize,
+    U8, U16, U32, U64, Usize,
+    F32, F64,
+    Struct,
+    Enum,
+    Option,
+    Result,
+    RegionRef, // Ref<r, T> bound to generative lexical RegionExpr NodeId
+    Task,      // Task<s, T> bound to generative lexical ScopeExpr NodeId
+    Channel,   // Channel<T> bounded thread-safe MPMC queue handle
+    AtomicI64, // AtomicI64 lock-free atomic counter handle
+    TypeParam,
+};
+
+struct TypeInfo {
+    TypeKind kind = TypeKind::Error;
+    std::string name;     // display name
+    std::string c_name;   // C identifier suffix (for structs/enums/option/result/ref)
+    uint32_t decl_id = kInvalidId; // index into structs/enums OR RegionExpr NodeId for RegionRef
+    TypeId elem_type = kInvalidId; // Option<elem>, Result<elem, err>, RegionRef<r, elem>
+    TypeId err_type = kInvalidId;  // Result<elem, err>
+};
+
+struct StructInfo {
+    std::string name;
+    std::string c_name;
+    NodeId decl_node = kInvalidId;
+    TypeId type_id = 0;
+    struct Field {
+        std::string name;
+        TypeId type_id = 0;
+        bool is_pub = false;
+    };
+    std::vector<Field> fields;
+};
+
+struct EnumInfo {
+    std::string name;
+    std::string c_name;
+    NodeId decl_node = kInvalidId;
+    TypeId type_id = 0;
+    bool has_payload = false;
+    struct Variant {
+        std::string name;
+        TypeId payload_type = kInvalidId; // kInvalidId for unit variant
+        uint32_t tag = 0;
+    };
+    std::vector<Variant> variants;
+};
+
+struct GenericStructTemplate {
+    std::string name;
+    NodeId decl_node = kInvalidId;
+    std::vector<std::string> param_names;
+};
+
+struct GenericFnTemplate {
+    std::string name;
+    NodeId decl_node = kInvalidId;
+    bool is_pub = false;
+    bool is_comptime = false;
+    std::vector<std::string> type_params;
+    std::vector<std::string> type_bounds; // empty string if unbounded
+};
+
+struct TraitInfo {
+    std::string name;
+    NodeId decl_node = kInvalidId;
+    struct MethodSig {
+        std::string name;
+        bool has_self = false;
+        ParamMode self_mode = ParamMode::Read;
+        std::vector<ParamMode> param_modes;
+        std::vector<std::string> param_names;
+        std::vector<TypeRefId> param_type_refs;
+        TypeRefId ret_type_ref = kInvalidId;
+    };
+    std::vector<MethodSig> methods;
+};
+
+enum class CallKind : uint8_t {
+    NormalFn,
+    BuiltinPrint,
+    BuiltinPrintln,
+    EnumVariantCtor,
+    OptionSome,
+    ResultOk,
+    ResultErr,
+    RegionAlloc, // r.alloc(val) -> Ref<r, T>
+    RegionRead,  // p.read() -> T
+    RegionWrite, // p.write(val) -> ()
+    ScopeSpawn,       // s.spawn(fn_call) -> Task<s, T>
+    ScopeCancel,      // s.cancel() -> ()
+    ScopeIsCancelled, // s.is_cancelled() -> bool
+    TaskJoin,         // h.join() -> T
+    ChanNew,          // channel<T>(cap) -> Channel<T>
+    ChanSend,         // ch.send(val) -> bool
+    ChanRecv,         // ch.recv() -> T?
+    ChanClose,        // ch.close() -> ()
+    AtomicNew,        // atomic_i64(init) -> AtomicI64
+    AtomicLoad,       // a.load() -> i64
+    AtomicStore,      // a.store(val) -> ()
+    AtomicAdd,        // a.add(delta) -> i64
+};
+
+struct ResolvedCall {
+    CallKind kind = CallKind::NormalFn;
+    uint32_t target_id = kInvalidId; // fn index or enum index
+    uint32_t variant_idx = 0;        // for EnumVariantCtor
+    TypeId result_type = 0;
+};
+
+struct VariantRef {
+    uint32_t enum_idx = 0;
+    uint32_t variant_idx = 0;
+};
+
+struct ComptimeValue {
+    bool is_bool = false;
+    int64_t int_val = 0;
+    bool bool_val = false;
+};
+
+// Per-concrete-function resolved metadata so monomorphized instances never collide.
+struct BodyMeta {
+    std::unordered_map<NodeId, TypeId> node_types;
+    std::unordered_map<NodeId, ResolvedCall> calls;
+    std::unordered_map<NodeId, VariantRef> variant_refs;
+    std::unordered_map<NodeId, TypeId> none_types; // NodeId of `None` ident -> concrete Option<T>
+    std::unordered_map<NodeId, TypeId> struct_lit_types;
+    std::unordered_map<NodeId, ComptimeValue> comptime_vals;
+    std::unordered_map<PatternId, VariantRef> pat_variants;
+    std::unordered_map<PatternId, TypeId> pat_bind_types;
+    // Phase 4: populated by OwnershipAnalyzer (ordered drop var names per scope exit / stmt)
+    std::unordered_map<NodeId, std::vector<std::string>> drops_after_block;
+    std::unordered_map<NodeId, std::vector<std::string>> drops_before_return;
+    std::unordered_map<NodeId, std::vector<std::string>> drops_before_jump;
+    std::unordered_map<NodeId, std::string> drop_before_assign;
+};
+
+struct FnSig {
+    std::string name;
+    std::string c_name;
+    NodeId decl_node = kInvalidId;
+    bool is_pub = false;
+    bool is_comptime = false;
+    bool is_unsafe = false;
+    bool is_extern = false;
+    bool is_method = false;
+    uint8_t contracts = CONTRACT_NONE;
+    uint8_t effects = EFF_NONE; // populated transitively by OwnershipAnalyzer
+    TypeId self_type = kInvalidId;
+    std::vector<ParamMode> param_modes;
+    std::vector<std::string> param_names;
+    std::vector<TypeId> param_types;
+    TypeId ret_type = 0;
+    std::unordered_map<std::string, TypeId> type_subst;
+    BodyMeta meta;
+};
+
+struct ConstInfo {
+    std::string name;
+    NodeId decl_node = kInvalidId;
+    TypeId type_id = 0;
+    int64_t int_val = 0;
+    bool bool_val = false;
+    bool is_bool = false;
+    bool is_float = false;
+    double float_val = 0.0;
+};
+
+struct ImplEntry {
+    std::string trait_name;
+    TypeId target_type = 0;
+    // method name -> concrete FnSig index in SemanticInfo::functions
+    std::unordered_map<std::string, uint32_t> methods;
+};
+
+struct SemanticInfo {
+    std::vector<TypeInfo> types;
+    std::vector<StructInfo> structs;
+    std::vector<EnumInfo> enums;
+    std::vector<FnSig> functions;
+    std::vector<ConstInfo> consts;
+    std::vector<TraitInfo> traits;
+    std::vector<ImplEntry> impls;
+
+    std::unordered_map<std::string, TypeId> type_by_name;
+    std::unordered_map<std::string, uint32_t> fn_by_name;
+    std::unordered_map<std::string, uint32_t> const_by_name;
+    std::unordered_map<std::string, uint32_t> trait_by_name;
+
+    std::vector<GenericStructTemplate> gen_structs;
+    std::unordered_map<std::string, uint32_t> gen_struct_by_name;
+    std::vector<GenericFnTemplate> gen_fns;
+    std::unordered_map<std::string, uint32_t> gen_fn_by_name;
+
+    std::unordered_map<std::string, TypeId> option_cache;
+    std::unordered_map<std::string, TypeId> result_cache;
+    std::unordered_map<std::string, TypeId> region_ref_cache;
+    std::unordered_map<std::string, TypeId> task_cache;
+    std::unordered_map<std::string, TypeId> channel_cache;
+    std::unordered_map<std::string, TypeId> struct_inst_cache;
+    std::unordered_map<std::string, uint32_t> fn_inst_cache;
+    // Maps RegionExpr NodeId -> region name, ScopeExpr NodeId -> scope name
+    std::unordered_map<NodeId, std::string> region_names;
+    std::unordered_map<NodeId, std::string> scope_names;
+    std::vector<std::string> c_includes; // `@c_include("header.h")` directives
+    bool uses_concurrency = false;
+
+    TypeId unit_type() const { return 1; }
+    TypeId bool_type() const { return 2; }
+    TypeId char_type() const { return 3; }
+    TypeId str_type() const { return 4; }
+    TypeId i32_type() const { return 7; }
+    TypeId i64_type() const { return 8; }
+    TypeId f64_type() const { return 16; }
+    TypeId atomic_i64_type() const { return 17; }
+
+    bool is_integer(TypeId t) const;
+    bool is_float(TypeId t) const;
+    bool is_numeric(TypeId t) const { return is_integer(t) || is_float(t); }
+    bool is_copy(TypeId t) const;
+    uint32_t lookup_drop(TypeId t) const;
+    const std::string& type_name(TypeId t) const;
+    const std::string& c_type_name(TypeId t) const;
+    bool type_implements_trait(TypeId t, const std::string& trait_name) const;
+    uint32_t lookup_method(TypeId t, const std::string& method_name) const;
+};
+
+class Resolver {
+public:
+    Resolver(const SourceFile& src, const AstArena& ast, Diagnostics& diags);
+    SemanticInfo analyze();
+
+private:
+    struct VarBinding {
+        std::string name;
+        TypeId type_id = 0;
+        bool is_mut = false;
+        Span decl_span;
+    };
+
+    const SourceFile& src_;
+    const AstArena& ast_;
+    Diagnostics& diags_;
+    SemanticInfo sem_;
+
+    std::vector<std::vector<VarBinding>> scopes_;
+    std::vector<std::pair<std::string, NodeId>> region_scopes_;
+    std::vector<std::pair<std::string, NodeId>> conc_scopes_;
+    std::vector<uint32_t> pending_fn_checks_;
+    uint32_t current_fn_idx_ = kInvalidId;
+    TypeId current_ret_type_ = 1;
+    int loop_depth_ = 0;
+    const std::unordered_map<std::string, TypeId>* active_subst_ = nullptr;
+
+    void register_builtins();
+    TypeId get_or_create_option(TypeId elem);
+    TypeId get_or_create_result(TypeId ok_t, TypeId err_t);
+    TypeId get_or_create_region_ref(NodeId region_node, TypeId elem);
+    TypeId get_or_create_task(NodeId scope_node, TypeId elem);
+    TypeId get_or_create_channel(TypeId elem);
+    NodeId lookup_region(const std::string& name) const;
+    NodeId lookup_conc_scope(const std::string& name) const;
+    TypeId resolve_type_ref(TypeRefId tid);
+    TypeId instantiate_struct(uint32_t gen_idx, const std::vector<TypeId>& args, Span sp);
+    uint32_t instantiate_fn(uint32_t gen_idx, const std::vector<TypeId>& args, Span call_span);
+
+    void collect_declarations();
+    void check_const(ConstInfo& ci);
+    void check_impl_conformance(const ImplEntry& impl, Span impl_span);
+    void check_fn_body(uint32_t fn_idx);
+
+    void check_stmt(NodeId id);
+    TypeId check_expr(NodeId id, TypeId expected = kInvalidId);
+    TypeId check_call(NodeId id, TypeId expected = kInvalidId);
+    TypeId check_method_call(NodeId id, NodeId receiver, const std::string& mname,
+                             const std::vector<NodeId>& raw_args, Span span);
+    TypeId check_match(NodeId id, TypeId expected = kInvalidId);
+    TypeId check_try(NodeId id);
+    TypeId check_comptime_expr(NodeId id);
+
+    void bind_pattern(PatternId pid, TypeId scrut_t, bool& binds_err);
+    void check_exhaustiveness(NodeId match_node, TypeId scrut_t, uint32_t arms_start, uint32_t arms_len);
+
+    bool unify_type_param(TypeRefId tr_id, TypeId actual,
+                          const std::vector<std::string>& tparams,
+                          std::unordered_map<std::string, TypeId>& inferred);
+
+    bool eval_comptime_block(NodeId block_id, ComptimeValue& out,
+                             std::unordered_map<std::string, ComptimeValue>& env,
+                             int& steps, bool& returned);
+    bool eval_comptime_expr(NodeId id, ComptimeValue& out,
+                            std::unordered_map<std::string, ComptimeValue>& env,
+                            int& steps);
+    bool eval_comptime_fn(uint32_t fn_idx, const std::vector<ComptimeValue>& args,
+                          ComptimeValue& out, int& steps, Span call_span);
+
+    bool is_mutable_place(NodeId id, std::string* reason = nullptr) const;
+    const VarBinding* lookup_var(const std::string& name) const;
+    void push_scope() { scopes_.emplace_back(); }
+    void pop_scope() { scopes_.pop_back(); }
+    void define_var(const std::string& name, TypeId t, bool is_mut, Span sp);
+
+    BodyMeta& cur_meta() { return sem_.functions[current_fn_idx_].meta; }
+};
+
+} // namespace rime

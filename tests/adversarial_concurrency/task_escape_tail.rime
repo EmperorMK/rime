@@ -1,0 +1,11 @@
+fn work() -> i32 {
+    return 42
+}
+
+pub fn main() -> i32 {
+    let leaked = scope s {
+        let h = s.spawn(work())
+        h
+    }
+    return leaked.join()
+}

@@ -1,0 +1,11 @@
+fn work() -> i32 {
+    return 42
+}
+
+pub fn main() -> i32 {
+    scope s {
+        let h = s.spawn(work())
+        return h
+    }
+    return 0
+}

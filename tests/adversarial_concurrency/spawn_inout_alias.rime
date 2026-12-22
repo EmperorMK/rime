@@ -1,0 +1,12 @@
+fn bump(inout x: i32) {
+    x += 1
+}
+
+pub fn main() -> i32 {
+    var v = 0
+    scope s {
+        s.spawn(bump(inout v))
+        s.spawn(bump(inout v))
+    }
+    return v
+}

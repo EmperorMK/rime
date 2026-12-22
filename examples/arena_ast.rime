@@ -1,0 +1,46 @@
+// Example: region-allocated AST evaluation
+// Demonstrates: lexical `region`, `r.alloc`, `read`/`write`, and `use std.math`.
+//
+// `r.alloc(value)` reserves storage for the duration of the region; every
+// allocation is released in O(1) when the region block ends.
+use std.math.{abs_i64, max_i64}
+use std.io.{print_i64, print_bool}
+
+pub enum Op {
+    Lit
+    Add
+    Mul
+}
+
+pub struct Expr {
+    pub op: Op
+    pub value: i64
+}
+
+pub fn eval(op: Op, value: i64) -> i64 {
+    return match op {
+        Op.Lit => value
+        Op.Add => value + 1
+        Op.Mul => value * 2
+    }
+}
+
+pub fn run_sample() -> i64 {
+    return region r {
+        let lit = r.alloc(Expr { op: Op.Lit, value: 4
+        })
+        let sum = r.alloc(Expr { op: Op.Add, value: lit.read ().value
+        })
+        let prod = r.alloc(Expr { op: Op.Mul, value: eval(sum.read ().op, sum.read ().value)
+        })
+        eval(prod.read ().op, prod.read ().value)
+    }
+}
+
+pub fn main() -> i32 {
+    println(run_sample())
+    print_i64(abs_i64(-7))
+    print_i64(max_i64(3, 9))
+    print_bool(run_sample() == 10)
+    return 0
+}

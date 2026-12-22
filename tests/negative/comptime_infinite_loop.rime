@@ -1,0 +1,10 @@
+pub fn main() -> i32 {
+    let x = comptime {
+        var i = 0
+        while true {
+            i += 1
+        }
+        i
+    }
+    return x
+}

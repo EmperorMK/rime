@@ -1,0 +1,15 @@
+pub struct Inner {
+    pub v: i32
+}
+
+pub struct Outer {
+    pub a: Inner
+    pub b: i32
+}
+
+pub fn main() -> i32 {
+    let o = Outer { a: Inner { v: 1 }, b: 2 }
+    let taken = o.a
+    let whole = o
+    return taken.v + whole.b
+}

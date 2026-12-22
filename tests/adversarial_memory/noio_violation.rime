@@ -1,0 +1,13 @@
+fn log_helper(x: i32) {
+    println(x)
+}
+
+@noio
+fn bad_noio() {
+    log_helper(1)
+}
+
+pub fn main() -> i32 {
+    bad_noio()
+    return 0
+}

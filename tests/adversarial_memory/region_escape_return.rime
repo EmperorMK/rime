@@ -1,0 +1,7 @@
+pub fn main() -> i32 {
+    let bad = region r {
+        let p = r.alloc(42)
+        p
+    }
+    return bad.read()
+}

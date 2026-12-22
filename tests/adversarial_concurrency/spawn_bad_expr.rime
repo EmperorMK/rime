@@ -1,0 +1,7 @@
+pub fn main() -> i32 {
+    scope s {
+        let x = 10
+        s.spawn(x)
+    }
+    return 0
+}

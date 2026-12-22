@@ -1,0 +1,10 @@
+pub fn main() -> i32 {
+    return region outer {
+        var slot = outer.alloc(1)
+        region inner {
+            let p = inner.alloc(2)
+            slot = p
+        }
+        slot.read()
+    }
+}

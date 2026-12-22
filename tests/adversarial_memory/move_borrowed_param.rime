@@ -1,0 +1,13 @@
+pub struct Res {
+    pub n: i32
+}
+
+fn bad_take(x: Res) -> Res {
+    return x
+}
+
+pub fn main() -> i32 {
+    let r = Res { n: 5 }
+    let y = bad_take(r)
+    return y.n
+}

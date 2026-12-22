@@ -1,0 +1,31 @@
+# Standard Library Directory
+
+Status: **Phase 8 — In Progress** (implemented modules are listed below; the rest of the planned layout is still reserved)
+
+Implemented modules (loaded with `use <path>`; see `compiler/semantic/modules.cpp`):
+- `core/assert.rime` — `assert(bool)`, `assert_eq_i64(i64, i64)`, `assert_eq_bool(bool, bool)`; aborts via C `exit(1)` with a message on failure.
+- `alloc/arena.rime` — region-backed helpers over `region`/`r.alloc`: `alloc_i64(i64)`, `alloc_sum(i64, i64)`, `alloc_roundtrip(i64, i64)`.
+- `std/io.rime` — typed print wrappers: `print_i64`, `print_bool`, `print_str`, `print_f64` (over the built-in `println`).
+- `std/math.rime` — `abs_i64`, `min_i64`, `max_i64`, `clamp_i64`, `sign_i64`, `gcd_i64`, `pow_i64`, `abs_f64`.
+- `std/string.rime` — `length(str) -> i64`, `is_empty(str) -> bool`, `equals_literal(str, str) -> bool` (calls C `strlen` through `extern "C"`).
+
+Usage:
+```rime
+use std.math.{abs_i64, gcd_i64}
+use std.string.length
+
+pub fn main() -> i32 {
+    println(gcd_i64(abs_i64(-48), 18))
+    println(length("rime"))
+    return 0
+}
+```
+
+Module resolution: for an importing file in directory `D`, the compiler searches `D` and each parent directory for `<path>.rime` and `<dir>/stdlib/<path>.rime` (local modules shadow the standard library).
+
+Planned strict separation (still to implement):
+- `core/` — Allocator-free, OS-free primitives (`Option`, `Result`, slices, atomics, numerics, traits, `Pool` interfaces).
+- `alloc/` — Explicit allocator/region interfaces, arenas, collections (`Vec`, `Map`, `String`, `Shared`).
+- `std/` — Filesystem, networking, HTTP, JSON, serialization, crypto, sync, concurrency, time, math, randomness, OS/process, compression, testing.
+
+Known limitations: the resolver uses a single flat namespace, so a module's exported function cannot call a private helper in the same module yet, and two modules cannot export the same name.

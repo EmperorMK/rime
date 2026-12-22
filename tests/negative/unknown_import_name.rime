@@ -1,0 +1,5 @@
+use std.math.{no_such_fn}
+
+pub fn main() -> i32 {
+    return 0
+}

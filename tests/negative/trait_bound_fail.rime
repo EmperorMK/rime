@@ -1,0 +1,16 @@
+trait Hash {
+    fn hash(read self) -> i32
+}
+
+struct Plain {
+    v: i32
+}
+
+fn require_hash<T: Hash>(x: T) -> i32 {
+    return 1
+}
+
+pub fn main() {
+    let p = Plain { v: 3 }
+    println(require_hash(p))
+}

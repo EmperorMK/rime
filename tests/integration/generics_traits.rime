@@ -1,0 +1,47 @@
+pub struct Pair<A, B> {
+    pub first: A
+    pub second: B
+}
+
+pub trait Measurable {
+    fn value(read self) -> i32
+    fn grow(inout self, delta: i32)
+}
+
+pub struct BoxVal {
+    pub n: i32
+}
+
+impl Measurable for BoxVal {
+    fn value(read self) -> i32 {
+        return self.n
+    }
+    fn grow(inout self, delta: i32) {
+        self.n += delta
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn extract_double<T: Measurable>(x: T) -> i32 {
+    return identity(x.value()) * 2
+}
+
+pub fn main() -> i32 {
+    let p = Pair { first: 7, second: true
+    }
+    let a = identity(42)
+    let b = identity<f64>(2.5)
+    var bv = BoxVal { n: 5
+    }
+    bv.grow(4)
+    println(p.first)
+    println(p.second)
+    println(a)
+    println(b)
+    println(bv.value())
+    println(extract_double(bv))
+    return 0
+}

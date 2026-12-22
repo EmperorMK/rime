@@ -1,0 +1,10 @@
+pub struct Res {
+    pub n: i32
+}
+
+pub fn main() -> i32 {
+    let a = Res { n: 1 }
+    let b = a
+    println(a.n)
+    return b.n
+}

@@ -1,0 +1,22 @@
+// Phase 8: `use` imports from core / alloc / std plus selective imports and pub visibility.
+use core.assert
+use std.math.{abs_i64, min_i64, max_i64, clamp_i64, gcd_i64, pow_i64}
+use std.string.{length, is_empty}
+use std.io.{print_i64}
+use alloc.arena.{alloc_sum, alloc_roundtrip}
+
+pub fn main() -> i32 {
+    assert(gcd_i64(48, 18) == 6)
+    assert_eq_i64(abs_i64(-5), 5)
+    assert_eq_bool(is_empty(""), true)
+    print_i64(clamp_i64(15, 0, 10))
+    println(min_i64(3, 9))
+    println(max_i64(3, 9))
+    println(length("rimelang"))
+    println(is_empty(""))
+    println(is_empty("x"))
+    println(alloc_sum(4, 6))
+    println(alloc_roundtrip(10, 5))
+    println(pow_i64(2, 10))
+    return 0
+}

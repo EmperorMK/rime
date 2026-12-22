@@ -1,0 +1,23 @@
+// std // string
+//
+// String helpers for Rime's built-in `str` type.
+//
+// Usage:
+//     use std.string
+//
+// Note: C string functions receive a `str` as a NUL-terminated `const char*`,
+// which is valid for string literals (the only str values created so far).
+
+extern "C" fn strlen(s: str) -> usize
+
+pub fn length(s: str) -> i64 {
+    return strlen(s) as i64
+}
+
+pub fn is_empty(s: str) -> bool {
+    return strlen(s) == 0
+}
+
+pub fn equals_literal(a: str, b: str) -> bool {
+    return a == b
+}

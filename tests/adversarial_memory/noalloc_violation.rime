@@ -1,0 +1,15 @@
+fn alloc_helper() -> i32 {
+    return region r {
+        let p = r.alloc(7)
+        p.read()
+    }
+}
+
+@noalloc
+fn bad_noalloc() -> i32 {
+    return alloc_helper()
+}
+
+pub fn main() -> i32 {
+    return bad_noalloc()
+}

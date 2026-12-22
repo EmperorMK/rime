@@ -1,0 +1,47 @@
+fn safe_half(n: i32) -> i32? {
+    if n % 2 != 0 {
+        return None
+    }
+    return Some(n / 2)
+}
+
+fn quarter(n: i32) -> i32? {
+    let h = safe_half(n)?
+    return safe_half(h)
+}
+
+fn checked_div(a: i32, b: i32) -> Result<i32, str> {
+    if b == 0 {
+        return Err("div by zero")
+    }
+    return Ok(a / b)
+}
+
+fn div_plus_one(a: i32, b: i32) -> Result<i32, str> {
+    let q = checked_div(a, b)?
+    return Ok(q + 1)
+}
+
+pub fn main() -> i32 {
+    let q1 = match quarter(20) {
+        Some(v) => v
+        None => -1
+    }
+    let q2 = match quarter(10) {
+        Some(v) => v
+        None => -1
+    }
+    let r1 = match div_plus_one(10, 2) {
+        Ok(v) => v
+        Err(_) => -9
+    }
+    let r2 = match div_plus_one(10, 0) {
+        Ok(_) => 0
+        Err(_) => -9
+    }
+    println(q1)
+    println(q2)
+    println(r1)
+    println(r2)
+    return 0
+}

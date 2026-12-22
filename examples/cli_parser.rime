@@ -1,0 +1,88 @@
+// Example: CLI argument parser
+// Demonstrates: enums with payloads, match on str, Result, and `use std.string`.
+use std.string.{length, is_empty}
+
+pub enum Command {
+    Build(str)
+    Test(str)
+    Help
+}
+
+pub enum CliError {
+    MissingValue(str)
+    UnknownFlag(str)
+    UnknownCommand(str)
+}
+
+pub fn parse_args(command: str, value: str) -> Result<Command, CliError> {
+    if is_empty(command) {
+        return Ok(Command.Help)
+    }
+    match command {
+        "help" | "-h" | "--help" => {
+            return Ok(Command.Help)
+        }
+        "build" => {
+            if is_empty(value) {
+                return Err(CliError.MissingValue("target"))
+            }
+            return Ok(Command.Build(value))
+        }
+        "test" => {
+            return Ok(Command.Test(value))
+        }
+        "deploy" => {
+            return Err(CliError.UnknownFlag("--target"))
+        }
+        _ => {
+            return Err(CliError.UnknownCommand(command))
+        }
+    }
+}
+
+fn describe_command(c: Command) -> str {
+    return match c {
+        Command.Help => "help"
+        Command.Build(target) => match target {
+            "linux" => "build linux"
+            _ => "build other"
+        }
+        Command.Test(filter) => match filter {
+            "parser" => "test parser"
+            _ => "test all"
+        }
+    }
+}
+
+fn describe_error(e: CliError) -> str {
+    return match e {
+        CliError.MissingValue(flag) => match flag {
+            "target" => "error: missing target"
+            _ => "error: missing value"
+        }
+        CliError.UnknownFlag(flag) => match flag {
+            "--target" => "error: unknown --target"
+            _ => "error: unknown flag"
+        }
+        CliError.UnknownCommand(_) => "error: unknown command"
+    }
+}
+
+pub fn describe(cmd: Result<Command, CliError>) -> str {
+    return match cmd {
+        Ok(c) => describe_command(c)
+        Err(e) => describe_error(e)
+    }
+}
+
+pub fn main() -> i32 {
+    println(describe(parse_args("build", "linux")))
+    println(describe(parse_args("build", "windows")))
+    println(describe(parse_args("test", "parser")))
+    println(describe(parse_args("build", "")))
+    println(describe(parse_args("deploy", "prod")))
+    println(describe(parse_args("frobnicate", "")))
+    println(describe(parse_args("", "")))
+    println(length("rime"))
+    return 0
+}

@@ -1,0 +1,30 @@
+pub struct Vec2 {
+    pub x: i32
+    pub y: i32
+}
+
+pub enum State {
+    Idle
+    Running
+    Done
+}
+
+fn translate(inout p: Vec2, dx: i32, dy: i32) {
+    p.x += dx
+    p.y += dy
+}
+
+pub fn main() -> i32 {
+    let x = 3
+    var p = Vec2 { x, y: 4
+    }
+    translate(inout p, 7, -1)
+
+    let s = State.Running
+    let code = s as i32
+
+    println(p.x)
+    println(p.y)
+    println(code)
+    return 0
+}

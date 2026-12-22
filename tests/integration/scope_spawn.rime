@@ -1,0 +1,51 @@
+pub struct Pair {
+    pub x: i32
+    pub y: i32
+}
+
+fn sum_range(lo: i32, hi: i32) -> i32 {
+    var acc = 0
+    var i = lo
+    while i <= hi {
+        acc += i
+        i += 1
+    }
+    return acc
+}
+
+fn write_val(inout dst: i32, v: i32) {
+    dst = v
+}
+
+pub fn main() -> i32 {
+    var total = 0
+    scope s {
+        let t1 = s.spawn(sum_range(1, 100))
+        let t2 = s.spawn(sum_range(101, 200))
+        let t3 = s.spawn(sum_range(201, 300))
+        total = t1.join() + t2.join() + t3.join()
+    }
+    println(total)
+
+    var p = Pair { x: 0, y: 0
+    }
+    var auto_joined = 0
+    scope s2 {
+        s2.spawn(write_val(inout p.x, 11))
+        s2.spawn(write_val(inout p.y, 22))
+        s2.spawn(write_val(inout auto_joined, 77))
+    }
+    println(p.x + p.y)
+    println(auto_joined)
+
+    var before = false
+    var after = false
+    scope s3 {
+        before = s3.is_cancelled()
+        s3.cancel()
+        after = s3.is_cancelled()
+    }
+    println(before)
+    println(after)
+    return 0
+}

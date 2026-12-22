@@ -1,0 +1,5 @@
+extern "Rust" fn foo(x: i32) -> i32
+
+pub fn main() -> i32 {
+    return 0
+}

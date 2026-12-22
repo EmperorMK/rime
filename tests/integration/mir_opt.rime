@@ -1,0 +1,26 @@
+fn compute_folded() -> i32 {
+    let a = 10 + 20 * 2
+    let b = a - 8
+    if (2 + 2 == 4) && (b > 10) {
+        return b
+    } else {
+        return -999
+    }
+}
+
+fn short_circuit(flag: bool, x: i32) -> i32 {
+    if flag && (10 / x > 1) {
+        return 1
+    }
+    if (!flag) || (x == 0) {
+        return 2
+    }
+    return 3
+}
+
+pub fn main() -> i32 {
+    println(compute_folded())
+    println(short_circuit(false, 0))
+    println(short_circuit(true, 2))
+    return 0
+}

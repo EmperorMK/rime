@@ -1,0 +1,13 @@
+// Phase 8: extern "C" declarations, @c_include, and str -> const char* ABI passing.
+@c_include("string.h")
+
+extern "C" fn strlen(s: str) -> usize
+extern "C" fn abs(x: i32) -> i32
+
+pub fn main() -> i32 {
+    println(abs(-7))
+    println(strlen("rime"))
+    let n: i64 = strlen("hello") as i64
+    println(n)
+    return 0
+}

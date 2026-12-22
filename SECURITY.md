@@ -1,0 +1,92 @@
+# Rime Security
+
+Phase 9 security audit of the Rime compiler and its tooling. This document
+records the threat model, what was checked, findings, and their status. It
+describes the current code only; it does not claim more than was verified.
+
+## Threat model
+
+- The compiler processes **untrusted source text** (`rime check`, `lint`, `fmt`,
+  `doc`, `test`, `lsp`). These modes must never crash, hang, or read/write files
+  outside the requested inputs.
+- `rime run`/`build` additionally compiles and executes generated C through the
+  host C toolchain and runs the produced binary. Running untrusted programs is
+  inherently unsafe; use `rime check` to analyze untrusted code.
+- A **local attacker on the same machine** who can create files in the shared
+  temporary directory is considered when the compiler writes intermediate files.
+- The compiler is not a sandbox: `extern "C"`, `@c_include`, `unsafe`, and
+  `comptime` are user-requested capabilities.
+
+## What was checked
+
+- Full test suite under AddressSanitizer + UndefinedBehaviorSanitizer
+  (`build/rime-san`, `make test`): 99/99 passing, no sanitizer reports.
+- Manual review of the driver (`compiler/driver/main.cpp`), module loader
+  (`compiler/semantic/modules.cpp`), parser, and tooling for unsafe input handling.
+- Adversarial nesting inputs (100,000 nested parentheses and `if` blocks).
+- Memory-limit and recursion behavior of the parser and comptime evaluator.
+
+## Findings
+
+### 1. Stack exhaustion on deeply nested input - FIXED
+
+Untrusted input with 100,000 nested `if` blocks crashed the compiler with
+SIGSEGV (rc 139) before a diagnostic could be printed. The parser now tracks
+recursion depth (`Parser::kMaxNesting = 512`) for expressions, types, and blocks,
+reports `E0150: nesting too deep (limit 512)`, and recovers without crashing.
+Verified: the same inputs now exit 1 with `E0150`. A regression test generates a
+20,000-deep program and asserts `E0150` under the sanitizer build
+(`tests/run_tests.sh`).
+
+### 2. Predictable temporary file names - FIXED
+
+`rime run`/`build` wrote intermediate files to `/tmp/rime_out_<pid>.c`,
+`/tmp/rime_out_<pid>.o`, and `/tmp/rime_bin_<pid>`. A local attacker could
+pre-create those names (e.g. as symlinks) and influence what the compiler writes
+or executes. The driver now creates a private directory with `mkdtemp`
+(mode 0700, unpredictable name) and keeps the C file, object, and run binary
+inside it; the directory is removed on every exit path. Manifest builds still
+write to the project's `target/` directory by design.
+
+### 3. Shell command construction - MITIGATED, reviewed
+
+The driver invokes the C compiler through `std::system`. Every interpolated
+value (compiler path from `--cc`/`CC`, input/output paths, `--link` library
+names) is passed through `shell_quote`, which wraps in single quotes and escapes
+embedded single quotes. No unquoted user input was found. Users should still
+treat `--cc`/`CC` as trusted configuration, since it selects an executable.
+
+### 3. Comptime evaluation bounds - PRESENT
+
+`comptime` evaluation is step-limited and reports `E0330` on runaway loops
+(covered by `tests/negative/comptime_infinite_loop.rime`), preventing an
+untrusted program from hanging the compiler in a compile-time loop.
+
+### 4. Module import cycles - HANDLED
+
+The module loader keys modules by canonical path and only loads each file once,
+so cyclic `use` graphs terminate.
+
+### 5. Resource exhaustion - LIMITED MITIGATION
+
+The nesting guard bounds recursion. There is no explicit input-size cap, and
+very large inputs can still consume memory/time proportional to their size
+(spans are 32-bit, so inputs are effectively limited to 4 GiB). The cgroup
+limits of the host provide a backstop. Treat this as a known limitation.
+
+## Known remaining risks
+
+- The LSP reads JSON-RPC from stdin; it was exercised with the tooling test but
+  not fuzzed. Random-input fuzzing of `rime check` under ASan/UBSan is planned,
+  not yet completed.
+- `rime test` writes a synthesized runner named `rime_test_<pid>.rime` into the
+  test file's directory (falling back to the temp directory). A hostile
+  directory could interfere; run tests only in directories you control.
+- Generated C is compiled by the host toolchain with the user's privileges; the
+  compiler does not sandbox `extern "C"` code or `@c_include` headers.
+- No signed releases or supply-chain verification exists yet.
+
+## Reporting
+
+Security issues should be reported privately to the project maintainers with a
+minimal reproducer and the affected version (`rime --help` prints it).

@@ -1,0 +1,16 @@
+trait Shape {
+    fn area(read self) -> i32
+    fn sides(read self) -> i32
+}
+
+struct Dot {
+    x: i32
+}
+
+impl Shape for Dot {
+    fn area(read self) -> i32 {
+        return 0
+    }
+}
+
+pub fn main() {}

@@ -1,0 +1,5 @@
+use does.not.exist
+
+pub fn main() -> i32 {
+    return 0
+}

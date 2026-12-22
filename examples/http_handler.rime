@@ -1,0 +1,51 @@
+// Example: HTTP request routing with C ABI interop
+// Demonstrates: `extern "C"` declarations, `use std.string`, enums and match on str.
+use std.string.{length}
+use std.io.{print_bool}
+
+extern "C" fn puts(s: str) -> i32
+
+pub struct Request {
+    pub method: str
+    pub path: str
+}
+
+pub struct Response {
+    pub status: i32
+    pub body: str
+}
+
+pub fn route(req: Request) -> Response {
+    return match req.method {
+        "GET" => match req.path {
+            "/health" => Response { status: 200, body: "ok"
+            }
+            "/version" => Response { status: 200, body: "rime"
+            }
+            _ => Response { status: 404, body: "not found"
+            }
+        }
+        _ => Response { status: 405, body: "method not allowed"
+        }
+    }
+}
+
+pub fn handle(req: Request) {
+    let resp = route(req)
+    println(resp.status)
+    println(resp.body)
+}
+
+pub fn main() -> i32 {
+    handle(Request { method: "GET", path: "/health"
+    })
+    handle(Request { method: "GET", path: "/version"
+    })
+    handle(Request { method: "GET", path: "/missing"
+    })
+    handle(Request { method: "POST", path: "/health"
+    })
+    let ignored = puts("handled by libc puts")
+    print_bool(length("/health") == 7)
+    return 0
+}

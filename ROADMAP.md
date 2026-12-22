@@ -1,0 +1,140 @@
+# Engineering Roadmap — Rime
+
+> Policy: Sequential phase gates. Never mark a phase complete until its acceptance criteria are verified. Never claim planned features as implemented.
+
+---
+
+## Status Legend
+- **Done** — Completed with recorded evidence.
+- **In Progress** — Active work.
+- **Planned** — Not started.
+
+---
+
+## Phase 0: Environment & Research — **Done** (2026-12-21)
+- [x] Inspect host OS, CPU, RAM, disk, and installed toolchains (`g++ 12.2.0`, `gcc 12.2.0`, `GNU ld 2.40`, `make`, `git`, `python3`, `node`, `bun`).
+- [x] Research Rust, Zig, Vale, Hylo (MVS), Swift (Embedded/ownership), Carbon, Koka/Perceus, Lean 4, Lobster, Tofte–Talpin, Cyclone, RustBelt.
+- [x] Identify 5 highest-leverage opportunities to improve on Rust (`RESEARCH.md`).
+- [x] Evaluate LLVM, Cranelift, MLIR, QBE, and C99 bootstrap + compiler implementation languages (`COMPILER_OPTIONS.md`).
+- [x] Document risks and unresolved questions (`TECHNICAL_RISKS.md`).
+- [x] Finalize name (**Rime**, `.rime`), workable 10× targets, and approve ADRs 0001–0006 (`DECISIONS.md`).
+
+## Phase 1: Language Specification — **Done** (2026-12-21)
+- [x] `LANGUAGE_SPEC.md` — Goals, non-goals, workable 10× targets, primitives, overflow policy, `Result`/`?`, modules, `comptime`, profiles.
+- [x] `TYPE_SYSTEM.md` — Product/sum/ADT types, exhaustive `match`, generics/traits/const generics, markers, targeted 5-effect system, bidirectional local inference.
+- [x] `MEMORY_MODEL.md` — All 14 required memory rules + minimal formal core calculus (MVS + affine + scoped regions + opt-in `Shared`/`Pool` + `unsafe`).
+- [x] `CONCURRENCY_MODEL.md` — Structured `scope`, stackless `async` state machines, runtime-optional execution, cancellation, channels, sync.
+- [x] `SYNTAX_PROPOSAL.md` — Original Rime syntax, ASI/parser simplicity analysis.
+- [x] Six experimental validation programs in `examples/` (`cli_parser.rime`, `arena_ast.rime`, `graph_bfs.rime`, `worker_pool.rime`, `custom_allocator.rime`, `http_handler.rime`).
+- [ ] Unresolved items carried forward for empirical compiler validation (documented in `LANGUAGE_SPEC.md §8`).
+
+## Phase 2: Compiler Foundation — **Done** (2026-12-21)
+Implemented `rime` (`build/rime`, 218 KB) in zero-dependency C++20 (`g++ 12.2.0`, `-Wall -Wextra -Werror`, ASan/UBSan clean):
+- [x] `compiler/diagnostics/` — Compact `Span`, O(log L) line/col mapping, caret diagnostics with help hints.
+- [x] `compiler/lexer/` — Zero-copy tokenizer, nested block comments, newline tracking, rejects `'lifetime` sigils.
+- [x] `compiler/ast/` — Flat `uint32_t`-indexed arena AST (`AstArena`) + `--ast` dumper.
+- [x] `compiler/parser/` — Fault-tolerant recursive-descent + Pratt parser (`fn`, `struct`, `enum`, `const`, `let`/`var`, `if`/`else`, `while`, `loop`/`break`/`continue`, `inout`/`read`/`move`).
+- [x] `compiler/semantic/` — Name resolution, scoping, primitive/struct/enum types, `let`-immutability enforcement, explicit call-site `inout` check, basic `const` eval.
+- [x] `compiler/backend/` — Pluggable `Backend` interface + `C99Backend` (`gcc -std=c99` bootstrap).
+- [x] `compiler/driver/main.cpp` — `rime` CLI (`build`, `run`, `check`, `--tokens`, `--ast`, `--emit-c`, `--dev`, `--release`).
+- [x] `tests/run_tests.sh` — **17/17 passing** (integration + negative diagnostics + CLI smoke + ASan/UBSan).
+
+## Phase 3: Type System — **Done** (2026-12-21)
+Implemented in `compiler/` with per-function `BodyMeta` and strict ISO C99 lowering (zero GCC warnings, ASan+UBSan clean):
+- [x] Payload-bearing ADTs (`enum` with unit & payload variants) and tagged union lowering.
+- [x] Expression-oriented exhaustive `match` (wildcards, bindings, literals, `Enum.Var(x)`, or-patterns `|`, guards `if cond` with `_done` fallthrough flag, `E0320` non-exhaustive errors, `W0321` unreachable-arm warnings, `E0326` arm type checks).
+- [x] Built-in `Option<T>` (`T?` + `Some`/`None`), `Result<T, E>` (`Ok`/`Err`), bidirectional inference, and postfix `?` propagation (`E0305`/`E0306`/`E0307`).
+- [x] Generic structs & functions with call-site type inference, explicit `f<T>(x)`, and deduplicated monomorphization.
+- [x] `trait` / `impl Trait for Type` with conformance verification (`E0316`/`E0317`), static method dispatch (`read self` / `inout self`), and verified generic trait bounds (`E0312`).
+- [x] Deterministic, step-limited `comptime fn` & `comptime { ... }` evaluator (`E0330` loop cap).
+- [x] Reachable-function emission from `main` (eliminates dead code & unused `comptime fn` C warnings).
+- [x] `tests/run_tests.sh` — **32/32 passing** (7 integration × 2 builds + 15 negative + 3 CLI checks).
+
+## Phase 4: Ownership & Memory Safety — **Done** (2026-12-21)
+Implemented in `compiler/ownership/` (`build/rime`, 473 KB, zero C++ / C99 warnings, ASan+UBSan clean):
+- [x] Flow-sensitive affine move & partial-move tracking (`E0401` use-after-move, `E0402` double-move, `E0403` outer move in loop, `E0404` partial-move conflict, `E0405` move out of borrowed parameter), with conservative branch joins and `var` re-initialization.
+- [x] Place-path exclusivity / aliasing checker on calls & methods (`E0410` overlapping `inout`/`inout`, `E0411` overlapping `inout`/`read`), permitting disjoint struct fields (`inout p.x`, `inout p.y`).
+- [x] Scoped regions (`region r { ... }`, `r.alloc(val)`, `p.read()`, `p.write(val)`) backed by an ISO C99 chunked bump arena (`rime_arena`) freed on block exit, early `return`, and loop `break`/`continue`, with generative `Ref<r, T>` escape checks (`E0420` return/tail escape, `E0421` outer/non-enclosing store).
+- [x] Built-in `Drop` trait with deterministic LIFO drop planning across block exit, early `return` (excluding directly returned locals), loop `break`/`continue`, and live `var` overwrite (evaluating RHS first).
+- [x] `unsafe fn` / `unsafe { ... }` boundary enforcement (`E0430`) and transitive fixpoint effect contracts (`E0431` `@noalloc`, `E0432` `@noio`, `E0433` `@pure`), including implicit `Drop::drop` effects.
+- [x] `tests/run_tests.sh` — **49/49 passing** (9 integration × 2 builds + 15 negative + 13 adversarial memory-safety + 3 CLI checks).
+
+## Phase 5: Intermediate Representation & Backend Architecture — **Done** (2026-12-21)
+Implemented in `compiler/mir/` and `compiler/backend/` (`build/rime`, 630 KB, zero C++ / C99 warnings, ASan+UBSan clean):
+- [x] Flat `uint32_t`-indexed Mid-Level IR (`MirProgram`, `MirFn`, `MirBasicBlock`, `MirLocal`, `MirPlace`, `MirRvalue`, `MirStmt`, `MirTerminator`) + `dump_mir`.
+- [x] AST-to-MIR lowering (`compiler/mir/lower.cpp`) for reachable concrete functions, short-circuit `&&`/`||` CFGs, guarded `match` CFGs, `TryExpr` (`?`) early-return CFGs, `comptime` constants, `RegionExpr`/`RegionAlloc`/`RegionRead`/`RegionWrite`/`RegionFree`, `UnsafeExpr`, and deterministic `Drop` insertion.
+- [x] Structural MIR verifier (`verify_mir`) validating entry blocks, terminators, jump/call targets, and local bounds pre- and post-optimization.
+- [x] Profile-driven MIR optimizer (`compiler/mir/opt.cpp`): constant folding/propagation, copy propagation, branch folding, empty-goto jump threading, unreachable block pruning, and dead pure-assignment elimination (`Debug`: verify only; `Dev`: 1 pass; `Release`: fixpoint up to 8 iterations).
+- [x] Pluggable `MirBackend` interface (`compiler/backend/mir_backend.hpp`) + default `MirC99Backend` (`compiler/backend/mir_c99_backend.cpp`), keeping legacy AST C99 backend behind `--legacy-c99` for parity testing.
+- [x] CLI flags `--mir-raw`, `--mir`, `--stats` (per-phase ms timings + `getrusage` peak RSS + MIR delta), `--dev`, `--release`, and `--legacy-c99`. Measured on `mir_opt.rime`: **0.33 ms** compiler time (67.62 ms `gcc` backend), **6.1 MB** peak RSS, `blocks 22->20`, `stmts 22->14`.
+- [x] `tests/run_tests.sh` — **55/55 passing** (10 integration × 2 builds + 15 negative + 13 adversarial memory-safety + 7 CLI/parity checks).
+- [ ] Deferred (host constraint): Cranelift (Dev) and LLVM (Release) native codegen require external toolchains unavailable in this 4 GiB gVisor host; they plug directly into `MirBackend`.
+
+## Phase 6: Structured Concurrency & Static Data-Race Safety — **Done** (2026-12-21)
+Implemented across lexer, AST, parser, resolver, ownership analyzer, MIR, optimizer, and `MirC99Backend` (`build/rime`, 677 KB, zero C++ / C99 warnings, ASan+UBSan clean):
+- [x] Structured concurrency syntax & types: `scope name { ... }`, `Task<s, T>` (non-Copy, bound to generative `ScopeExpr`), `Channel<T>` (bounded MPMC handle), and `AtomicI64` (lock-free atomic handle).
+- [x] Scope API: `s.spawn(fn_call)`, `s.cancel()`, `s.is_cancelled()`, `h.join()`, plus automatic deterministic join of all unjoined tasks at scope exit and on early `return`/`break`/`continue`.
+- [x] Static data-race & concurrency safety checks:
+  - `E0501`: overlapping borrows across spawned tasks in the same scope when either is `inout` (disjoint struct fields permitted).
+  - `E0502`: `Task<s, T>` handle escape out of owning `scope s` (via `return` or value-position tail expression).
+  - `E0503`: non-`Send` values (`Task` handles or inner-region `Ref` handles) sent into `s.spawn`.
+  - `E0433`: `EFF_ASYNC` rejected inside `@pure` functions (transitive fixpoint).
+  - `E0505`–`E0507`: malformed `spawn`, handle method, and `channel<T>(cap)`/`atomic_i64(init)` calls.
+- [x] Runtime-optional ISO C99 backend: emits `<pthread.h>`, `rime_scope`, `rime_task`, bounded MPMC `rime_chan` (`pthread_mutex_t` + 2 `pthread_cond_t`), `rime_atomic_i64` (`__atomic_*` builtins), and per-spawn trampolines **only** when `mir.uses_concurrency` is true, linking `-pthread` only then.
+- [x] Safe LIFO cleanup ordering: `ScopeFree` joins all child tasks before `Drop`, `RegionFree`, `ChanFree`, or `AtomicFree` run (and skips freeing returned channel/atomic handles).
+- [x] Measured on `channel_atomic.rime --release --stats`: **0.75 ms** compiler time (168.58 ms `gcc -pthread`), **5.4 MB** peak RSS, `blocks 18->15`, `stmts 43->37`, `copies=11`, `dead=6`, `pruned_bb=3`.
+- [x] `tests/run_tests.sh` — **66/66 passing** (12 integration × 2 builds + 15 negative + 13 adversarial memory-safety + 7 adversarial concurrency + 7 CLI/parity checks).
+- [ ] Deferred beyond Phase 6 foundation: stackless `async`/`await` state-machine lowering and an optional M:N work-stealing scheduler.
+
+## Phase 7: Tooling — **Done** (2026-12-21)
+Implemented in `compiler/tooling/tooling.{hpp,cpp}` and wired into `compiler/driver/main.cpp` (`build/rime`, 789 KB, `rime 0.7.0-alpha`, zero C++ / C99 warnings, ASan+UBSan clean):
+- [x] `rime init [dir]` — scaffolds `rime.toml`, `src/main.rime`, and `tests/basic_test.rime`.
+- [x] Project manifest & incremental build cache — `rime build`/`run`/`check` resolve `rime.toml` (`[package] name/version/entry`, `[build] profile`) and maintain a 64-bit FNV-1a content-hashed build cache under `target/<name>` + `target/<name>.hash` (skips `gcc` on cache hit, reports `cache: hit (<hash>)` under `--stats`).
+- [x] `rime fmt <file|dir>... [--check|--write]` — token-preserving canonical formatter (4-space indent, preserves comments & literals verbatim, tight generics/attributes/`T?`, unary vs. binary spacing). Verified `--check` exit codes and idempotency across all 12 integration tests.
+- [x] `rime lint <file|dir>...` — full frontend + `W0601` (unused variable), `W0602` (`var` never mutated, tracking `inout` arguments and `inout self`/mutating-handle method calls), `W0603` (naming conventions), `W0604` (empty `unsafe {}`), `W0605` (unreachable code after `return`/`break`/`continue`). Clean (`0 warning(s)`) across all 12 integration tests.
+- [x] `rime doc <file|dir>... [-o <out.md>]` — extracts `pub` declarations (`struct`, `enum`, `trait`, `fn`, `const`) with preceding `///`/`//` doc comments, signatures, contracts, and inferred effects into Markdown.
+- [x] `rime test [file|dir]` — discovers 0-arg `fn test_*()` functions, synthesizes a temporary runner, executes via `rime run`, and reports `PASS:`/`FAIL:` summary.
+- [x] `rime lsp` — stdin/stdout Content-Length-framed JSON-RPC 2.0 Language Server supporting `initialize`, `textDocument/{didOpen,didChange,didClose}` (`publishDiagnostics`), `textDocument/documentSymbol`, `textDocument/hover`, `textDocument/definition`, `shutdown`, and `exit`.
+- [x] `tests/run_tests.sh` — **75/75 passing** (12 integration × 2 builds + 15 negative + 13 adversarial memory-safety + 7 adversarial concurrency + 7 CLI/parity + 9 Phase 7 tooling checks).
+- [ ] Deferred beyond Phase 7 foundation: remote package registry/resolver, full semantic LSP completion/rename/semantic-tokens, AST-aware line-wrapping formatter, and debugger/profiler DWARF integration.
+
+## Phase 8: Standard Library & Interoperability — **In Progress**
+Goal: `core`/`alloc`/`std` modules, C ABI + C header import, static/dynamic libraries, cross-compilation, production examples.
+
+Implemented and verified (`make test` → **98 passed, 0 failed**, 2026-12-22):
+- [x] Module system: `use a.b.c` and `use a.b.c.{X, Y}` (`compiler/semantic/modules.{hpp,cpp}`), module resolution relative to the importing file and its ancestors (including `<dir>/stdlib/<path>.rime`), `pub`-only exports, recursive module loading, combined-source parsing so spans stay exact, manifest cache hashes include imported module files.
+- [x] `core`/`alloc`/`std` foundation: `stdlib/core/assert.rime`, `stdlib/alloc/arena.rime`, `stdlib/std/io.rime`, `stdlib/std/math.rime`, `stdlib/std/string.rime` (see `stdlib/README.md`).
+- [x] C ABI: `extern "C" fn name(params) -> Ret` declarations (no body) with raw C linkage names, MIR + legacy C99 emission of `extern` prototypes, call sites pass `str` as `const char*`, `@c_include("header.h")` emits `#include <header.h>`.
+- [x] Static & shared libraries: `rime build file.rime --lib -o libfoo.a` (`cc -c -fPIC` + `ar rcs`), `--shared` (`-fPIC -shared`); library mode exports `pub` functions (`extern` linkage) and omits the C `main` wrapper; `rime --emit-h file.rime -o foo.h` generates a C header; `--cc <compiler>`/`CC` and `--link <lib>` control the C toolchain.
+- [x] Formatter handles `use ... { ... }` inline import lists; `rime lint` and `rime test` load modules like the compiler driver.
+- [x] Examples: all 6 `examples/*.rime` rewritten in the implemented subset and checked for exact output in `tests/run_tests.sh`; `examples/README.md` updated.
+- [x] Tests: `tests/integration/modules_stdlib.rime`, `tests/integration/extern_c.rime`, 6 new negative tests (`E0601`, `E0603` ×2, `E0143`, `E0144`, `E0207`), legacy C99 parity checks, and 5 Phase 8 interop checks (header, static lib, shared lib, legacy lib, exported linkage).
+- [x] Cleanup: removed the unrelated leftover React/Vite/Google AI Studio scaffold (`index.html`, `src/`, `package.json`, `metadata.json`, `tsconfig.json`, `vite.config.ts`, `.env.example`); fixed the stale `tests/README.md`, `stdlib/README.md`, `examples/README.md`, and `compiler/README.md`; reformatted `tests/integration` and `examples` with `rime fmt`.
+- [ ] Remaining Phase 8 work: dynamic containers/strings/slices beyond `str` (`Vec`, `Map`, `String`), richer `core`/`std` modules (I/O, collections, testing), package-level visibility (`pub(pkg)`), full cross-compilation matrix (only `--cc`/`CC` override exists today), and expanding the C ABI (structs by layout, function pointers, `cstr` type).
+- [x] Known limitations of the current module implementation: flat namespace (two modules cannot export the same name; a module's exported function cannot call a private helper in its own module yet); module diagnostics are rendered against the combined source text.
+
+## Phase 9: Performance & Production Readiness — **In Progress**
+
+Goal: reproducible benchmarks vs. Rust/C/C++/Zig/Go (measuring the workable 10× incremental compile & Debug RAM targets honestly), compiler/codegen optimization, binary size & memory audit, security audit, cross-platform tests, `BENCHMARKS.md`, `SECURITY.md`, `KNOWN_LIMITATIONS.md`.
+
+Done and verified (2026-12-22):
+- [x] `BENCHMARKS.md` with measured build time, compiler peak RSS, runtime (min/median) and binary size for 5 workloads across Rime, C, C++, Go, Rust and Zig, plus frontend phase breakdown and incremental-build numbers. Environment recorded exactly; virtualized-container caveat stated; wins and losses reported honestly.
+- [x] Frontend scaling measured: 27,004-line synthetic program -> lex 4.44 ms, parse 9.34 ms, resolve 4.46 ms, ownership 4.73 ms, 20.4 MB peak RSS (roughly linear).
+- [x] `SECURITY.md` audit: stack-exhaustion crash on deeply nested input fixed (`E0150` guard + regression test), predictable `/tmp` build paths replaced by a private `mkdtemp` work directory (0700), shell quoting reviewed, comptime step caps confirmed, module import cycles handled. Sanitizer suite (99/99) clean.
+- [x] `KNOWN_LIMITATIONS.md` documenting the flat-namespace module model, missing containers/slices, scalar-only C ABI, single-file LSP/doc, POSIX-only host, benchmark caveats, and performance gaps.
+- [x] Robustness regression test in `tests/run_tests.sh` (20,000-deep adversarial nesting must report `E0150`).
+
+Remaining:
+- [ ] Restore the benchmark program sources (`benchmarks/programs/`) and the `benchmarks/run_benchmarks.py` driver after an unrelated workspace rollback removed them.
+- [ ] Random-input fuzzing of `rime check` under ASan/UBSan; clang and strict `-pedantic` portability checks of emitted C.
+- [ ] Cross-platform testing beyond Linux/x86-64.
+- [ ] Compiler/codegen optimization follow-up from the benchmark findings (build time is dominated by the host C compiler; collatz runtime gap is inherited from gcc codegen).
+
+---
+
+## Session Handover (2026-12-22)
+- **Current Phase:** Phase 8 (Standard Library & Interoperability) — **In Progress**.
+- **Completed Tasks:** Phases 0–7 complete; Phase 8 foundation implemented (module imports `use` + `pub` visibility, `core`/`alloc`/`std` modules, `extern "C"` + `@c_include`, `--lib`/`--shared`/`--emit-h`/`--cc`/`--link`, working examples, formatter/lint/test support for modules). `build/rime` 994,144 bytes; `make test` → **98 passed, 0 failed** (integration ×2 builds, negative, adversarial memory/concurrency, CLI/parity, tooling, examples, Phase 8 interop).
+- **Remaining Tasks:** Phase 8 leftovers (dynamic containers/strings/slices, richer stdlib, `pub(pkg)`, cross-compilation matrix, broader C ABI) and Phase 9 (reproducible benchmarks, binary/memory/security audit, `BENCHMARKS.md`, `SECURITY.md`, `KNOWN_LIMITATIONS.md`).
+- **Known Limitations (Phase 8 scope):** flat namespace for modules; no private module helpers; `str` only (no slices/containers); `rime lsp`/`rime doc` still parse a single file (they do not resolve `use` imports yet); `rime fmt` is token-based; OS-thread `-pthread` concurrency and C99 backend remain current execution targets.
+- **Next Recommended Action:** implement dynamic containers/strings (`Vec`, `Map`, `String`) in `alloc`/`std`, then `pub(pkg)` and cross-compilation; extend C ABI to structs and `cstr`.

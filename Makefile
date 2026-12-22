@@ -1,0 +1,41 @@
+CXX      := g++
+CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -I.
+SRCS     := compiler/diagnostics/diagnostics.cpp \
+            compiler/lexer/lexer.cpp \
+            compiler/ast/ast.cpp \
+            compiler/parser/parser.cpp \
+            compiler/semantic/modules.cpp \
+            compiler/semantic/resolver.cpp \
+            compiler/ownership/ownership.cpp \
+            compiler/mir/mir.cpp \
+            compiler/mir/lower.cpp \
+            compiler/mir/opt.cpp \
+            compiler/backend/c99_backend.cpp \
+            compiler/backend/mir_c99_backend.cpp \
+            compiler/tooling/tooling.cpp \
+            compiler/driver/main.cpp
+
+BUILD    := build
+RIME     := $(BUILD)/rime
+RIME_SAN := $(BUILD)/rime-san
+
+.PHONY: all san test clean
+
+all: $(RIME)
+
+san: $(RIME_SAN)
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(RIME): $(SRCS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -O2 $(SRCS) -o $(RIME)
+
+$(RIME_SAN): $(SRCS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(SRCS) -o $(RIME_SAN)
+
+test: $(RIME) $(RIME_SAN)
+	bash tests/run_tests.sh
+
+clean:
+	rm -rf $(BUILD)

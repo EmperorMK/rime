@@ -1,0 +1,113 @@
+// Example: shortest-path search on a small graph
+// Demonstrates: structs passed with `inout`, helper functions, `match`, and `use std.math`.
+use std.math.{pow_i64, max_i64}
+use std.io.{print_i64}
+
+pub struct Edge {
+    pub from: i64
+    pub to: i64
+}
+
+pub struct Graph {
+    pub nodes: i64
+    pub e0: Edge
+    pub e1: Edge
+    pub e2: Edge
+    pub e3: Edge
+    pub e4: Edge
+}
+
+fn has_edge(inout g: Graph, from: i64, to: i64) -> bool {
+    if g.e0.from == from && g.e0.to == to {
+        return true
+    }
+    if g.e1.from == from && g.e1.to == to {
+        return true
+    }
+    if g.e2.from == from && g.e2.to == to {
+        return true
+    }
+    if g.e3.from == from && g.e3.to == to {
+        return true
+    }
+    if g.e4.from == from && g.e4.to == to {
+        return true
+    }
+    return false
+}
+
+fn slot(i: i64, d0: i64, d1: i64, d2: i64, d3: i64) -> i64 {
+    return match i {
+        0 => d0
+        1 => d1
+        2 => d2
+        _ => d3
+    }
+}
+
+// Breadth-first shortest distance from `start` to `target`, or -1 if unreachable.
+pub fn bfs_dist(inout g: Graph, start: i64, target: i64) -> i64 {
+    let inf: i64 = 1000000
+    var d0: i64 = inf
+    var d1: i64 = inf
+    var d2: i64 = inf
+    var d3: i64 = inf
+    match start {
+        0 => d0 = 0
+        1 => d1 = 0
+        2 => d2 = 0
+        _ => d3 = 0
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var i: i64 = 0
+        while i < g.nodes {
+            let di = slot(i, d0, d1, d2, d3)
+            var j: i64 = 0
+            while j < g.nodes {
+                if has_edge(inout g, i, j) {
+                    let candidate = di + 1
+                    let dj = slot(j, d0, d1, d2, d3)
+                    if candidate < dj {
+                        match j {
+                            0 => d0 = candidate
+                            1 => d1 = candidate
+                            2 => d2 = candidate
+                            _ => d3 = candidate
+                        }
+                        changed = true
+                    }
+                }
+                j += 1
+            }
+            i += 1
+        }
+    }
+    let result = slot(target, d0, d1, d2, d3)
+    if result >= inf {
+        return -1
+    }
+    return result
+}
+
+pub fn main() -> i32 {
+    var g = Graph {
+        nodes: 4,
+        e0: Edge { from: 0, to: 1
+        },
+        e1: Edge { from: 1, to: 2
+        },
+        e2: Edge { from: 2, to: 3
+        },
+        e3: Edge { from: 0, to: 3
+        },
+        e4: Edge { from: 2, to: 0
+        },
+    }
+    print_i64(bfs_dist(inout g, 0, 3))
+    print_i64(bfs_dist(inout g, 1, 3))
+    print_i64(bfs_dist(inout g, 3, 1))
+    println(max_i64(pow_i64(2, 3), 5))
+    return 0
+}

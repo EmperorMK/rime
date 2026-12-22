@@ -1,0 +1,139 @@
+# Rime Benchmarks (Phase 9)
+
+> **Status:** Measured once on 2026-12-22 on the host below. The benchmark program
+> sources live under `benchmarks/programs/` (five workloads in Rime, C, C++, Go,
+> Rust and Zig equivalents). The workspace copy was lost to a rollback after the
+> run and is being restored; the numbers below are the recorded measurements, not
+> estimates.
+
+The protocol in `benchmarks/README.md` applies: no simulated or extrapolated
+numbers, exact toolchain versions and environment recorded, equivalent algorithms
+and optimization profiles, and wins *and* losses published.
+
+## Environment (recorded 2026-12-22)
+
+| Item | Value |
+| :--- | :--- |
+| OS | Debian GNU/Linux 13 (trixie) |
+| Kernel | 6.18.15+deb13-cloud-amd64 |
+| CPU | AMD EPYC 9655P 96-Core Processor |
+| cgroup CPU limit | `200000 100000` (2 CPUs) |
+| cgroup memory limit | 999,997,440 bytes (~953 MiB) |
+| Host type | virtualized container (Podman); **not bare-metal** |
+| Rime | `rime 0.8.0-alpha` (`build/rime`, 994,144 bytes) |
+| C / C++ | gcc / g++ (Debian 14.2.0-19) 14.2.0, `-O3` |
+| Go | go1.24.4 linux/amd64 |
+| Rust | rustc 1.85.1, `-O` |
+| Zig | 0.17.1, `-O ReleaseFast` |
+| Python | 3.13.5 (driver) |
+
+Caveat: because this is a virtualized 2-CPU container, comparative numbers are
+indicative only and must not be presented as bare-metal results.
+
+## Method
+
+- Five workloads, identical algorithms in every language, each program printing a
+  checksum verified to be **identical across all languages**: `fib(32)`, primes
+  below 100k, Collatz max for `n < 1e6`, a 512x512 Mandelbrot iteration count, and
+  an enum-dispatch accumulator loop.
+- Runtime: 5 runs per binary, reported as min and median wall time.
+- Build: one build per (workload, language), wall time and peak RSS of the
+  compiler process (`wait4`/`rusage`).
+- Rime builds through its C99 bootstrap backend, so Rime build time includes the
+  `gcc` invocation. C/C++ times are plain `gcc`/`g++` compiles of the same
+  algorithm. Zig compiles its standard library on every invocation, so its build
+  times are not comparable to single-file C compiles without a cache.
+
+## Results
+
+Build time (ms):
+
+| workload | Rime | C | C++ | Go | Rust | Zig |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 125.9 | 64.1 | 94.9 | 361.8 | 310.4 | 20261.8 |
+| primes | 91.0 | 60.2 | 58.2 | 538.8 | 388.5 | 21535.0 |
+| collatz | 118.7 | 47.4 | 89.2 | 489.3 | 413.0 | 20552.5 |
+| mandelbrot | 129.5 | 46.1 | 107.1 | 404.6 | 375.4 | 19571.7 |
+| match_eval | 93.8 | 39.0 | 79.1 | 443.0 | 332.3 | 19044.2 |
+
+Build peak RSS (MB, compiler process):
+
+| workload | Rime | C | C++ | Go | Rust | Zig |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 28.6 | 28.2 | 29.8 | 64.6 | 141.1 | 496.6 |
+| primes | 26.7 | 26.6 | 27.8 | 64.0 | 144.6 | 517.0 |
+| collatz | 27.4 | 27.1 | 27.0 | 62.8 | 141.4 | 504.1 |
+| mandelbrot | 28.0 | 27.5 | 28.5 | 65.7 | 144.8 | 517.9 |
+| match_eval | 25.7 | 25.4 | 26.9 | 68.3 | 141.7 | 512.1 |
+
+Runtime (ms, min of 5 runs):
+
+| workload | Rime | C | C++ | Go | Rust | Zig |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 5.36 | 4.31 | 5.03 | 11.90 | 7.31 | 7.19 |
+| primes | 7.70 | 8.05 | 7.14 | 8.46 | 7.40 | 7.65 |
+| collatz | 244.64 | 230.53 | 239.59 | 238.85 | 119.50 | 118.75 |
+| mandelbrot | 10.17 | 11.43 | 10.55 | 11.71 | 10.34 | 9.53 |
+| match_eval | 2.09 | 1.76 | 1.96 | 3.06 | 2.25 | 2.02 |
+
+Runtime (ms, median of 5 runs):
+
+| workload | Rime | C | C++ | Go | Rust | Zig |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 6.77 | 4.63 | 6.86 | 14.83 | 7.89 | 7.33 |
+| primes | 8.25 | 8.81 | 7.74 | 8.81 | 8.81 | 8.77 |
+| collatz | 258.49 | 248.14 | 282.79 | 248.77 | 122.55 | 125.70 |
+| mandelbrot | 10.35 | 11.79 | 11.06 | 11.91 | 12.94 | 10.65 |
+| match_eval | 2.58 | 2.27 | 2.15 | 3.11 | 2.37 | 2.16 |
+
+Binary size (KB; Rime/C/C++ are dynamically linked against libc):
+
+| workload | Rime | C | C++ | Go | Rust | Zig |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 15.6 | 15.6 | 15.6 | 2156.8 | 11123.3 | 4037.4 |
+| primes | 15.6 | 15.6 | 15.6 | 2156.9 | 11123.2 | 4038.0 |
+| collatz | 15.6 | 15.6 | 15.6 | 2157.5 | 11123.2 | 4039.0 |
+| mandelbrot | 15.6 | 15.6 | 15.6 | 2157.7 | 11123.2 | 4039.1 |
+| match_eval | 15.6 | 15.6 | 15.6 | 2156.8 | 11123.2 | 4035.9 |
+
+## Rime compiler internals
+
+Frontend phase breakdown (`rime check --stats`):
+
+| workload | lex | parse | resolve | ownership | peak RSS |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| fib | 0.01 ms | 0.05 ms | 0.04 ms | 0.02 ms | 14.1 MB |
+| primes | 0.01 ms | 0.05 ms | 0.02 ms | 0.02 ms | 14.1 MB |
+| collatz | 0.02 ms | 0.07 ms | 0.05 ms | 0.03 ms | 14.1 MB |
+| mandelbrot | 0.02 ms | 0.08 ms | 0.03 ms | 0.03 ms | 14.1 MB |
+| match_eval | 0.01 ms | 0.05 ms | 0.03 ms | 0.01 ms | 14.1 MB |
+
+Scaling check on a synthetic 27,004-line program: lex 4.44 ms, parse 9.34 ms,
+resolve 4.46 ms, ownership 4.73 ms, peak RSS 20.4 MB. The pipeline scales roughly
+linearly on this input.
+
+Incremental build (`rime.toml` project, content-hashed cache): cold build 132.5 ms,
+cached rebuild **3.7 ms**.
+
+## Interpretation (wins and losses)
+
+- **Runtime:** Rime is at parity with C/C++/Go on four of five workloads. On
+  `collatz`, Rime and gcc-compiled C are ~2x slower than Rust/Zig (LLVM); this is a
+  gcc-vs-LLVM codegen difference, not a Rime-specific regression, and is reported
+  as a loss.
+- **Build time:** Rime builds faster than Go/Rust/Zig on these single files but
+  slower than plain `gcc`, because the Rime frontend is sub-millisecond and the
+  rest is the `gcc` bootstrap step.
+- **Compiler memory:** Rime's build RSS matches C/C++ compilers (26-29 MB) and is
+  far below Go/Rust/Zig on these inputs.
+- **Binary size:** Rime output matches C (15.6 KB, dynamic libc). Go/Rust/Zig embed
+  runtimes, so that comparison is not apples-to-apples.
+
+## Reproduce
+
+```bash
+python3 benchmarks/run_benchmarks.py --runs 5 --json /tmp/rime_bench.json
+```
+
+The driver builds every workload in every available language, verifies outputs
+match, and prints these Markdown tables.

@@ -1,0 +1,33 @@
+const LIMIT: i32 = 10
+
+fn fact(n: i32) -> i32 {
+    if n <= 1 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+pub fn main() -> i32 {
+    var sum = 0
+    var i = 1
+    while i <= LIMIT {
+        sum += i
+        i += 1
+    }
+
+    var hits = 0
+    loop {
+        hits += 1
+        if hits == 2 {
+            continue
+        }
+        if hits >= 4 {
+            break
+        }
+    }
+
+    println(sum)
+    println(fact(5))
+    println(hits)
+    return 0
+}

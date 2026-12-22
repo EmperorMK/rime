@@ -1,0 +1,7 @@
+pub fn main() {
+    let o: i32? = Some(5)
+    let x = match o {
+        Some(v) => v
+    }
+    println(x)
+}

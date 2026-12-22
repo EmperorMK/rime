@@ -1,0 +1,67 @@
+// Example: structured-concurrency worker pool
+// Demonstrates: `scope` / `spawn`, `Channel<i64>`, `AtomicI64`, and `use std.math`.
+use std.math.{pow_i64}
+use std.io.{print_i64}
+
+pub struct Config {
+    pub multiplier: i64
+    pub workers: i64
+}
+
+fn produce(ch: Channel<i64>, base: i64, count: i64, multiplier: i64) {
+    var i: i64 = 0
+    while i < count {
+        let ok = ch.send(pow_i64(base, i) * multiplier)
+        if !ok {
+            break
+        }
+        i += 1
+    }
+    ch.close()
+}
+
+fn consume(ch: Channel<i64>) -> i64 {
+    var sum: i64 = 0
+    loop {
+        match ch.recv() {
+            Some(v) => {
+                sum += v
+            }
+            None => {
+                break
+            }
+        }
+    }
+    return sum
+}
+
+fn inc_many(a: AtomicI64, n: i64) {
+    var i: i64 = 0
+    while i < n {
+        a.add(1)
+        i += 1
+    }
+}
+
+pub fn main() -> i32 {
+    let cfg = Config { multiplier: 2, workers: 2
+    }
+    let mult = cfg.multiplier
+    let ch = channel<i64>(4)
+    var total: i64 = 0
+    scope s {
+        s.spawn(produce(ch, 2, 5, mult))
+        let c = s.spawn(consume(ch))
+        total = c.join()
+    }
+    print_i64(total)
+
+    let counter = atomic_i64(0)
+    scope s2 {
+        s2.spawn(inc_many(counter, 500))
+        s2.spawn(inc_many(counter, 500))
+    }
+    print_i64(counter.load())
+    print_i64(cfg.workers)
+    return 0
+}

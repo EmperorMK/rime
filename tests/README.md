@@ -1,0 +1,21 @@
+# Test Suite Directory
+
+Run everything with `make test` (builds `build/rime` and `build/rime-san`, then runs `tests/run_tests.sh`).
+
+Layout:
+- `integration/` — end-to-end programs executed with `rime run`; each expected output is checked against `tests/run_tests.sh` for both the optimized binary and the ASan+UBSan build.
+  - `modules_stdlib.rime` — Phase 8 `use core.* / alloc.* / std.*` imports, selective imports, `pub` exports.
+  - `extern_c.rime` — Phase 8 `extern "C"` declarations, `@c_include`, and `str` ABI passing.
+- `negative/` — compile-fail tests executed with `rime check`, verifying the expected error code is reported:
+  - Phase 8: `missing_module` (`E0601`), `unknown_import_name` (`E0603`), `import_private` (`E0603`), `extern_bad_abi` (`E0143`), `extern_with_body` (`E0144`), `extern_generic` (`E0207`).
+  - `private_mod/secret.rime` is a module fixture used by `import_private.rime`.
+- `adversarial_memory/` — ownership, move, aliasing, region escape, effect and `unsafe` violations.
+- `adversarial_concurrency/` — data-race, alias, task escape and structured-concurrency violations.
+
+`tests/run_tests.sh` also covers:
+- CLI mode smoke checks (`--tokens`, `--ast`, `--mir-raw`, `--mir --release --stats`, `--dev`, `--release`, `--legacy-c99` parity).
+- Phase 7 tooling checks (`init`, build cache, manifest run, test runner, `fmt`, `lint`, `doc`, `lsp`).
+- Examples (`examples/*.rime` must compile, run, and produce the expected output).
+- Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
+
+Current status: `make test` → 98 passed, 0 failed.

@@ -1,0 +1,14 @@
+fn use_ref<T>(x: T) -> i32 {
+    return 0
+}
+
+pub fn main() -> i32 {
+    scope s {
+        region r {
+            let p = r.alloc(9)
+            let h = s.spawn(use_ref(p))
+            println(h.join())
+        }
+    }
+    return 0
+}
