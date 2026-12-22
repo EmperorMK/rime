@@ -259,3 +259,19 @@ cleanup. Measured on this container (indicative, 2-CPU cgroup) for
 
 Eviction verified with `RIME_CACHE_LIMIT_MB=0.02`: two distinct builds leave
 only the newest ~17 KB entry in the cache directory.
+
+### Lean-build budget on a synthetic 100k-line program (2026-12-22)
+
+Generated program: `pub fn main()` with 25,000 `let vN = N` lines (25,004
+lines, 552,834 bytes). Container: Debian 13, 2-CPU cgroup, gcc 14.2.0,
+indicative only.
+
+| Path | Time | Peak RSS | Shared cache |
+| :--- | ---: | ---: | ---: |
+| `rime check` | 29.8-45.7 ms | 20.7-21.4 MB | n/a |
+| `rime build --native` cold | 120.8 ms | 39.8 MB | 418,328 B |
+| `rime build --native` warm | 18.8 ms | 12.1 MB | 418,328 B |
+| `rime build` (C99 path) | 763.8 ms | 102.6 MB | n/a |
+
+The hard target (100k lines under 500 MB RAM and 200 MB cache) is enforced by
+a regression test in `tests/run_tests.sh`.

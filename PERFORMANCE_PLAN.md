@@ -91,3 +91,7 @@ memory is ~5x lower than Rust.
    200 MB) and automatic LRU cleanup. Measured on this container (indicative):
    `rime run tests/integration/arith_control.rime` cold median 50.50 ms vs
    shared-cache hit median 4.88 ms (5 runs each; see `BENCHMARKS.md`).
+6. Lean-build hard target: building 100k lines under 500 MB RAM and 200 MB
+   cache, enforced on every `make test` (measured on this container: `rime
+   build --native` cold 120.8 ms, peak RSS 39.8 MB, shared cache 418,328 B;
+   C99 path 763.8 ms, 102.6 MB RSS).

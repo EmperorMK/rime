@@ -221,6 +221,37 @@ else
     fail "tooling shared cache size limit and cleanup (count=$LIMITED_COUNT size=$LIMITED_SIZE)"
 fi
 
+# Lean-build budget: a 100k-line program builds with peak RSS under 500 MB
+# and a shared cache under 200 MB.
+if python3 - "$RIME" "$TMP_P7/lean100k.rime" "$TMP_P7/lean_cache" "$TMP_P7/lean_bin" <<'PY'
+import os, resource, subprocess, sys
+rime, src, cache, out = sys.argv[1:5]
+with open(src, "w") as f:
+    f.write("pub fn main() -> i32 {\n")
+    for i in range(25000):
+        f.write(f"    let v{i} = {i}\n")
+    f.write("    println(v0)\n    return 0\n}\n")
+env = dict(os.environ, RIME_CACHE_DIR=cache)
+env.pop("RIME_CACHE_LIMIT_MB", None)
+p = subprocess.run([rime, "build", src, "--native", "-o", out], env=env, capture_output=True, text=True)
+if p.returncode != 0:
+    print("build failed:", p.stderr)
+    sys.exit(1)
+rss_mb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+total = 0
+for dp, _, fns in os.walk(cache):
+    for fn in fns:
+        total += os.path.getsize(os.path.join(dp, fn))
+run = subprocess.run([out], capture_output=True, text=True)
+print(f"rss={rss_mb:.1f}MB cache={total}B out={run.stdout.strip()!r}")
+sys.exit(0 if rss_mb < 500 and total < 200 * 1024 * 1024 and run.stdout.strip() == "0" else 2)
+PY
+then
+    pass "lean-build budget (100k lines under 500 MB RAM and 200 MB cache)"
+else
+    fail "lean-build budget (100k lines under 500 MB RAM and 200 MB cache)"
+fi
+
 TEST_APP="$("$RIME_SAN" test "$TMP_P7/app/tests" 2>&1)"
 [[ "$TEST_APP" == *"PASS: test_basic_math"* ]] \
     && pass "tooling test runner" || fail "tooling test runner got [$TEST_APP]"
