@@ -216,3 +216,29 @@ small program; the remaining cost is the assembler/linker (`ld` alone ~20 ms).
 The native backend is correctness-first stack-slot codegen (no register
 allocator), so its generated code is not yet benchmarked for runtime speed
 against gcc -O3 output; the C backend remains the runtime-performance default.
+
+### Five benchmark workloads: `--native` vs C99 path (2026-12-22)
+
+Build = `rime build benchmarks/programs/<w>.rime --release [--native] -o <bin>` (median of 5,
+each includes the frontend, MIR and assembler/linker or C compiler). Runtime =
+median wall time of 5 runs of the produced binary. Container: Debian 13, 2-CPU
+cgroup, AMD EPYC 9655P, gcc 14.2.0, clang 19.1.7. Indicative only (not
+bare-metal). Outputs were identical between the two paths for every workload.
+
+| Workload | C99 path build | `--native` build | C99 path runtime | `--native` runtime |
+| :--- | ---: | ---: | ---: | ---: |
+| `fib` | 95.50 ms | 29.00 ms | 6.08 ms | 21.09 ms |
+| `primes` | 62.79 ms | 29.51 ms | 7.17 ms | 9.81 ms |
+| `collatz` | 55.85 ms | 29.82 ms | 262.92 ms | 779.50 ms |
+| `mandelbrot` | 57.32 ms | 29.25 ms | 9.88 ms | 52.09 ms |
+| `match_eval` | 52.49 ms | 28.03 ms | 1.21 ms | 15.50 ms |
+
+Honest conclusion: `--native` builds are roughly 1.8-3.3x faster and stable at
+~28-30 ms (mostly `ld`), while the generated code is slower at runtime because
+the native backend still uses stack slots for every local and has no register
+allocator or constant folding; it remains an opt-in fast-build path, not a
+performance default.
+
+The compiler itself also builds cleanly with clang++ 19.1.7 under
+`-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
+the same output as the g++-built compiler on all 14 integration programs.

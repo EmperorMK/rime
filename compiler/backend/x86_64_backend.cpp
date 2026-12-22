@@ -645,13 +645,13 @@ private:
 // and %r10/%rcx are scratch. Correctness first: no register allocation yet.
 class FnEmitter {
 public:
-    FnEmitter(const MirFn& fn, const MirProgram& prog, const SemanticInfo& sem,
+    FnEmitter(const MirFn& fn, const SemanticInfo& sem,
               Layouts& layouts,
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
               size_t& str_counter,
               const std::map<const MirStmt*, uint32_t>& spawn_ids)
-        : fn_(fn), prog_(prog), sem_(sem), layouts_(layouts), text_(text),
+        : fn_(fn), sem_(sem), layouts_(layouts), text_(text),
           rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
           spawn_ids_(spawn_ids) {}
 
@@ -2337,7 +2337,6 @@ private:
     }
 
     const MirFn& fn_;
-    const MirProgram& prog_;
     const SemanticInfo& sem_;
     Layouts& layouts_;
     std::ostringstream& text_;
@@ -2387,7 +2386,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         }
     }
     for (const MirFn& fn : mir.functions) {
-        FnEmitter e(fn, mir, sem, layouts, text, rodata, str_labels, str_counter, spawn_ids);
+        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, spawn_ids);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
