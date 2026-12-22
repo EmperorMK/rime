@@ -485,6 +485,43 @@ if "$RIME" --emit-asm tests/integration/adts_match.rime > "$TMP_P7/adts.s" 2>/de
 else
     fail "native adts_match matches C backend"
 fi
+cat > "$TMP_P7/big_aggregates.rime" <<'EOF'
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+}
+fn make(a: i64, b: i64, c: i64) -> Big {
+    return Big { a: a, b: b, c: c }
+}
+fn total(x: Big) -> i64 {
+    return x.a + x.b + x.c
+}
+fn bump(x: Big, d: i64) -> Big {
+    return Big { a: x.a + d, b: x.b + d, c: x.c + d }
+}
+fn combine(x: Big, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+    return x.a + x.b + x.c + d + e + f + g + h + i
+}
+pub fn main() -> i32 {
+    let b = make(1, 2, 3)
+    println(total(b))
+    let c = bump(b, 10)
+    println(c.a)
+    println(c.b)
+    println(c.c)
+    println(total(c))
+    println(combine(b, 4, 5, 6, 7, 8, 9))
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/big_aggregates.rime" > "$TMP_P7/big_aggregates.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/big_aggregates.s" -o "$TMP_P7/big_aggregates_native" 2>/dev/null \
+   && [ "$("$TMP_P7/big_aggregates_native")" = "$("$RIME" run "$TMP_P7/big_aggregates.rime")" ]; then
+    pass "native large aggregate arguments and returns match C backend"
+else
+    fail "native large aggregate arguments and returns match C backend"
+fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

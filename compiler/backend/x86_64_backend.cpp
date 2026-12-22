@@ -241,6 +241,10 @@ private:
         return true;
     }
 
+    bool is_memory_aggregate(TypeId t) {
+        return is_aggregate_kind(kind(t)) && layouts_.of(t).size > 16;
+    }
+
     bool collect_leaf_classes(TypeId t, int base, std::vector<bool>& has_int,
                                std::vector<bool>& has_sse, int depth) {
         if (depth > 32) return false;
@@ -326,6 +330,10 @@ private:
             off -= sz;
             slot_[loc.id] = off;
         }
+        if (is_memory_aggregate(fn_.ret_type)) {
+            off -= 8;
+            sret_slot_ = off;
+        }
         // Call scratch: one 8-byte slot per staged argument (str takes two),
         // at least the 6 integer + 8 float register slots.
         size_t max_arg_slots = 14;
@@ -351,7 +359,12 @@ private:
         text_ << "    pushq %rbp\n";
         text_ << "    movq %rsp, %rbp\n";
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
+        const bool sret = is_memory_aggregate(fn_.ret_type);
         size_t reg = 0;
+        if (sret) {
+            text_ << "    movq %rdi, " << mem(sret_slot_) << "\n";
+            reg = 1;
+        }
         size_t xreg = 0;
         size_t stack_idx = 0;
         for (LocalId lid : fn_.param_locals) {
@@ -370,10 +383,23 @@ private:
                 continue;
             }
             if (!is_integer(k) && k != TypeKind::Unit && k != TypeKind::Str) {
+                TypeId ptid = fn_.locals[lid].type_id;
                 std::vector<AbiPart> parts;
-                if (!classify_aggregate(fn_.locals[lid].type_id, parts)) {
-                    fail("native backend: aggregate parameters larger than 16 bytes are not supported yet");
-                    return;
+                if (!classify_aggregate(ptid, parts)) {
+                    if (!is_memory_aggregate(ptid)) {
+                        fail("native backend: unsupported aggregate parameter");
+                        return;
+                    }
+                    // MEMORY class: the aggregate was passed on the stack, 8-byte aligned.
+                    const int size = static_cast<int>(layouts_.of(ptid).size);
+                    const int slots_n = (size + 7) / 8;
+                    text_ << "    leaq " << (16 + static_cast<int>(stack_idx) * 8) << "(%rbp), %r11\n";
+                    for (int i = 0; i < slots_n; ++i) {
+                        text_ << "    movq " << (i * 8) << "(%r11), %rax\n";
+                        text_ << "    movq %rax, " << mem(slot_[lid] + i * 8) << "\n";
+                    }
+                    stack_idx += static_cast<size_t>(slots_n);
+                    continue;
                 }
                 for (const AbiPart& part : parts) {
                     const int dst = slot_[lid] + part.offset;
@@ -762,6 +788,18 @@ private:
         return true;
     }
 
+    void emit_copy_places(int soff, bool sptr, int doff, bool dptr, int size) {
+        int i = 0;
+        for (; i + 8 <= size; i += 8) {
+            text_ << "    movq " << mem_at(soff + i, sptr) << ", %rax\n";
+            text_ << "    movq %rax, " << mem_at(doff + i, dptr) << "\n";
+        }
+        for (; i < size; ++i) {
+            text_ << "    movb " << mem_at(soff + i, sptr) << ", %al\n";
+            text_ << "    movb %al, " << mem_at(doff + i, dptr) << "\n";
+        }
+    }
+
     void zero_range(int off, int size, bool via_ptr) {
         if (size <= 0) size = 8;
         int i = 0;
@@ -1077,38 +1115,72 @@ private:
                             return fail("native backend: unsupported str return value");
                         }
                     } else if (is_aggregate_kind(kind(t.ret_val.type_id))) {
+                        TypeId rt = t.ret_val.type_id;
                         std::vector<AbiPart> parts;
-                        if (!classify_aggregate(t.ret_val.type_id, parts))
-                            return fail("native backend: aggregate return values larger than 16 bytes are not supported yet");
-                        int int_idx = 0;
-                        int sse_idx = 0;
-                        if (t.ret_val.kind == MirOperandKind::Const &&
-                            (t.ret_val.constant.kind == MirConstKind::EnumUnitTag ||
-                             t.ret_val.constant.kind == MirConstKind::OptionNone)) {
-                            const MirConst& c = t.ret_val.constant;
-                            int64_t tag = 0;
-                            if (c.kind == MirConstKind::EnumUnitTag)
-                                tag = sem_.enums[c.enum_idx].variants[c.variant_idx].tag;
-                            text_ << "    xorl %eax, %eax\n";
-                            text_ << "    xorl %edx, %edx\n";
-                            text_ << "    xorpd %xmm0, %xmm0\n";
-                            text_ << "    xorpd %xmm1, %xmm1\n";
-                            if (tag != 0) text_ << "    movq $" << tag << ", %rax\n";
-                        } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
-                                   t.ret_val.place.proj.empty()) {
-                            LocalId lid = t.ret_val.place.local;
-                            for (const AbiPart& part : parts) {
-                                if (part.sse) {
-                                    text_ << "    movsd " << mem(slot_[lid] + part.offset) << ", %xmm" << sse_idx << "\n";
-                                    ++sse_idx;
-                                } else {
-                                    text_ << "    movq " << mem(slot_[lid] + part.offset) << ", "
-                                          << (int_idx == 0 ? "%rax" : "%rdx") << "\n";
-                                    ++int_idx;
+                        if (!classify_aggregate(rt, parts)) {
+                            // MEMORY class: copy into the hidden buffer passed in %rdi.
+                            if (!is_memory_aggregate(rt))
+                                return fail("native backend: unsupported aggregate return value");
+                            const int size = static_cast<int>(layouts_.of(rt).size);
+                            text_ << "    movq " << mem(sret_slot_) << ", %r11\n";
+                            if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
+                                t.ret_val.place.proj.empty()) {
+                                LocalId lid = t.ret_val.place.local;
+                                for (int i = 0; i + 8 <= size; i += 8) {
+                                    text_ << "    movq " << mem(slot_[lid] + i) << ", %rax\n";
+                                    text_ << "    movq %rax, " << i << "(%r11)\n";
                                 }
+                                for (int i = (size / 8) * 8; i < size; ++i) {
+                                    text_ << "    movb " << mem(slot_[lid] + i) << ", %al\n";
+                                    text_ << "    movb %al, " << i << "(%r11)\n";
+                                }
+                            } else if (t.ret_val.kind == MirOperandKind::Const &&
+                                       (t.ret_val.constant.kind == MirConstKind::OptionNone ||
+                                        t.ret_val.constant.kind == MirConstKind::EnumUnitTag)) {
+                                for (int i = 0; i + 8 <= size; i += 8)
+                                    text_ << "    movq $0, " << i << "(%r11)\n";
+                                for (int i = (size / 8) * 8; i < size; ++i)
+                                    text_ << "    movb $0, " << i << "(%r11)\n";
+                                if (t.ret_val.constant.kind == MirConstKind::EnumUnitTag) {
+                                    const MirConst& c = t.ret_val.constant;
+                                    text_ << "    movl $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
+                                          << ", 0(%r11)\n";
+                                }
+                            } else {
+                                return fail("native backend: unsupported aggregate return value");
                             }
+                            text_ << "    movq " << mem(sret_slot_) << ", %rax\n";
                         } else {
-                            return fail("native backend: unsupported aggregate return value");
+                            int int_idx = 0;
+                            int sse_idx = 0;
+                            if (t.ret_val.kind == MirOperandKind::Const &&
+                                (t.ret_val.constant.kind == MirConstKind::EnumUnitTag ||
+                                 t.ret_val.constant.kind == MirConstKind::OptionNone)) {
+                                const MirConst& c = t.ret_val.constant;
+                                int64_t tag = 0;
+                                if (c.kind == MirConstKind::EnumUnitTag)
+                                    tag = sem_.enums[c.enum_idx].variants[c.variant_idx].tag;
+                                text_ << "    xorl %eax, %eax\n";
+                                text_ << "    xorl %edx, %edx\n";
+                                text_ << "    xorpd %xmm0, %xmm0\n";
+                                text_ << "    xorpd %xmm1, %xmm1\n";
+                                if (tag != 0) text_ << "    movq $" << tag << ", %rax\n";
+                            } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
+                                       t.ret_val.place.proj.empty()) {
+                                LocalId lid = t.ret_val.place.local;
+                                for (const AbiPart& part : parts) {
+                                    if (part.sse) {
+                                        text_ << "    movsd " << mem(slot_[lid] + part.offset) << ", %xmm" << sse_idx << "\n";
+                                        ++sse_idx;
+                                    } else {
+                                        text_ << "    movq " << mem(slot_[lid] + part.offset) << ", "
+                                              << (int_idx == 0 ? "%rax" : "%rdx") << "\n";
+                                        ++int_idx;
+                                    }
+                                }
+                            } else {
+                                return fail("native backend: unsupported aggregate return value");
+                            }
                         }
                     } else if (!eval_operand(t.ret_val)) return false;
                 }
@@ -1116,10 +1188,24 @@ private:
                 return true;
             case MirTermKind::Call: {
                 const FnSig& sig = sem_.functions[t.fn_idx];
-                struct Staged { int off; int reg; int kind; };  // kind: 0 int, 1 str, 2 f32, 3 f64
+                struct StackItem { int size; int kind; int src; int64_t tag; };  // kind: 0 scratch, 1 local, 2 zero, 3 tag
+                struct Staged { int off; int reg; int kind; };  // kind: 0 int, 1 str, 2 f32, 3 f64, 4 sse eightbyte
                 std::vector<Staged> staged;
-                std::vector<int> stack_order;
-                int regs_used = 0;
+                std::vector<StackItem> stack_items;
+                const bool sret = is_memory_aggregate(sig.ret_type);
+                if (sret && (!t.has_call_dest || !t.call_dest.proj.empty()))
+                    return fail("native backend: unsupported large aggregate call destination");
+                auto count_int = [](const std::vector<AbiPart>& parts) {
+                    int n = 0;
+                    for (const AbiPart& p : parts) if (!p.sse) ++n;
+                    return n;
+                };
+                auto count_sse = [](const std::vector<AbiPart>& parts) {
+                    int n = 0;
+                    for (const AbiPart& p : parts) if (p.sse) ++n;
+                    return n;
+                };
+                int regs_used = sret ? 1 : 0;
                 int xregs_used = 0;
                 int scratch_slots = 0;
                 for (const MirOperand& arg : t.args) {
@@ -1134,8 +1220,7 @@ private:
                             staged.push_back({off, xregs_used, ak == TypeKind::F32 ? 2 : 3});
                             ++xregs_used;
                         } else {
-                            staged.push_back({off, -1, ak == TypeKind::F32 ? 2 : 3});
-                            stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                            stack_items.push_back({8, 0, off, 0});
                         }
                     } else if (ak == TypeKind::Str) {
                         int off0 = scratch_ + scratch_slots * 8;
@@ -1161,42 +1246,60 @@ private:
                                 staged.push_back({halves[h], regs_used, 1});
                                 ++regs_used;
                             } else {
-                                staged.push_back({halves[h], -1, 1});
-                                stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                                stack_items.push_back({8, 0, halves[h], 0});
                             }
                         }
                     } else if (is_aggregate_kind(ak)) {
+                        TypeId atid = arg.type_id;
                         std::vector<AbiPart> parts;
-                        if (!classify_aggregate(arg.type_id, parts))
-                            return fail("native backend: aggregate arguments larger than 16 bytes are not supported yet");
-                        for (const AbiPart& part : parts) {
-                            int off = scratch_ + scratch_slots * 8;
-                            ++scratch_slots;
-                            if (arg.kind == MirOperandKind::Const &&
-                                (arg.constant.kind == MirConstKind::EnumUnitTag ||
-                                 arg.constant.kind == MirConstKind::OptionNone)) {
-                                int64_t val = 0;
-                                if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
-                                    val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
-                                text_ << "    movq $" << val << ", " << mem(off) << "\n";
-                            } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
-                                       arg.place.proj.empty()) {
-                                LocalId lid = arg.place.local;
-                                text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
-                                text_ << "    movq %rax, " << mem(off) << "\n";
+                        const bool in_regs = classify_aggregate(atid, parts) &&
+                                              regs_used + count_int(parts) <= 6 &&
+                                              xregs_used + count_sse(parts) <= 8;
+                        if (in_regs) {
+                            for (const AbiPart& part : parts) {
+                                int off = scratch_ + scratch_slots * 8;
+                                ++scratch_slots;
+                                if (arg.kind == MirOperandKind::Const &&
+                                    (arg.constant.kind == MirConstKind::EnumUnitTag ||
+                                     arg.constant.kind == MirConstKind::OptionNone)) {
+                                    int64_t val = 0;
+                                    if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
+                                        val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
+                                    text_ << "    movq $" << val << ", " << mem(off) << "\n";
+                                } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+                                           arg.place.proj.empty()) {
+                                    LocalId lid = arg.place.local;
+                                    text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                                    text_ << "    movq %rax, " << mem(off) << "\n";
+                                } else {
+                                    return fail("native backend: unsupported aggregate call argument");
+                                }
+                                if (part.sse) {
+                                    staged.push_back({off, xregs_used, 4});
+                                    ++xregs_used;
+                                } else {
+                                    staged.push_back({off, regs_used, 0});
+                                    ++regs_used;
+                                }
+                            }
+                        } else {
+                            // MEMORY class (or no registers left): pass the bytes on the stack.
+                            int size = static_cast<int>((layouts_.of(atid).size + 7) / 8) * 8;
+                            if (size <= 0) size = 8;
+                            if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
+                                if (!arg.place.proj.empty())
+                                    return fail("native backend: unsupported aggregate call argument");
+                                stack_items.push_back({size, 1, slot_[arg.place.local], 0});
+                            } else if (arg.kind == MirOperandKind::Const &&
+                                       arg.constant.kind == MirConstKind::OptionNone) {
+                                stack_items.push_back({size, 2, 0, 0});
+                            } else if (arg.kind == MirOperandKind::Const &&
+                                       arg.constant.kind == MirConstKind::EnumUnitTag) {
+                                const MirConst& c = arg.constant;
+                                stack_items.push_back({size, 3, 0,
+                                    sem_.enums[c.enum_idx].variants[c.variant_idx].tag});
                             } else {
                                 return fail("native backend: unsupported aggregate call argument");
-                            }
-                            if (part.sse) {
-                                if (xregs_used >= 8)
-                                    return fail("native backend: aggregate argument would spill to the stack");
-                                staged.push_back({off, xregs_used, 4});
-                                ++xregs_used;
-                            } else {
-                                if (regs_used >= 6)
-                                    return fail("native backend: aggregate argument would spill to the stack");
-                                staged.push_back({off, regs_used, 0});
-                                ++regs_used;
                             }
                         }
                     } else {
@@ -1208,38 +1311,62 @@ private:
                             staged.push_back({off, regs_used, 0});
                             ++regs_used;
                         } else {
-                            staged.push_back({off, -1, 0});
-                            stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                            stack_items.push_back({8, 0, off, 0});
                         }
                     }
                 }
-                // Variadic/stack arguments go on the stack in reverse order so the
-                // first stack argument is at 16(%rbp) in the callee. Keep rsp
-                // 16-byte aligned before the call.
-                const int nstack = static_cast<int>(stack_order.size());
-                const int pad = (nstack % 2 == 1) ? 8 : 0;
-                if (pad) text_ << "    subq $8, %rsp\n";
-                for (int i = nstack - 1; i >= 0; --i) {
-                    const Staged& a = staged[static_cast<size_t>(stack_order[static_cast<size_t>(i)])];
-                    text_ << "    pushq " << mem(a.off) << "\n";
+                // Stack arguments (including MEMORY-class aggregates) are laid
+                // out in order starting at 0(%rsp), which is 16(%rbp) in the
+                // callee. Keep rsp 16-byte aligned at the call.
+                int total_bytes = 0;
+                for (const StackItem& it : stack_items) total_bytes += it.size;
+                const int pad = (16 - (total_bytes % 16)) % 16;
+                if (total_bytes > 0) {
+                    text_ << "    subq $" << (total_bytes + pad) << ", %rsp\n";
+                    int cursor = 0;
+                    for (const StackItem& it : stack_items) {
+                        if (it.kind == 0) {
+                            text_ << "    movq " << mem(it.src) << ", %rax\n";
+                            text_ << "    movq %rax, " << cursor << "(%rsp)\n";
+                        } else if (it.kind == 1) {
+                            for (int i = 0; i + 8 <= it.size; i += 8) {
+                                text_ << "    movq " << mem(it.src + i) << ", %rax\n";
+                                text_ << "    movq %rax, " << (cursor + i) << "(%rsp)\n";
+                            }
+                            for (int i = (it.size / 8) * 8; i < it.size; ++i) {
+                                text_ << "    movb " << mem(it.src + i) << ", %al\n";
+                                text_ << "    movb %al, " << (cursor + i) << "(%rsp)\n";
+                            }
+                        } else {
+                            for (int i = 0; i + 8 <= it.size; i += 8)
+                                text_ << "    movq $0, " << (cursor + i) << "(%rsp)\n";
+                            for (int i = (it.size / 8) * 8; i < it.size; ++i)
+                                text_ << "    movb $0, " << (cursor + i) << "(%rsp)\n";
+                            if (it.kind == 3)
+                                text_ << "    movl $" << it.tag << ", " << cursor << "(%rsp)\n";
+                        }
+                        cursor += it.size;
+                    }
                 }
                 for (const Staged& a : staged) {
-                    if (a.reg < 0) continue;
                     if (a.kind == 0 || a.kind == 1)
                         text_ << "    movq " << mem(a.off) << ", " << kArgRegs64[a.reg] << "\n";
                     else
                         text_ << "    mov" << (a.kind == 2 ? "ss" : "sd") << " " << mem(a.off)
                               << ", %xmm" << a.reg << "\n";
                 }
+                if (sret) text_ << "    leaq " << mem(slot_[t.call_dest.local]) << ", %rdi\n";
                 if (sig.is_extern) text_ << "    movl $" << xregs_used << ", %eax\n";
                 text_ << "    call " << sig.c_name << (sig.is_extern ? "@PLT" : "") << "\n";
-                if (nstack > 0) text_ << "    addq $" << (nstack * 8 + pad) << ", %rsp\n";
+                if (total_bytes > 0) text_ << "    addq $" << (total_bytes + pad) << ", %rsp\n";
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
                     TypeId dest_tid = fn_.locals[t.call_dest.local].type_id;
                     TypeKind rk = kind(dest_tid);
-                    if (is_float(rk)) {
+                    if (sret) {
+                        // The hidden pointer destination was filled by the callee.
+                    } else if (is_float(rk)) {
                         text_ << "    mov" << (rk == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
                               << mem(slot_[t.call_dest.local]) << "\n";
                     } else if (is_aggregate_kind(rk)) {
@@ -1296,6 +1423,7 @@ private:
     std::vector<int> slot_;
     int scratch_ = 0;
     int frame_ = 0;
+    int sret_slot_ = 0;
     size_t local_label_ = 0;
     bool ok_ = true;
     std::string error_;
