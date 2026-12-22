@@ -651,5 +651,26 @@ else
     pass "native driver rejects library mode"
 fi
 
+echo "=== Strict C portability checks ==="
+for t in hello channel_atomic scope_spawn modules_stdlib; do
+    "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
+    if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
+           -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \
+       && [ "$("$TMP_P7/${t}_strict_cc")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
+        pass "strict C (${CC:-cc} -pedantic -Werror) $t"
+    else
+        fail "strict C (${CC:-cc} -pedantic -Werror) $t"
+    fi
+    if command -v clang >/dev/null 2>&1; then
+        if clang -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
+               -o "$TMP_P7/${t}_strict_clang" -pthread 2>/dev/null \
+           && [ "$("$TMP_P7/${t}_strict_clang")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
+            pass "strict C (clang -pedantic -Werror) $t"
+        else
+            fail "strict C (clang -pedantic -Werror) $t"
+        fi
+    fi
+done
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

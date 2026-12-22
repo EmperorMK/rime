@@ -88,9 +88,14 @@ public:
             out_ << "#include <" << inc << ">\n";
         }
         out_ << "\n";
+        out_ << "#if defined(__GNUC__)\n";
+        out_ << "#define RIME_UNUSED __attribute__((unused))\n";
+        out_ << "#else\n";
+        out_ << "#define RIME_UNUSED\n";
+        out_ << "#endif\n";
         out_ << "typedef struct { const char* ptr; size_t len; } rime_str;\n";
-        out_ << "static inline rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
-        out_ << "static inline bool rime_str_eq(rime_str a, rime_str b) {\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
@@ -100,8 +105,8 @@ public:
         out_ << "    unsigned char data[1];\n";
         out_ << "} rime_arena_chunk;\n";
         out_ << "typedef struct { rime_arena_chunk* head; } rime_arena;\n";
-        out_ << "static inline rime_arena rime_arena_new(void) { rime_arena a = {NULL}; return a; }\n";
-        out_ << "static inline void* rime_arena_alloc(rime_arena* a, size_t size) {\n";
+        out_ << "static inline RIME_UNUSED rime_arena rime_arena_new(void) { rime_arena a = {NULL}; return a; }\n";
+        out_ << "static inline RIME_UNUSED void* rime_arena_alloc(rime_arena* a, size_t size) {\n";
         out_ << "    size_t aligned = (size + 15u) & ~((size_t)15u);\n";
         out_ << "    if (aligned == 0) aligned = 16u;\n";
         out_ << "    if (!a->head || a->head->cap - a->head->used < aligned) {\n";
@@ -115,12 +120,12 @@ public:
         out_ << "    a->head->used += aligned;\n";
         out_ << "    return p;\n";
         out_ << "}\n";
-        out_ << "static inline void* rime_arena_copy(rime_arena* a, const void* src, size_t size) {\n";
+        out_ << "static inline RIME_UNUSED void* rime_arena_copy(rime_arena* a, const void* src, size_t size) {\n";
         out_ << "    void* p = rime_arena_alloc(a, size);\n";
         out_ << "    if (size > 0) memcpy(p, src, size);\n";
         out_ << "    return p;\n";
         out_ << "}\n";
-        out_ << "static inline void rime_arena_free(rime_arena* a) {\n";
+        out_ << "static inline RIME_UNUSED void rime_arena_free(rime_arena* a) {\n";
         out_ << "    rime_arena_chunk* c = a->head;\n";
         out_ << "    while (c) { rime_arena_chunk* prev = c->prev; free(c); c = prev; }\n";
         out_ << "    a->head = NULL;\n";
@@ -236,16 +241,16 @@ private:
              << "    size_t cap;\n"
              << "    int cancelled;\n"
              << "} rime_scope;\n"
-             << "static inline rime_scope rime_scope_new(void) {\n"
+             << "static inline RIME_UNUSED rime_scope rime_scope_new(void) {\n"
              << "    rime_scope s = {NULL, 0, 0, 0}; return s;\n"
              << "}\n"
-             << "static inline void rime_scope_cancel(rime_scope* s) {\n"
+             << "static inline RIME_UNUSED void rime_scope_cancel(rime_scope* s) {\n"
              << "    __atomic_store_n(&s->cancelled, 1, __ATOMIC_RELEASE);\n"
              << "}\n"
-             << "static inline bool rime_scope_is_cancelled(const rime_scope* s) {\n"
+             << "static inline RIME_UNUSED bool rime_scope_is_cancelled(const rime_scope* s) {\n"
              << "    return __atomic_load_n(&s->cancelled, __ATOMIC_ACQUIRE) != 0;\n"
              << "}\n"
-             << "static inline rime_task* rime_scope_register(rime_scope* s, size_t ret_size) {\n"
+             << "static inline RIME_UNUSED rime_task* rime_scope_register(rime_scope* s, size_t ret_size) {\n"
              << "    rime_task* t = (rime_task*)calloc(1, sizeof(rime_task));\n"
              << "    if (!t) abort();\n"
              << "    if (ret_size > 0) {\n"
@@ -261,14 +266,14 @@ private:
              << "    s->tasks[s->len++] = t;\n"
              << "    return t;\n"
              << "}\n"
-             << "static inline void* rime_task_join(rime_task* t) {\n"
+             << "static inline RIME_UNUSED void* rime_task_join(rime_task* t) {\n"
              << "    if (t && t->started && !t->joined) {\n"
              << "        pthread_join(t->thread, NULL);\n"
              << "        t->joined = 1;\n"
              << "    }\n"
              << "    return t ? t->ret_ptr : NULL;\n"
              << "}\n"
-             << "static inline void rime_scope_free(rime_scope* s) {\n"
+             << "static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {\n"
              << "    for (size_t i = 0; i < s->len; ++i) {\n"
              << "        rime_task* t = s->tasks[i];\n"
              << "        rime_task_join(t);\n"
@@ -290,7 +295,7 @@ private:
              << "    pthread_cond_t not_empty;\n"
              << "    pthread_cond_t not_full;\n"
              << "} rime_chan;\n"
-             << "static inline rime_chan* rime_chan_new(size_t elem_size, size_t cap) {\n"
+             << "static inline RIME_UNUSED rime_chan* rime_chan_new(size_t elem_size, size_t cap) {\n"
              << "    if (cap == 0) cap = 1;\n"
              << "    if (elem_size == 0) elem_size = 1;\n"
              << "    rime_chan* c = (rime_chan*)calloc(1, sizeof(rime_chan));\n"
@@ -303,7 +308,7 @@ private:
              << "    pthread_cond_init(&c->not_full, NULL);\n"
              << "    return c;\n"
              << "}\n"
-             << "static inline bool rime_chan_send(rime_chan* c, const void* val) {\n"
+             << "static inline RIME_UNUSED bool rime_chan_send(rime_chan* c, const void* val) {\n"
              << "    pthread_mutex_lock(&c->mu);\n"
              << "    while (c->count == c->cap && !c->closed) pthread_cond_wait(&c->not_full, &c->mu);\n"
              << "    if (c->closed) { pthread_mutex_unlock(&c->mu); return false; }\n"
@@ -314,7 +319,7 @@ private:
              << "    pthread_mutex_unlock(&c->mu);\n"
              << "    return true;\n"
              << "}\n"
-             << "static inline bool rime_chan_recv(rime_chan* c, void* out) {\n"
+             << "static inline RIME_UNUSED bool rime_chan_recv(rime_chan* c, void* out) {\n"
              << "    pthread_mutex_lock(&c->mu);\n"
              << "    while (c->count == 0 && !c->closed) pthread_cond_wait(&c->not_empty, &c->mu);\n"
              << "    if (c->count == 0 && c->closed) { pthread_mutex_unlock(&c->mu); return false; }\n"
@@ -325,14 +330,14 @@ private:
              << "    pthread_mutex_unlock(&c->mu);\n"
              << "    return true;\n"
              << "}\n"
-             << "static inline void rime_chan_close(rime_chan* c) {\n"
+             << "static inline RIME_UNUSED void rime_chan_close(rime_chan* c) {\n"
              << "    pthread_mutex_lock(&c->mu);\n"
              << "    c->closed = 1;\n"
              << "    pthread_cond_broadcast(&c->not_empty);\n"
              << "    pthread_cond_broadcast(&c->not_full);\n"
              << "    pthread_mutex_unlock(&c->mu);\n"
              << "}\n"
-             << "static inline void rime_chan_free(rime_chan* c) {\n"
+             << "static inline RIME_UNUSED void rime_chan_free(rime_chan* c) {\n"
              << "    if (!c) return;\n"
              << "    pthread_cond_destroy(&c->not_full);\n"
              << "    pthread_cond_destroy(&c->not_empty);\n"
@@ -341,22 +346,22 @@ private:
              << "    free(c);\n"
              << "}\n"
              << "typedef struct { int64_t val; } rime_atomic_i64;\n"
-             << "static inline rime_atomic_i64* rime_atomic_i64_new(int64_t init) {\n"
+             << "static inline RIME_UNUSED rime_atomic_i64* rime_atomic_i64_new(int64_t init) {\n"
              << "    rime_atomic_i64* a = (rime_atomic_i64*)malloc(sizeof(rime_atomic_i64));\n"
              << "    if (!a) abort();\n"
              << "    a->val = init;\n"
              << "    return a;\n"
              << "}\n"
-             << "static inline int64_t rime_atomic_i64_load(const rime_atomic_i64* a) {\n"
+             << "static inline RIME_UNUSED int64_t rime_atomic_i64_load(const rime_atomic_i64* a) {\n"
              << "    return __atomic_load_n(&a->val, __ATOMIC_SEQ_CST);\n"
              << "}\n"
-             << "static inline void rime_atomic_i64_store(rime_atomic_i64* a, int64_t v) {\n"
+             << "static inline RIME_UNUSED void rime_atomic_i64_store(rime_atomic_i64* a, int64_t v) {\n"
              << "    __atomic_store_n(&a->val, v, __ATOMIC_SEQ_CST);\n"
              << "}\n"
-             << "static inline int64_t rime_atomic_i64_add(rime_atomic_i64* a, int64_t d) {\n"
+             << "static inline RIME_UNUSED int64_t rime_atomic_i64_add(rime_atomic_i64* a, int64_t d) {\n"
              << "    return __atomic_add_fetch(&a->val, d, __ATOMIC_SEQ_CST);\n"
              << "}\n"
-             << "static inline void rime_atomic_i64_free(rime_atomic_i64* a) {\n"
+             << "static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {\n"
              << "    free(a);\n"
              << "}\n\n";
     }
@@ -636,12 +641,12 @@ private:
             if (l.is_param) continue;
             if (!used_locals.count(l.id) && !read_locals.count(l.id)) continue;
             if (l.is_arena) {
-                out_ << "    rime_arena " << local_name(l.id) << ";\n";
+                out_ << "    rime_arena " << local_name(l.id) << " = {0};\n";
             } else if (l.is_conc_scope) {
-                out_ << "    rime_scope " << local_name(l.id) << ";\n";
+                out_ << "    rime_scope " << local_name(l.id) << " = {0};\n";
             } else if (l.type_id != sem_.unit_type() && l.type_id != 0) {
                 if (sem_.types[l.type_id].kind == TypeKind::Task && !read_locals.count(l.id)) continue;
-                out_ << "    " << c_type(l.type_id) << " " << local_name(l.id) << ";\n";
+                out_ << "    " << c_type(l.type_id) << " " << local_name(l.id) << " = {0};\n";
             }
         }
         // Write-only locals (their value is never read) get an explicit use so

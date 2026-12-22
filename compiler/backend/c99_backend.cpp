@@ -60,9 +60,14 @@ public:
             out_ << "#include <" << inc << ">\n";
         }
         out_ << "\n";
+        out_ << "#if defined(__GNUC__)\n";
+        out_ << "#define RIME_UNUSED __attribute__((unused))\n";
+        out_ << "#else\n";
+        out_ << "#define RIME_UNUSED\n";
+        out_ << "#endif\n";
         out_ << "typedef struct { const char* ptr; size_t len; } rime_str;\n";
-        out_ << "static inline rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
-        out_ << "static inline bool rime_str_eq(rime_str a, rime_str b) {\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
@@ -72,8 +77,8 @@ public:
         out_ << "    unsigned char data[1];\n";
         out_ << "} rime_arena_chunk;\n";
         out_ << "typedef struct { rime_arena_chunk* head; } rime_arena;\n";
-        out_ << "static inline rime_arena rime_arena_new(void) { rime_arena a = {NULL}; return a; }\n";
-        out_ << "static inline void* rime_arena_alloc(rime_arena* a, size_t size) {\n";
+        out_ << "static inline RIME_UNUSED rime_arena rime_arena_new(void) { rime_arena a = {NULL}; return a; }\n";
+        out_ << "static inline RIME_UNUSED void* rime_arena_alloc(rime_arena* a, size_t size) {\n";
         out_ << "    size_t aligned = (size + 15u) & ~((size_t)15u);\n";
         out_ << "    if (aligned == 0) aligned = 16u;\n";
         out_ << "    if (!a->head || a->head->cap - a->head->used < aligned) {\n";
@@ -87,12 +92,12 @@ public:
         out_ << "    a->head->used += aligned;\n";
         out_ << "    return p;\n";
         out_ << "}\n";
-        out_ << "static inline void* rime_arena_copy(rime_arena* a, const void* src, size_t size) {\n";
+        out_ << "static inline RIME_UNUSED void* rime_arena_copy(rime_arena* a, const void* src, size_t size) {\n";
         out_ << "    void* p = rime_arena_alloc(a, size);\n";
         out_ << "    if (size > 0) memcpy(p, src, size);\n";
         out_ << "    return p;\n";
         out_ << "}\n";
-        out_ << "static inline void rime_arena_free(rime_arena* a) {\n";
+        out_ << "static inline RIME_UNUSED void rime_arena_free(rime_arena* a) {\n";
         out_ << "    rime_arena_chunk* c = a->head;\n";
         out_ << "    while (c) { rime_arena_chunk* prev = c->prev; free(c); c = prev; }\n";
         out_ << "    a->head = NULL;\n";
