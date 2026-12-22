@@ -15,6 +15,25 @@ std::string strip_underscores(std::string_view sv) {
     return out;
 }
 
+// Decodes a char literal's source text (including quotes and escapes) to its code point.
+int64_t decode_char_literal(const std::string& text) {
+    if (text.size() < 3) return 0;
+    char ch = text[1];
+    if (ch == '\\' && text.size() >= 4) {
+        switch (text[2]) {
+            case 'n': return '\n';
+            case 'r': return '\r';
+            case 't': return '\t';
+            case '0': return 0;
+            case '\\': return '\\';
+            case '\'': return '\'';
+            case '"': return '"';
+            default: return static_cast<unsigned char>(text[2]);
+        }
+    }
+    return static_cast<unsigned char>(ch);
+}
+
 class FnLowerer {
 public:
     FnLowerer(const SourceFile& src, const AstArena& ast, const SemanticInfo& sem, uint32_t fn_idx)
@@ -75,7 +94,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -198,6 +217,7 @@ private:
             case CleanupKind::Channel: st.kind = MirStmtKind::ChanFree; break;
             case CleanupKind::Atomic: st.kind = MirStmtKind::AtomicFree; break;
             case CleanupKind::File: st.kind = MirStmtKind::FileFree; break;
+            case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
         }
         emit_stmt(std::move(st));
     }
@@ -508,6 +528,7 @@ private:
                 c.kind = MirConstKind::Char;
                 c.type_id = sem_.char_type();
                 c.text = std::string(src_.slice(n.span));
+                c.int_val = decode_char_literal(c.text);
                 return MirOperand::cval(std::move(c));
             }
             case NodeKind::BoolLit: {
@@ -1225,6 +1246,58 @@ private:
             return make_unit_const();
         }
 
+        if (rc.kind == CallKind::StringNew || rc.kind == CallKind::StringFrom) {
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::StringNew) ? MirRvalueKind::StringNew
+                                                       : MirRvalueKind::StringFrom;
+            if (rc.kind == CallKind::StringFrom) {
+                rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            }
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::String, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::StringLen || rc.kind == CallKind::StringIsEmpty ||
+            rc.kind == CallKind::StringAsStr) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::StringLen) ? MirRvalueKind::StringLen
+                      : (rc.kind == CallKind::StringIsEmpty) ? MirRvalueKind::StringIsEmpty
+                                                             : MirRvalueKind::StringAsStr;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::StringPush || rc.kind == CallKind::StringPushChar) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = (rc.kind == CallKind::StringPush) ? MirStmtKind::StringPush
+                                                         : MirStmtKind::StringPushChar;
+            st.rhs.a = lower_expr(fa.a);
+            st.rhs.b = lower_expr(ast_.node_ids[n.list_start]);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
+        if (rc.kind == CallKind::StringClear) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::StringClear;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
         // Direct call terminator
         const auto& sig = sem_.functions[rc.target_id];
         std::vector<MirOperand> args;
@@ -1316,6 +1389,7 @@ private:
                 c.kind = MirConstKind::Char;
                 c.type_id = scrut_t;
                 c.text = std::string(src_.slice(p.span));
+                c.int_val = decode_char_literal(c.text);
                 MirRvalue rv;
                 rv.kind = MirRvalueKind::Binary;
                 rv.bin_op = BinOp::Eq;

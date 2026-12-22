@@ -134,6 +134,11 @@ enum class MirRvalueKind : uint8_t {
     FileReadLine,
     FileReadAll,
     FileWrite,
+    StringNew,
+    StringFrom,
+    StringLen,
+    StringIsEmpty,
+    StringAsStr,
 };
 
 struct MirFieldInit {
@@ -175,6 +180,10 @@ enum class MirStmtKind : uint8_t {
     FileFlush,      // f.flush()
     FileClose,      // f.close()
     FileFree,       // rime_file_free(local)
+    StringPush,    // s.push(data)
+    StringPushChar,// s.push_char(c)
+    StringClear,   // s.clear()
+    StringFree,    // rime_string_free(local)
     Nop,
 };
 

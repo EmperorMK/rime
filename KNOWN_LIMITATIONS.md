@@ -11,11 +11,17 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.
-- **No dynamic containers or slices:** no `Vec`, `Map`, `String`, arrays, or
-  slices; `str` is the only string type. `str` values come from literals, the
-  built-in `read_line()`/`read_all()` stdin readers, file reads on `File`
-  handles (backed by runtime buffers, valid until the next read on the same
-  stream), and the `Args` handle passed to `main`.
+- **No dynamic containers or slices:** no `Vec`, `Map`, arrays, or slices yet;
+  `str` plus the built-in growable `String` handle are the string types. `str`
+  values come from literals, the built-in `read_line()`/`read_all()` stdin
+  readers, file reads on `File` handles (backed by runtime buffers, valid until
+  the next read on the same stream), `String.as_str()` (valid while the String
+  is alive and unmodified), and the `Args` handle passed to `main`.
+- **Dynamic String is basic:** built-in `string_new() -> String` and
+  `string_from(str) -> String`; methods `.len() -> i64`, `.is_empty() -> bool`,
+  `.push(data: str)`, `.push_char(c: char)`, `.clear()`, `.as_str() -> str`;
+  automatically freed at scope exit. `std.alloc.string` adds `concat`, `join3`,
+  and `repeat`. There is no indexing, slicing, or owned-string conversion yet.
 - **File IO is basic:** built-in `file_open(path, mode)` returns a `File` handle
   with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, and
   `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,

@@ -990,6 +990,28 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::StringNew || rc.kind == CallKind::StringFrom) {
+            direct_effects_ |= EFF_ALLOC;
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
+        if (rc.kind == CallKind::StringPush || rc.kind == CallKind::StringPushChar ||
+            rc.kind == CallKind::StringClear) {
+            direct_effects_ |= EFF_ALLOC;
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
+        if (rc.kind == CallKind::StringLen || rc.kind == CallKind::StringIsEmpty ||
+            rc.kind == CallKind::StringAsStr) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            return;
+        }
+
         if (rc.kind == CallKind::RegionAlloc) {
             direct_effects_ |= EFF_ALLOC;
             for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], true);

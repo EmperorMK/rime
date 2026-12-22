@@ -1,0 +1,6 @@
+pub fn main() -> i32 {
+    let s = string_new()
+    let x = s.count()
+    println(x)
+    return 0
+}

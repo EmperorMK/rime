@@ -49,7 +49,7 @@ uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; 
 bool is_pointer_local_kind(TypeKind k) {
     return k == TypeKind::RegionRef || k == TypeKind::Error ||
            k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task ||
-           k == TypeKind::Args || k == TypeKind::File;
+           k == TypeKind::Args || k == TypeKind::File || k == TypeKind::String;
 }
 
 bool is_aggregate_type_kind(TypeKind k) {
@@ -803,6 +803,7 @@ private:
             TypeKind k = kind(loc.type_id);
             if (k == TypeKind::RegionRef || k == TypeKind::Task || k == TypeKind::Channel ||
                 k == TypeKind::AtomicI64 || k == TypeKind::Args || k == TypeKind::File ||
+                k == TypeKind::String ||
                 (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
                 // Region reference / arena handle / concurrency handle: a pointer
                 // (or a rime_scope value for concurrent scopes).
@@ -810,7 +811,7 @@ private:
                 switch (k) {
                     case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
                     case TypeKind::AtomicI64: case TypeKind::Args: case TypeKind::File:
-                    case TypeKind::TypeParam:
+                    case TypeKind::String: case TypeKind::TypeParam:
                     case TypeKind::Error:
                         fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
                         return;
@@ -1369,6 +1370,31 @@ private:
                 text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
                 text_ << "    call .Lrime_file_free\n";
                 return true;
+            case MirStmtKind::StringPush:
+                if (!eval_operand(st.rhs.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(st.rhs.b)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    call .Lrime_string_push\n";
+                return true;
+            case MirStmtKind::StringPushChar:
+                if (!eval_operand(st.rhs.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(st.rhs.b)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    call .Lrime_string_push_char\n";
+                return true;
+            case MirStmtKind::StringClear:
+                if (!eval_operand(st.op)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_string_clear\n";
+                return true;
+            case MirStmtKind::StringFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_string_free\n";
+                return true;
             default:
                 return fail("native backend: unsupported statement");
         }
@@ -1562,6 +1588,30 @@ private:
                 text_ << "    movq %rax, %rsi\n";
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    call .Lrime_file_write\n";
+                return true;
+            case MirRvalueKind::StringNew:
+                text_ << "    call .Lrime_string_new\n";
+                return true;
+            case MirRvalueKind::StringFrom:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    movq %rdx, %rsi\n";
+                text_ << "    call .Lrime_string_from\n";
+                return true;
+            case MirRvalueKind::StringLen:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_string_len\n";
+                return true;
+            case MirRvalueKind::StringIsEmpty:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_string_is_empty\n";
+                return true;
+            case MirRvalueKind::StringAsStr:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_string_as_str\n";
                 return true;
             case MirRvalueKind::AtomicAdd:
                 if (!eval_operand(rv.a)) return false;
@@ -3019,6 +3069,212 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    call free@PLT\n";
     text << ".Lrime_file_free_done:\n";
     text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_new:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    movq $24, %rdi\n";
+    text << "    call malloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lrime_string_new_abort\n";
+    text << "    movq $0, (%rax)\n";
+    text << "    movq $0, 8(%rax)\n";
+    text << "    movq $0, 16(%rax)\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << ".Lrime_string_new_abort:\n";
+    text << "    call abort@PLT\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_reserve:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_reserve_done\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq 16(%rbx), %rax\n";
+    text << "    cmpq %rax, %rsi\n";
+    text << "    jbe .Lrime_string_reserve_done\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lrime_string_reserve_loop\n";
+    text << "    movq $16, %rax\n";
+    text << ".Lrime_string_reserve_loop:\n";
+    text << "    cmpq %r12, %rax\n";
+    text << "    jae .Lrime_string_reserve_got\n";
+    text << "    addq %rax, %rax\n";
+    text << "    jmp .Lrime_string_reserve_loop\n";
+    text << ".Lrime_string_reserve_got:\n";
+    text << "    movq %rax, %r12\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    movq %r12, %rsi\n";
+    text << "    call realloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lrime_string_reserve_abort\n";
+    text << "    movq %rax, (%rbx)\n";
+    text << "    movq %r12, 16(%rbx)\n";
+    text << "    jmp .Lrime_string_reserve_done\n";
+    text << ".Lrime_string_reserve_abort:\n";
+    text << "    call abort@PLT\n";
+    text << ".Lrime_string_reserve_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_from:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    call .Lrime_string_new\n";
+    text << "    movq %rax, %r13\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    leaq 1(%r12), %rsi\n";
+    text << "    call .Lrime_string_reserve\n";
+    text << "    movq (%r13), %rdi\n";
+    text << "    movq %rbx, %rsi\n";
+    text << "    movq %r12, %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << "    movq %r12, 8(%r13)\n";
+    text << "    movq (%r13), %rax\n";
+    text << "    movb $0, (%rax,%r12)\n";
+    text << "    movq %r13, %rax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_len:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_len_zero\n";
+    text << "    movq 8(%rdi), %rax\n";
+    text << "    ret\n";
+    text << ".Lrime_string_len_zero:\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_is_empty:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_is_empty_yes\n";
+    text << "    movq 8(%rdi), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    sete %al\n";
+    text << "    movzbl %al, %eax\n";
+    text << "    ret\n";
+    text << ".Lrime_string_is_empty_yes:\n";
+    text << "    movl $1, %eax\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_push:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_push_done\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    movq %rdx, %r13\n";
+    text << "    movq 8(%rbx), %rsi\n";
+    text << "    addq %r13, %rsi\n";
+    text << "    addq $1, %rsi\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call .Lrime_string_reserve\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    addq 8(%rbx), %rdi\n";
+    text << "    movq %r12, %rsi\n";
+    text << "    movq %r13, %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    addq %r13, %rax\n";
+    text << "    movq %rax, 8(%rbx)\n";
+    text << "    movq (%rbx), %rcx\n";
+    text << "    movb $0, (%rcx,%rax)\n";
+    text << ".Lrime_string_push_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_push_char:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_push_char_done\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    movq 8(%rbx), %rsi\n";
+    text << "    addq $2, %rsi\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call .Lrime_string_reserve\n";
+    text << "    movq (%rbx), %rcx\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    movb %r12b, (%rcx,%rax)\n";
+    text << "    addq $1, %rax\n";
+    text << "    movq %rax, 8(%rbx)\n";
+    text << "    movb $0, (%rcx,%rax)\n";
+    text << ".Lrime_string_push_char_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_clear:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_clear_done\n";
+    text << "    movq $0, 8(%rdi)\n";
+    text << "    movq (%rdi), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lrime_string_clear_done\n";
+    text << "    movb $0, (%rax)\n";
+    text << ".Lrime_string_clear_done:\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_as_str:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_as_str_empty\n";
+    text << "    movq (%rdi), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lrime_string_as_str_empty\n";
+    text << "    movq 8(%rdi), %rdx\n";
+    text << "    ret\n";
+    text << ".Lrime_string_as_str_empty:\n";
+    text << "    leaq .Lrime_empty(%rip), %rax\n";
+    text << "    xorl %edx, %edx\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_string_free:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_string_free_done\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call free@PLT\n";
+    text << ".Lrime_string_free_done:\n";
+    text << "    popq %r12\n";
     text << "    popq %rbx\n";
     text << "    popq %rbp\n";
     text << "    ret\n";

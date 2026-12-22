@@ -31,6 +31,7 @@ enum class TypeKind : uint8_t {
     AtomicI64, // AtomicI64 lock-free atomic counter handle
     Args,      // command-line arguments handle
     File,      // buffered file handle
+    String,    // growable heap string handle
     TypeParam,
 };
 
@@ -134,6 +135,14 @@ enum class CallKind : uint8_t {
     FileWrite,       // f.write(data) -> bool
     FileFlush,       // f.flush() -> ()
     FileClose,       // f.close() -> ()
+    StringNew,       // string_new() -> String
+    StringFrom,      // string_from(s) -> String
+    StringLen,       // s.len() -> i64
+    StringIsEmpty,   // s.is_empty() -> bool
+    StringPush,      // s.push(data) -> ()
+    StringPushChar,  // s.push_char(c) -> ()
+    StringClear,     // s.clear() -> ()
+    StringAsStr,     // s.as_str() -> str
 };
 
 struct ResolvedCall {
@@ -250,6 +259,7 @@ struct SemanticInfo {
     TypeId f64_type() const { return 16; }
     TypeId atomic_i64_type() const { return 17; }
     TypeId file_type() const { return 19; }
+    TypeId string_type() const { return 20; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

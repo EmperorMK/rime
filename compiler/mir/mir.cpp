@@ -262,6 +262,29 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StringNew:
+            os << "string_new()";
+            break;
+        case MirRvalueKind::StringFrom:
+            os << "string_from(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StringLen:
+            os << "string_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StringIsEmpty:
+            os << "string_is_empty(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StringAsStr:
+            os << "string_as_str(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
     }
 }
 
@@ -367,6 +390,28 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::FileFree:
                         os << "file_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::StringPush:
+                        os << "string_push(";
+                        write_op(os, st.rhs.a, fn, sem);
+                        os << ", ";
+                        write_op(os, st.rhs.b, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::StringPushChar:
+                        os << "string_push_char(";
+                        write_op(os, st.rhs.a, fn, sem);
+                        os << ", ";
+                        write_op(os, st.rhs.b, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::StringClear:
+                        os << "string_clear(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::StringFree:
+                        os << "string_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::Nop:
                         break;

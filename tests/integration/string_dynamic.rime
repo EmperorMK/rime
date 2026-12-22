@@ -1,0 +1,70 @@
+// Dynamic String handle: growth, push/push_char, clear, as_str and stdlib helpers.
+use alloc.string.{concat, join3, repeat}
+
+fn show_opt(value: str?) {
+    match value {
+        Some(s) => println(s)
+        None => println("none")
+    }
+}
+
+fn build_greeting(name: str) -> String {
+    let s = string_from("hello, ")
+    s.push(name)
+    s.push_char('!')
+    return s
+}
+
+pub fn main() -> i32 {
+    // Empty string state
+    let s = string_new()
+    println(s.len())
+    println(s.is_empty())
+    println(s.as_str() == "")
+
+    // Push grows past the initial capacity
+    var i: i64 = 0
+    while i < 40 {
+        s.push_char('x')
+        i = i + 1
+    }
+    println(s.len())
+    println(s.is_empty())
+    println(s.as_str() == "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+
+    // Push str chunks
+    s.push("ab")
+    s.push("cd")
+    println(s.len())
+    s.clear()
+    println(s.len())
+    println(s.is_empty())
+    println(s.as_str() == "")
+
+    // string_from + push + push_char via a helper that returns a String
+    let greeting = build_greeting("rime")
+    println(greeting.as_str())
+    println(greeting.len())
+
+    // Wrapper helpers
+    let joined = join3("a", "b", "c")
+    println(joined.as_str())
+    let doubled = concat("foo", "bar")
+    println(doubled.as_str())
+    let rep = repeat("ab", 5)
+    println(rep.as_str())
+    println(rep.len())
+    let empty = repeat("ab", 0)
+    println(empty.len())
+
+    // as_str view stays readable until the String is mutated
+    let view = string_from("stable")
+    let borrowed = view.as_str()
+    println(borrowed)
+
+    // Returning an Option<str> from String content
+    let opt = string_from("optional")
+    show_opt(Some(opt.as_str()))
+
+    return 0
+}

@@ -235,6 +235,67 @@ public:
         out_ << "    if (f->fp) { fclose(f->fp); f->fp = NULL; }\n";
         out_ << "    free(f);\n";
         out_ << "}\n";
+        out_ << "typedef struct rime_string { char* ptr; size_t len; size_t cap; } rime_string;\n";
+        out_ << "static inline RIME_UNUSED rime_string* rime_string_new(void) {\n";
+        out_ << "    rime_string* s = (rime_string*)malloc(sizeof(rime_string));\n";
+        out_ << "    if (!s) abort();\n";
+        out_ << "    s->ptr = NULL;\n";
+        out_ << "    s->len = 0;\n";
+        out_ << "    s->cap = 0;\n";
+        out_ << "    return s;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_string_reserve(rime_string* s, size_t need) {\n";
+        out_ << "    if (!s || need <= s->cap) return;\n";
+        out_ << "    size_t ncap = s->cap ? s->cap : 16;\n";
+        out_ << "    while (ncap < need) ncap *= 2;\n";
+        out_ << "    char* np = (char*)realloc(s->ptr, ncap);\n";
+        out_ << "    if (!np) abort();\n";
+        out_ << "    s->ptr = np;\n";
+        out_ << "    s->cap = ncap;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_string* rime_string_from(rime_str init) {\n";
+        out_ << "    rime_string* s = rime_string_new();\n";
+        out_ << "    rime_string_reserve(s, init.len + 1);\n";
+        out_ << "    if (init.len > 0) memcpy(s->ptr, init.ptr, init.len);\n";
+        out_ << "    s->len = init.len;\n";
+        out_ << "    s->ptr[s->len] = '\\0';\n";
+        out_ << "    return s;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_string_len(rime_string* s) {\n";
+        out_ << "    return s ? (int64_t)s->len : 0;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_string_is_empty(rime_string* s) {\n";
+        out_ << "    return !s || s->len == 0;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_string_push(rime_string* s, rime_str data) {\n";
+        out_ << "    if (!s) return;\n";
+        out_ << "    rime_string_reserve(s, s->len + data.len + 1);\n";
+        out_ << "    if (data.len > 0) memcpy(s->ptr + s->len, data.ptr, data.len);\n";
+        out_ << "    s->len += data.len;\n";
+        out_ << "    s->ptr[s->len] = '\\0';\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_string_push_char(rime_string* s, char c) {\n";
+        out_ << "    if (!s) return;\n";
+        out_ << "    rime_string_reserve(s, s->len + 2);\n";
+        out_ << "    s->ptr[s->len++] = c;\n";
+        out_ << "    s->ptr[s->len] = '\\0';\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_string_clear(rime_string* s) {\n";
+        out_ << "    if (!s) return;\n";
+        out_ << "    s->len = 0;\n";
+        out_ << "    if (s->ptr) s->ptr[0] = '\\0';\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_string_as_str(rime_string* s) {\n";
+        out_ << "    static const char empty[] = \"\";\n";
+        out_ << "    if (!s || !s->ptr) { rime_str r = {empty, 0}; return r; }\n";
+        out_ << "    rime_str r = {s->ptr, s->len};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_string_free(rime_string* s) {\n";
+        out_ << "    if (!s) return;\n";
+        out_ << "    free(s->ptr);\n";
+        out_ << "    free(s);\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -369,7 +430,8 @@ private:
                k != MirRvalueKind::ScopeNew &&
                k != MirRvalueKind::ScopeIsCancelled &&
                k != MirRvalueKind::StdinReadLine &&
-               k != MirRvalueKind::StdinReadAll;
+               k != MirRvalueKind::StdinReadAll &&
+               k != MirRvalueKind::StringNew;
     }
 
     static bool rvalue_uses_b(MirRvalueKind k) {
@@ -755,7 +817,8 @@ private:
                     used_locals.insert(st.lhs.local);
                     read_locals.insert(st.lhs.local);
                     mark_op(st.op);
-                } else if (st.kind == MirStmtKind::RegionWrite || st.kind == MirStmtKind::AtomicStore) {
+                } else if (st.kind == MirStmtKind::RegionWrite || st.kind == MirStmtKind::AtomicStore ||
+                           st.kind == MirStmtKind::StringPush || st.kind == MirStmtKind::StringPushChar) {
                     mark_op(st.rhs.a);
                     mark_op(st.rhs.b);
                 } else if (st.kind == MirStmtKind::ScopeSpawn) {
@@ -765,11 +828,12 @@ private:
                 } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                            st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                            st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
-                           st.kind == MirStmtKind::FileFree) {
+                           st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree) {
                     used_locals.insert(st.local);
                     read_locals.insert(st.local);
                 } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
-                           st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose) {
+                           st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose ||
+                           st.kind == MirStmtKind::StringClear) {
                     mark_op(st.op);
                 }
             }
@@ -1027,6 +1091,21 @@ private:
                         out_ << "    " << lhs_s << " = rime_file_write(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ");\n";
                         break;
+                    case MirRvalueKind::StringNew:
+                        out_ << "    " << lhs_s << " = rime_string_new();\n";
+                        break;
+                    case MirRvalueKind::StringFrom:
+                        out_ << "    " << lhs_s << " = rime_string_from(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StringLen:
+                        out_ << "    " << lhs_s << " = rime_string_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StringIsEmpty:
+                        out_ << "    " << lhs_s << " = rime_string_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StringAsStr:
+                        out_ << "    " << lhs_s << " = rime_string_as_str(" << fmt_op(rv.a) << ");\n";
+                        break;
                 }
                 break;
             }
@@ -1118,6 +1197,18 @@ private:
                 break;
             case MirStmtKind::FileFree:
                 out_ << "    rime_file_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::StringPush:
+                out_ << "    rime_string_push(" << fmt_op(st.rhs.a) << ", " << fmt_op(st.rhs.b) << ");\n";
+                break;
+            case MirStmtKind::StringPushChar:
+                out_ << "    rime_string_push_char(" << fmt_op(st.rhs.a) << ", (char)(" << fmt_op(st.rhs.b) << "));\n";
+                break;
+            case MirStmtKind::StringClear:
+                out_ << "    rime_string_clear(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::StringFree:
+                out_ << "    rime_string_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::Nop:
                 break;

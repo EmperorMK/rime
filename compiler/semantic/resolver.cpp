@@ -131,6 +131,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::AtomicI64:
         case TypeKind::Args:
         case TypeKind::File:
+        case TypeKind::String:
             return true;
         case TypeKind::Task:
             return false;
@@ -182,6 +183,7 @@ void Resolver::register_builtins() {
     add(TypeKind::AtomicI64, "AtomicI64", "rime_atomic_i64*"); // 17
     add(TypeKind::Args, "Args", "rime_args*");                 // 18
     add(TypeKind::File, "File", "rime_file*");                 // 19
+    add(TypeKind::String, "String", "rime_string*");           // 20
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1348,6 +1350,43 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'", callee.name);
             return 0;
         }
+        // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::String) {
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StringLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "is_empty" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StringIsEmpty, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "push" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::StringPush, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            if (member == "push_char" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.char_type());
+                cur_meta().calls[id] = {CallKind::StringPushChar, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            if (member == "clear" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StringClear, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            if (member == "as_str" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StringAsStr, kInvalidId, 0, sem_.str_type()};
+                cur_meta().node_types[id] = sem_.str_type();
+                return sem_.str_type();
+            }
+            diags_.error("E0506", "String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'", callee.name);
+            return 0;
+        }
         return check_method_call(id, callee.a, member, raw_args, n.span);
     }
 
@@ -1402,6 +1441,27 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::FileOpen, kInvalidId, 0, sem_.file_type()};
         cur_meta().node_types[id] = sem_.file_type();
         return sem_.file_type();
+    }
+
+    // Built-in dynamic string constructors
+    if (fname == "string_new") {
+        if (!raw_args.empty()) {
+            diags_.error("E0231", "'string_new' expects no arguments", n.span);
+            return 0;
+        }
+        cur_meta().calls[id] = {CallKind::StringNew, kInvalidId, 0, sem_.string_type()};
+        cur_meta().node_types[id] = sem_.string_type();
+        return sem_.string_type();
+    }
+    if (fname == "string_from") {
+        if (raw_args.size() != 1) {
+            diags_.error("E0231", "'string_from' expects 1 argument", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        cur_meta().calls[id] = {CallKind::StringFrom, kInvalidId, 0, sem_.string_type()};
+        cur_meta().node_types[id] = sem_.string_type();
+        return sem_.string_type();
     }
 
     // Built-in Option/Result constructors

@@ -8,6 +8,7 @@ Layout:
   - `extern_c.rime` — Phase 8 `extern "C"` declarations, `@c_include`, and `str` ABI passing.
   - `cli_args.rime` — `main(args: Args)` argv handle and `rime run -- <args>` forwarding.
   - `file_io.rime` — `file_open`/`is_open`/`read_line`/`read_all`/`write`/`flush`/`close` plus `std.fs` helpers.
+  - `string_dynamic.rime` — dynamic `String` growth, `push`/`push_char`/`clear`/`as_str` plus `alloc.string` helpers.
 - `negative/` — compile-fail tests executed with `rime check`, verifying the expected error code is reported:
   - Phase 8: `missing_module` (`E0601`), `circular_import` (`E0602`), `unknown_import_name` (`E0603`), `import_private` (`E0603`), `extern_bad_abi` (`E0143`), `extern_with_body` (`E0144`), `extern_generic` (`E0207`).
   - `private_mod/secret.rime` is a module fixture used by `import_private.rime`; `cycle_mod/` is the fixture for the circular-import ban.
@@ -20,4 +21,4 @@ Layout:
 - Examples (`examples/*.rime` must compile, run, and produce the expected output).
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
-Current status: `make test` → 165 passed, 0 failed.
+Current status: `make test` → 175 passed, 0 failed.

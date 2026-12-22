@@ -76,6 +76,7 @@ run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME"
+run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -94,6 +95,7 @@ run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME_SAN"
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME_SAN"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME_SAN"
+run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -124,6 +126,8 @@ run_negative "args_bad_method"       tests/negative/args_bad_method.rime       "
 run_negative "main_bad_param"        tests/negative/main_bad_param.rime        "E0238" "$RIME_SAN"
 run_negative "file_bad_method"      tests/negative/file_bad_method.rime       "E0506" "$RIME_SAN"
 run_negative "file_open_bad_args"   tests/negative/file_open_bad_args.rime    "E0231" "$RIME_SAN"
+run_negative "string_bad_method"   tests/negative/string_bad_method.rime    "E0506" "$RIME_SAN"
+run_negative "string_from_bad_args" tests/negative/string_from_bad_args.rime "E0231" "$RIME_SAN"
 
 echo "=== Adversarial memory-safety tests (build/rime-san ASan+UBSan) ==="
 run_negative "use_after_move"          tests/adversarial_memory/use_after_move.rime          "E0401" "$RIME_SAN"
@@ -648,7 +652,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io string_dynamic; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -932,6 +936,48 @@ else
     fail "strict C (gcc -pedantic -Werror) file runtime"
 fi
 
+echo "=== Dynamic String tests ==="
+cat > "$TMP_P7/string_cli.rime" <<'RIME_EOF'
+pub fn main(args: Args) -> i32 {
+    let s = string_from("args:")
+    var i: i64 = 1
+    while i < args.len() {
+        match args.get(i) {
+            Some(part) => {
+                s.push("[")
+                s.push(part)
+                s.push("]")
+            }
+            None => {}
+        }
+        i = i + 1
+    }
+    println(s.len())
+    println(s.as_str())
+    return 0
+}
+RIME_EOF
+STRING_CLI_OUT="$("$RIME" run "$TMP_P7/string_cli.rime" -- alpha beta)"
+if [ "$STRING_CLI_OUT" = $'18\nargs:[alpha][beta]' ]; then
+    pass "dynamic string builds from argv"
+else
+    fail "dynamic string builds from argv (got [$STRING_CLI_OUT])"
+fi
+STRING_CLI_NATIVE_OUT="$("$RIME" run "$TMP_P7/string_cli.rime" --native -- alpha beta)"
+if [ "$STRING_CLI_NATIVE_OUT" = "$STRING_CLI_OUT" ]; then
+    pass "native dynamic string matches C backend"
+else
+    fail "native dynamic string matches C backend (got [$STRING_CLI_NATIVE_OUT])"
+fi
+if "$RIME" --emit-c "$TMP_P7/string_cli.rime" > "$TMP_P7/string_cli.c" 2>/dev/null \
+   && gcc -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/string_cli.c" \
+          -o "$TMP_P7/string_cli_strict" 2>/dev/null \
+   && [ "$("$TMP_P7/string_cli_strict" alpha beta)" = $'18\nargs:[alpha][beta]' ]; then
+    pass "strict C (gcc -pedantic -Werror) string runtime"
+else
+    fail "strict C (gcc -pedantic -Werror) string runtime"
+fi
+
 if "$RIME" --emit-c "$TMP_P7/stdin_lines.rime" > "$TMP_P7/stdin_lines.c" 2>/dev/null \
    && gcc -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/stdin_lines.c" \
           -o "$TMP_P7/stdin_lines_strict" 2>/dev/null \
@@ -941,7 +987,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \
