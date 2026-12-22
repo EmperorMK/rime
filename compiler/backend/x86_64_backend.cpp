@@ -46,6 +46,488 @@ struct Layout {
 
 uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; }
 
+bool is_pointer_local_kind(TypeKind k) {
+    return k == TypeKind::RegionRef || k == TypeKind::Error ||
+           k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task;
+}
+
+bool is_aggregate_type_kind(TypeKind k) {
+    return k == TypeKind::Struct || k == TypeKind::Enum ||
+           k == TypeKind::Option || k == TypeKind::Result;
+}
+
+// Bytes reserved for one spawn argument in the native spawn argument block.
+// Returns -1 for aggregates (not supported yet).
+int spawn_arg_bytes(const SemanticInfo& sem, const MirOperand& arg) {
+    if (arg.kind == MirOperandKind::AddrOf) return 8;
+    if (arg.type_id >= sem.types.size()) return 8;
+    TypeKind k = sem.types[arg.type_id].kind;
+    if (k == TypeKind::Str) return 16;
+    if (is_aggregate_type_kind(k)) return -1;
+    return 8;
+}
+
+// Emits the pthread start routine for one spawn site. The argument block is
+// `{ rime_task* task; args... }` with 8-byte aligned slots.
+bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
+                             const MirStmt& st, uint32_t sid, std::string& err) {
+    const FnSig& csig = sem.functions[st.spawn_fn_idx];
+    const bool has_ret = csig.ret_type != sem.unit_type() && csig.ret_type != kInvalidId;
+    TypeKind rk = TypeKind::Unit;
+    if (has_ret) {
+        if (csig.ret_type >= sem.types.size()) {
+            err = "native backend: invalid spawn return type";
+            return false;
+        }
+        rk = sem.types[csig.ret_type].kind;
+        if (is_aggregate_type_kind(rk)) {
+            err = "native backend: aggregate spawn return values are not supported yet";
+            return false;
+        }
+    }
+    text << "    .p2align 4\n";
+    text << ".Lrime_spawn_fn_" << sid << ":\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    size_t gpr = 0;
+    size_t xmm = 0;
+    int off = 8;
+    for (const MirOperand& arg : st.spawn_args) {
+        int bytes = spawn_arg_bytes(sem, arg);
+        if (bytes < 0) {
+            err = "native backend: aggregate spawn arguments are not supported yet";
+            return false;
+        }
+        TypeKind ak = arg.type_id < sem.types.size() ? sem.types[arg.type_id].kind : TypeKind::I64;
+        if (arg.kind == MirOperandKind::AddrOf || (ak != TypeKind::Str && !is_float(ak))) {
+            if (gpr >= 6) {
+                err = "native backend: too many spawn arguments";
+                return false;
+            }
+            text << "    movq " << off << "(%rbx), " << kArgRegs64[gpr] << "\n";
+            ++gpr;
+        } else if (ak == TypeKind::Str) {
+            if (gpr + 1 >= 6) {
+                err = "native backend: too many spawn arguments";
+                return false;
+            }
+            text << "    movq " << off << "(%rbx), " << kArgRegs64[gpr] << "\n";
+            ++gpr;
+            text << "    movq " << (off + 8) << "(%rbx), " << kArgRegs64[gpr] << "\n";
+            ++gpr;
+        } else {
+            if (xmm >= 8) {
+                err = "native backend: too many spawn arguments";
+                return false;
+            }
+            text << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " " << off
+                 << "(%rbx), %xmm" << xmm << "\n";
+            ++xmm;
+        }
+        off += bytes;
+    }
+    if (csig.is_extern) text << "    movl $" << xmm << ", %eax\n";
+    text << "    call " << csig.c_name << (csig.is_extern ? "@PLT" : "") << "\n";
+    if (has_ret) {
+        text << "    movq 0(%rbx), %rcx\n";
+        text << "    movq 16(%rcx), %rcx\n";
+        switch (rk) {
+            case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool:
+                text << "    movb %al, 0(%rcx)\n"; break;
+            case TypeKind::I16: case TypeKind::U16:
+                text << "    movw %ax, 0(%rcx)\n"; break;
+            case TypeKind::I32: case TypeKind::U32: case TypeKind::Char:
+                text << "    movl %eax, 0(%rcx)\n"; break;
+            case TypeKind::F32:
+                text << "    movss %xmm0, 0(%rcx)\n"; break;
+            case TypeKind::F64:
+                text << "    movsd %xmm0, 0(%rcx)\n"; break;
+            case TypeKind::Str:
+                text << "    movq %rax, 0(%rcx)\n";
+                text << "    movq %rdx, 8(%rcx)\n"; break;
+            default:
+                text << "    movq %rax, 0(%rcx)\n"; break;
+        }
+    }
+    text << "    movq %rbx, %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    return true;
+}
+
+// Emits the pthread-based runtime used by native concurrency operations.
+// Layouts mirror the C99 backend runtime on x86-64 Linux/glibc:
+//   rime_task  (24): 0 pthread_t thread, 8 int started, 12 int joined, 16 void* ret_ptr
+//   rime_scope (32): 0 rime_task** tasks, 8 size_t len, 16 size_t cap, 24 int cancelled
+//   rime_chan (192): 0 u8* buf, 8 elem_size, 16 cap, 24 head, 32 tail, 40 count,
+//                     48 int closed, 56 pthread_mutex_t(40), 96 cond(48), 144 cond(48)
+void emit_concurrency_runtime(std::ostringstream& text) {
+    // scope_register(scope* s, size_t ret_size) -> task*
+    text << "    .p2align 4\n";
+    text << ".Lrime_scope_register:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    movl $1, %edi\n";
+    text << "    movl $24, %esi\n";
+    text << "    call calloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lsr_t_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lsr_t_ok:\n";
+    text << "    movq %rax, %r13\n";
+    text << "    testq %r12, %r12\n";
+    text << "    je .Lsr_no_ret\n";
+    text << "    movl $1, %edi\n";
+    text << "    movq %r12, %rsi\n";
+    text << "    call calloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lsr_ret_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lsr_ret_ok:\n";
+    text << "    movq %rax, 16(%r13)\n";
+    text << ".Lsr_no_ret:\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    cmpq 16(%rbx), %rax\n";
+    text << "    jne .Lsr_cap_ok\n";
+    text << "    movq 16(%rbx), %r12\n";
+    text << "    testq %r12, %r12\n";
+    text << "    jne .Lsr_double\n";
+    text << "    movq $4, %r12\n";
+    text << "    jmp .Lsr_cap_set\n";
+    text << ".Lsr_double:\n";
+    text << "    addq %r12, %r12\n";
+    text << ".Lsr_cap_set:\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    leaq 0(,%r12,8), %rsi\n";
+    text << "    call realloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lsr_realloc_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lsr_realloc_ok:\n";
+    text << "    movq %rax, 0(%rbx)\n";
+    text << "    movq %r12, 16(%rbx)\n";
+    text << ".Lsr_cap_ok:\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    movq 0(%rbx), %rcx\n";
+    text << "    movq %r13, 0(%rcx,%rax,8)\n";
+    text << "    incq %rax\n";
+    text << "    movq %rax, 8(%rbx)\n";
+    text << "    movq %r13, %rax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // task_join(task* t) -> void* (ret_ptr)
+    text << "    .p2align 4\n";
+    text << ".Lrime_task_join:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Ltj_null\n";
+    text << "    cmpl $0, 8(%rbx)\n";
+    text << "    je .Ltj_ret\n";
+    text << "    cmpl $0, 12(%rbx)\n";
+    text << "    jne .Ltj_ret\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    xorl %esi, %esi\n";
+    text << "    call pthread_join@PLT\n";
+    text << "    movl $1, 12(%rbx)\n";
+    text << ".Ltj_ret:\n";
+    text << "    movq 16(%rbx), %rax\n";
+    text << "    jmp .Ltj_done\n";
+    text << ".Ltj_null:\n";
+    text << "    xorl %eax, %eax\n";
+    text << ".Ltj_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // scope_free(scope* s)
+    text << "    .p2align 4\n";
+    text << ".Lrime_scope_free:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    xorl %r12d, %r12d\n";
+    text << ".Lsf_loop:\n";
+    text << "    cmpq 8(%rbx), %r12\n";
+    text << "    jae .Lsf_done\n";
+    text << "    movq 0(%rbx), %rax\n";
+    text << "    movq 0(%rax,%r12,8), %r13\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    call .Lrime_task_join\n";
+    text << "    movq 16(%r13), %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    incq %r12\n";
+    text << "    jmp .Lsf_loop\n";
+    text << ".Lsf_done:\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    movq $0, 0(%rbx)\n";
+    text << "    movq $0, 8(%rbx)\n";
+    text << "    movq $0, 16(%rbx)\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // chan_new(elem_size, cap) -> chan*
+    text << "    .p2align 4\n";
+    text << ".Lrime_chan_new:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %r12, %r12\n";
+    text << "    jne .Lcn_cap_ok\n";
+    text << "    movq $1, %r12\n";
+    text << ".Lcn_cap_ok:\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    jne .Lcn_elem_ok\n";
+    text << "    movq $1, %rbx\n";
+    text << ".Lcn_elem_ok:\n";
+    text << "    movl $1, %edi\n";
+    text << "    movl $192, %esi\n";
+    text << "    call calloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lcn_c_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lcn_c_ok:\n";
+    text << "    movq %rax, %r13\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    movq %rbx, %rsi\n";
+    text << "    call calloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lcn_buf_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lcn_buf_ok:\n";
+    text << "    movq %rax, 0(%r13)\n";
+    text << "    movq %rbx, 8(%r13)\n";
+    text << "    movq %r12, 16(%r13)\n";
+    text << "    leaq 56(%r13), %rdi\n";
+    text << "    xorl %esi, %esi\n";
+    text << "    call pthread_mutex_init@PLT\n";
+    text << "    leaq 96(%r13), %rdi\n";
+    text << "    xorl %esi, %esi\n";
+    text << "    call pthread_cond_init@PLT\n";
+    text << "    leaq 144(%r13), %rdi\n";
+    text << "    xorl %esi, %esi\n";
+    text << "    call pthread_cond_init@PLT\n";
+    text << "    movq %r13, %rax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // chan_send(chan* c, const void* val) -> bool
+    text << "    .p2align 4\n";
+    text << ".Lrime_chan_send:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_lock@PLT\n";
+    text << ".Lcs_wait:\n";
+    text << "    movq 40(%rbx), %rax\n";
+    text << "    cmpq 16(%rbx), %rax\n";
+    text << "    jne .Lcs_room\n";
+    text << "    cmpl $0, 48(%rbx)\n";
+    text << "    jne .Lcs_room\n";
+    text << "    leaq 144(%rbx), %rdi\n";
+    text << "    leaq 56(%rbx), %rsi\n";
+    text << "    call pthread_cond_wait@PLT\n";
+    text << "    jmp .Lcs_wait\n";
+    text << ".Lcs_room:\n";
+    text << "    cmpl $0, 48(%rbx)\n";
+    text << "    je .Lcs_open\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_unlock@PLT\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    jmp .Lcs_done\n";
+    text << ".Lcs_open:\n";
+    text << "    movq 32(%rbx), %rax\n";
+    text << "    imulq 8(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
+    text << "    movq %rax, %rdi\n";
+    text << "    movq %r12, %rsi\n";
+    text << "    movq 8(%rbx), %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << "    movq 32(%rbx), %rax\n";
+    text << "    incq %rax\n";
+    text << "    xorl %edx, %edx\n";
+    text << "    divq 16(%rbx)\n";
+    text << "    movq %rdx, 32(%rbx)\n";
+    text << "    incq 40(%rbx)\n";
+    text << "    leaq 96(%rbx), %rdi\n";
+    text << "    call pthread_cond_signal@PLT\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_unlock@PLT\n";
+    text << "    movl $1, %eax\n";
+    text << ".Lcs_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // chan_recv(chan* c, void* out) -> bool
+    text << "    .p2align 4\n";
+    text << ".Lrime_chan_recv:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_lock@PLT\n";
+    text << ".Lcr_wait:\n";
+    text << "    movq 40(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lcr_avail\n";
+    text << "    cmpl $0, 48(%rbx)\n";
+    text << "    jne .Lcr_avail\n";
+    text << "    leaq 96(%rbx), %rdi\n";
+    text << "    leaq 56(%rbx), %rsi\n";
+    text << "    call pthread_cond_wait@PLT\n";
+    text << "    jmp .Lcr_wait\n";
+    text << ".Lcr_avail:\n";
+    text << "    cmpq $0, 40(%rbx)\n";
+    text << "    jne .Lcr_data\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_unlock@PLT\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    jmp .Lcr_done\n";
+    text << ".Lcr_data:\n";
+    text << "    movq 24(%rbx), %rax\n";
+    text << "    imulq 8(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    movq %rax, %rsi\n";
+    text << "    movq 8(%rbx), %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << "    movq 24(%rbx), %rax\n";
+    text << "    incq %rax\n";
+    text << "    xorl %edx, %edx\n";
+    text << "    divq 16(%rbx)\n";
+    text << "    movq %rdx, 24(%rbx)\n";
+    text << "    decq 40(%rbx)\n";
+    text << "    leaq 144(%rbx), %rdi\n";
+    text << "    call pthread_cond_signal@PLT\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_unlock@PLT\n";
+    text << "    movl $1, %eax\n";
+    text << ".Lcr_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // chan_close(chan* c)
+    text << "    .p2align 4\n";
+    text << ".Lrime_chan_close:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_lock@PLT\n";
+    text << "    movl $1, 48(%rbx)\n";
+    text << "    leaq 96(%rbx), %rdi\n";
+    text << "    call pthread_cond_broadcast@PLT\n";
+    text << "    leaq 144(%rbx), %rdi\n";
+    text << "    call pthread_cond_broadcast@PLT\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_unlock@PLT\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // chan_free(chan* c)
+    text << "    .p2align 4\n";
+    text << ".Lrime_chan_free:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lcf_done\n";
+    text << "    leaq 144(%rbx), %rdi\n";
+    text << "    call pthread_cond_destroy@PLT\n";
+    text << "    leaq 96(%rbx), %rdi\n";
+    text << "    call pthread_cond_destroy@PLT\n";
+    text << "    leaq 56(%rbx), %rdi\n";
+    text << "    call pthread_mutex_destroy@PLT\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call free@PLT\n";
+    text << ".Lcf_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // atomic_new(int64 init) -> atomic*
+    text << "    .p2align 4\n";
+    text << ".Lrime_atomic_new:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq $8, %rdi\n";
+    text << "    call malloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lan_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lan_ok:\n";
+    text << "    movq %rbx, 0(%rax)\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+}
+
 // Mirrors the C layout of the C99 backend: structs pack their fields in
 // declaration order with natural alignment; enums are `{ int tag; union {...} }`;
 // Option is `{ bool is_some; T value; }` and Result is `{ bool is_ok; union {...} }`.
@@ -167,9 +649,11 @@ public:
               Layouts& layouts,
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
-              size_t& str_counter)
+              size_t& str_counter,
+              const std::map<const MirStmt*, uint32_t>& spawn_ids)
         : fn_(fn), prog_(prog), sem_(sem), layouts_(layouts), text_(text),
-          rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter) {}
+          rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
+          spawn_ids_(spawn_ids) {}
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -316,8 +800,11 @@ private:
         int off = 0;
         for (const MirLocal& loc : fn_.locals) {
             TypeKind k = kind(loc.type_id);
-            if (k == TypeKind::RegionRef || (k == TypeKind::Error && loc.is_arena)) {
-                // Region reference / arena handle: a pointer.
+            if (k == TypeKind::RegionRef || k == TypeKind::Task || k == TypeKind::Channel ||
+                k == TypeKind::AtomicI64 ||
+                (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
+                // Region reference / arena handle / concurrency handle: a pointer
+                // (or a rime_scope value for concurrent scopes).
             } else {
                 switch (k) {
                     case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
@@ -330,6 +817,7 @@ private:
             }
             int sz = static_cast<int>(layouts_.of(loc.type_id).size);
             if (k == TypeKind::Str) sz = 16;
+            if (loc.is_conc_scope) sz = 32;
             sz = std::max(8, static_cast<int>(align_up(static_cast<uint32_t>(std::max(sz, 0)), 8)));
             off -= sz;
             slot_[loc.id] = off;
@@ -399,7 +887,8 @@ private:
                 }
                 continue;
             }
-            if (!is_integer(k) && k != TypeKind::Unit && k != TypeKind::Str) {
+            if (!is_integer(k) && k != TypeKind::Unit && k != TypeKind::Str &&
+                !is_pointer_local_kind(k)) {
                 TypeId ptid = fn_.locals[lid].type_id;
                 std::vector<AbiPart> parts;
                 if (!classify_aggregate(ptid, parts)) {
@@ -555,6 +1044,41 @@ private:
                     st.rhs.kind == MirRvalueKind::ResultOk ||
                     st.rhs.kind == MirRvalueKind::ResultErr)
                     return emit_aggregate_assign(st.lhs, st.rhs);
+                if (st.rhs.kind == MirRvalueKind::ScopeNew) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    for (int i = 0; i < 32; i += 8)
+                        text_ << "    movq $0, " << mem_at(off + i, via_ptr) << "\n";
+                    return true;
+                }
+                if (st.rhs.kind == MirRvalueKind::ChanRecv) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(t).size);
+                    const int voff = static_cast<int>(layouts_.option_value_offset(t));
+                    if (via_ptr) {
+                        text_ << "    movq %r11, " << mem(scratch_) << "\n";
+                        zero_range(off, size, true);
+                    } else {
+                        zero_range(off, size, false);
+                    }
+                    if (!eval_operand(st.rhs.a)) return false;
+                    text_ << "    movq %rax, %rdi\n";
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    leaq " << (off + voff) << "(%r11), %rsi\n";
+                    } else {
+                        text_ << "    leaq " << mem(off + voff) << ", %rsi\n";
+                    }
+                    text_ << "    call .Lrime_chan_recv\n";
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    movb %al, " << off << "(%r11)\n";
+                    } else {
+                        text_ << "    movb %al, " << mem(off) << "\n";
+                    }
+                    return true;
+                }
                 if (st.rhs.kind == MirRvalueKind::RegionRead &&
                     is_aggregate_kind(kind(st.rhs.type_id))) {
                     if (!emit_addr_of_reg(st.lhs, "%r10")) return false;
@@ -628,6 +1152,107 @@ private:
             case MirStmtKind::RegionFree:
                 text_ << "    leaq " << mem(slot_[st.local]) << ", %rdi\n";
                 text_ << "    call .Lrime_arena_free\n";
+                return true;
+            case MirStmtKind::ScopeSpawn: {
+                auto it = spawn_ids_.find(&st);
+                if (it == spawn_ids_.end())
+                    return fail("native backend: missing spawn site id");
+                const uint32_t sid = it->second;
+                const FnSig& csig = sem_.functions[st.spawn_fn_idx];
+                const bool has_ret = csig.ret_type != sem_.unit_type() && csig.ret_type != kInvalidId;
+                const int ret_size = has_ret ? static_cast<int>(layouts_.of(csig.ret_type).size) : 0;
+                int arg_total = 8;
+                for (const MirOperand& arg : st.spawn_args) {
+                    int bytes = spawn_arg_bytes(sem_, arg);
+                    if (bytes < 0)
+                        return fail("native backend: aggregate spawn arguments are not supported yet");
+                    arg_total += bytes;
+                }
+                const std::string l_alloc = ".Lspawn_alloc_" + std::to_string(sid) + "_" + std::to_string(local_label_++);
+                const std::string l_ok = ".Lspawn_ok_" + std::to_string(sid) + "_" + std::to_string(local_label_++);
+                text_ << "    leaq " << mem(slot_[st.spawn_scope_local]) << ", %rdi\n";
+                text_ << "    movq $" << ret_size << ", %rsi\n";
+                text_ << "    call .Lrime_scope_register\n";
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                text_ << "    movq $" << arg_total << ", %rdi\n";
+                text_ << "    call malloc@PLT\n";
+                text_ << "    testq %rax, %rax\n";
+                text_ << "    jne " << l_alloc << "\n";
+                text_ << "    call abort@PLT\n";
+                text_ << l_alloc << ":\n";
+                text_ << "    movq %rax, " << mem(scratch_ + 8) << "\n";
+                text_ << "    movq " << mem(scratch_) << ", %rcx\n";
+                text_ << "    movq %rcx, 0(%rax)\n";
+                int arg_off = 8;
+                for (const MirOperand& arg : st.spawn_args) {
+                    const TypeKind ak = kind(arg.type_id);
+                    if (arg.kind == MirOperandKind::AddrOf) {
+                        if (!emit_addr_of(arg.place)) return false;
+                        text_ << "    movq %rax, " << mem(scratch_ + 16) << "\n";
+                    } else if (ak == TypeKind::Str) {
+                        if (!eval_operand(arg)) return false;
+                        text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                        text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
+                        text_ << "    movq %rdx, " << (arg_off + 8) << "(%rcx)\n";
+                        arg_off += spawn_arg_bytes(sem_, arg);
+                        continue;
+                    } else if (is_float(ak)) {
+                        if (!eval_operand(arg)) return false;
+                        text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                        text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                              << arg_off << "(%rcx)\n";
+                        arg_off += spawn_arg_bytes(sem_, arg);
+                        continue;
+                    } else {
+                        if (!eval_operand(arg)) return false;
+                        text_ << "    movq %rax, " << mem(scratch_ + 16) << "\n";
+                    }
+                    text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                    text_ << "    movq " << mem(scratch_ + 16) << ", %rax\n";
+                    text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
+                    arg_off += spawn_arg_bytes(sem_, arg);
+                }
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    xorl %esi, %esi\n";
+                text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rdx\n";
+                text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                text_ << "    call pthread_create@PLT\n";
+                text_ << "    testl %eax, %eax\n";
+                text_ << "    je " << l_ok << "\n";
+                text_ << "    call abort@PLT\n";
+                text_ << l_ok << ":\n";
+                text_ << "    movq " << mem(scratch_) << ", %rax\n";
+                text_ << "    movl $1, 8(%rax)\n";
+                if (st.spawn_dest != kInvalidMirId)
+                    text_ << "    movq %rax, " << mem(slot_[st.spawn_dest]) << "\n";
+                return true;
+            }
+            case MirStmtKind::ScopeCancel:
+                text_ << "    movl $1, " << mem(slot_[st.local] + 24) << "\n";
+                return true;
+            case MirStmtKind::ScopeFree:
+                text_ << "    leaq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_scope_free\n";
+                return true;
+            case MirStmtKind::ChanClose:
+                if (!eval_operand(st.op)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_chan_close\n";
+                return true;
+            case MirStmtKind::ChanFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_chan_free\n";
+                return true;
+            case MirStmtKind::AtomicStore:
+                if (!eval_operand(st.rhs.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(st.rhs.b)) return false;
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    xchgq %rax, (%rdi)\n";
+                return true;
+            case MirStmtKind::AtomicFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call free@PLT\n";
                 return true;
             default:
                 return fail("native backend: unsupported statement");
@@ -725,6 +1350,86 @@ private:
                 load_scalar_at(0, true, tk);
                 return true;
             }
+            case MirRvalueKind::ScopeIsCancelled: {
+                if (rv.arena_local == kInvalidMirId || rv.arena_local >= slot_.size())
+                    return fail("native backend: invalid scope local");
+                text_ << "    movl " << mem(slot_[rv.arena_local] + 24) << ", %eax\n";
+                return true;
+            }
+            case MirRvalueKind::TaskJoin: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_task_join\n";
+                const TypeKind tk = kind(rv.type_id);
+                if (tk == TypeKind::Unit) {
+                    text_ << "    xorl %eax, %eax\n";
+                    return true;
+                }
+                if (is_aggregate_kind(tk))
+                    return fail("native backend: aggregate task join results are not supported yet");
+                if (tk == TypeKind::Str) {
+                    text_ << "    movq %rax, %r11\n";
+                    text_ << "    movq 0(%r11), %rax\n";
+                    text_ << "    movq 8(%r11), %rdx\n";
+                    return true;
+                }
+                if (is_float(tk)) {
+                    text_ << "    mov" << (tk == TypeKind::F32 ? "ss" : "sd") << " 0(%rax), %xmm0\n";
+                    return true;
+                }
+                text_ << "    movq %rax, %r11\n";
+                load_scalar_at(0, true, tk);
+                return true;
+            }
+            case MirRvalueKind::ChanNew: {
+                int elem_size = 1;
+                if (rv.elem_type != kInvalidId && rv.elem_type < sem_.types.size() &&
+                    rv.elem_type != sem_.unit_type()) {
+                    TypeKind ek = kind(rv.elem_type);
+                    elem_size = (ek == TypeKind::Str)
+                        ? 16 : static_cast<int>(layouts_.of(rv.elem_type).size);
+                    if (elem_size < 1) elem_size = 1;
+                }
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq $" << elem_size << ", %rdi\n";
+                text_ << "    call .Lrime_chan_new\n";
+                return true;
+            }
+            case MirRvalueKind::ChanSend: {
+                const TypeKind vk = kind(rv.b.type_id);
+                if (is_aggregate_kind(vk))
+                    return fail("native backend: aggregate channel values are not supported yet");
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                store_value_at(scratch_ + 8, false, vk);
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
+                text_ << "    call .Lrime_chan_send\n";
+                return true;
+            }
+            case MirRvalueKind::ChanRecv:
+                return fail("native backend: channel recv must be handled by assignment");
+            case MirRvalueKind::AtomicNew:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_atomic_new\n";
+                return true;
+            case MirRvalueKind::AtomicLoad:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq (%rax), %rax\n";
+                return true;
+            case MirRvalueKind::AtomicAdd:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    movq %rsi, %rax\n";
+                text_ << "    lock xaddq %rax, (%rdi)\n";
+                text_ << "    addq %rsi, %rax\n";
+                return true;
             default:
                 return fail("native backend: unsupported rvalue");
         }
@@ -950,7 +1655,7 @@ private:
             text_ << "    movl " << mem_at(off, via_ptr) << ", %eax\n";
             return true;
         }
-        if (k == TypeKind::RegionRef || k == TypeKind::Error) {
+        if (is_pointer_local_kind(k)) {
             text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
             return true;
         }
@@ -981,7 +1686,7 @@ private:
             text_ << "    movl %eax, " << mem_at(off, via_ptr) << "\n";
             return true;
         }
-        if (k == TypeKind::RegionRef || k == TypeKind::Error) {
+        if (is_pointer_local_kind(k)) {
             text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
             return true;
         }
@@ -1639,6 +2344,7 @@ private:
     std::ostringstream& rodata_;
     std::map<std::string, std::string>& str_labels_;
     size_t& str_counter_;
+    const std::map<const MirStmt*, uint32_t>& spawn_ids_;
     std::vector<int> slot_;
     int scratch_ = 0;
     int frame_ = 0;
@@ -1659,9 +2365,29 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     size_t str_counter = 0;
     Layouts layouts(sem);
 
-    text << "    .text\n";
+    // Spawn sites are numbered in declaration order so the caller-side
+    // pthread_create can reference the matching trampoline.
+    std::map<const MirStmt*, uint32_t> spawn_ids;
     for (const MirFn& fn : mir.functions) {
-        FnEmitter e(fn, mir, sem, layouts, text, rodata, str_labels, str_counter);
+        for (const MirBasicBlock& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            for (const MirStmt& st : bb.stmts) {
+                if (st.kind == MirStmtKind::ScopeSpawn)
+                    spawn_ids.emplace(&st, static_cast<uint32_t>(spawn_ids.size()));
+            }
+        }
+    }
+    text << "    .text\n";
+    for (const auto& kv : spawn_ids) {
+        std::string err;
+        if (!emit_spawn_trampoline(text, sem, *kv.first, kv.second, err)) {
+            out.ok = false;
+            out.error = err;
+            return out;
+        }
+    }
+    for (const MirFn& fn : mir.functions) {
+        FnEmitter e(fn, mir, sem, layouts, text, rodata, str_labels, str_counter, spawn_ids);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
@@ -1681,6 +2407,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         text << "    leave\n";
         text << "    ret\n";
     }
+
+    emit_concurrency_runtime(text);
 
     // Arena runtime: arena = { void* head }; chunk = { void* prev; size_t cap; size_t used; u8 data[]; }.
     text << "    .p2align 4\n";

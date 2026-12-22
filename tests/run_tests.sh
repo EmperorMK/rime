@@ -552,7 +552,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then

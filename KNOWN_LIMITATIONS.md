@@ -68,16 +68,27 @@ a growing subset of the C backend:
   (`{void* head}`, 4096-byte minimum chunks, 16-byte alignment, native
   `.Lrime_arena_alloc`/`.Lrime_arena_free` assembly), `Ref<r, T>`
   locals/parameters, `r.alloc`, `p.read()`/`p.write()`, and `Drop` calls.
-- Not yet supported: concurrency (tasks, channels, atomics, spawn).
+- Concurrency: `scope` values (`rime_scope`, 32 bytes), tasks, `Task.join`,
+  bounded MPMC channels (`Channel<T>` with the C backend's 192-byte layout:
+  ring buffer, `pthread_mutex_t` + two condition variables), `AtomicI64`
+  (`new`/`load`/`store`/`add`/`free`), `ScopeSpawn` with per-site pthread
+  trampolines and a native `.Lrime_*` runtime (`.Lrime_scope_register`,
+  `.Lrime_task_join`, `.Lrime_scope_free`, `.Lrime_chan_new/send/recv/close/free`,
+  `.Lrime_atomic_new`). Mirrors `mir_c99_backend.cpp`'s runtime exactly. Limits:
+  spawn arguments are scalar/pointer/float/`str` (aggregate spawn arguments,
+  aggregate spawn returns, aggregate join results and aggregate channel values
+  are declined with a diagnostic), spawn args must fit in six integer and eight
+  float registers, and the runtime assumes x86-64 Linux/glibc pthread sizes
+  (`pthread_t` 8, `pthread_mutex_t` 40, `pthread_cond_t` 48).
+- Not yet supported: advanced spawn/channel payload shapes listed above.
   Unsupported programs fail with a codegen diagnostic instead of miscompiling.
 - Verified by differential tests against the C backend in `tests/run_tests.sh`
   (`hello`, `arith_control`, `adts_match`, `structs_enums`, `generics_traits`,
   `option_result_try`, `modules_stdlib`, `ownership_disjoint`, `regions_drop`,
-  floats, `str` values/equality/calls, stack arguments, struct arguments and
-  returns, large aggregate arguments and returns, `inout`, float and str
-  aggregate fields). Running all `tests/integration/*.rime` programs through
-  `--emit-asm` matches the C backend for all except `channel_atomic` and
-  `scope_spawn`, which need the concurrency runtime.
+  `channel_atomic`, `scope_spawn`, floats, `str` values/equality/calls, stack
+  arguments, struct arguments and returns, large aggregate arguments and
+  returns, `inout`, float and str aggregate fields). All 14
+  `tests/integration/*.rime` programs match the C backend through `--emit-asm`.
 
 ## Platform and environment
 
