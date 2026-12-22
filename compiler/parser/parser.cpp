@@ -257,9 +257,16 @@ NodeId Parser::parse_program() {
     while (!check(TokenKind::Eof)) {
         consume_stmt_sep();
         if (check(TokenKind::Eof)) break;
+        size_t before = pos_;
         NodeId item = parse_top_decl();
-        if (item != kInvalidId) items.push_back(item);
-        else synchronize_top();
+        if (item != kInvalidId) {
+            items.push_back(item);
+        } else {
+            synchronize_top();
+            // Guarantee forward progress: synchronize_top stops at declaration
+            // keywords, which would otherwise loop forever on an unparsed token.
+            if (pos_ == before && !check(TokenKind::Eof)) advance();
+        }
     }
     Node prog;
     prog.kind = NodeKind::Program;
@@ -701,9 +708,16 @@ NodeId Parser::parse_block() {
     while (!check(TokenKind::RBrace) && !check(TokenKind::Eof)) {
         consume_stmt_sep();
         if (check(TokenKind::RBrace) || check(TokenKind::Eof)) break;
+        size_t before = pos_;
         NodeId s = parse_stmt();
-        if (s != kInvalidId) stmts.push_back(s);
-        else synchronize_stmt();
+        if (s != kInvalidId) {
+            stmts.push_back(s);
+        } else {
+            synchronize_stmt();
+            // synchronize_stmt returns at newline_before without consuming, so
+            // force progress to avoid looping on an unparsable token forever.
+            if (pos_ == before && !check(TokenKind::RBrace) && !check(TokenKind::Eof)) advance();
+        }
         consume_stmt_sep();
     }
     Span end = peek().span;
@@ -952,7 +966,9 @@ NodeId Parser::parse_match() {
         if (check(TokenKind::RBrace)) break;
         PatternId pat = parse_pattern();
         if (pat == kInvalidId) {
+            size_t before = pos_;
             synchronize_stmt();
+            if (pos_ == before && !check(TokenKind::RBrace) && !check(TokenKind::Eof)) advance();
             continue;
         }
         NodeId guard = kInvalidId;
@@ -960,7 +976,9 @@ NodeId Parser::parse_match() {
             guard = parse_expr();
         }
         if (!expect(TokenKind::FatArrow, "'=>'")) {
+            size_t before = pos_;
             synchronize_stmt();
+            if (pos_ == before && !check(TokenKind::RBrace) && !check(TokenKind::Eof)) advance();
             continue;
         }
         NodeId body = check(TokenKind::LBrace) ? parse_block() : parse_expr();

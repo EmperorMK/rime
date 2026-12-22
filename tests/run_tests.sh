@@ -350,6 +350,16 @@ with open(sys.argv[1], "w") as f:
     f.write("    return 0\n}\n")
 PY
 run_negative "deep_nesting" "$TMP_P7/deep_nesting.rime" "E0150" "$RIME_SAN"
+printf 'fn t({\n=\n' > "$TMP_P7/parse_progress.rime"
+set +e
+out="$(timeout 5 "$RIME_SAN" check "$TMP_P7/parse_progress.rime" 2>&1)"
+rc=$?
+set -e
+if [[ "$rc" -ne 0 && "$rc" -ne 124 && "$rc" -ne 137 && "$out" == *"E0105"* ]]; then
+    pass "parser error recovery makes progress"
+else
+    fail "parser error recovery makes progress (rc=$rc)"
+fi
 
 echo "=== Native x86-64 backend checks ==="
 if "$RIME" --emit-asm tests/integration/hello.rime > "$TMP_P7/hello.s" 2>/dev/null \

@@ -20,7 +20,10 @@ describes the current code only; it does not claim more than was verified.
 ## What was checked
 
 - Full test suite under AddressSanitizer + UndefinedBehaviorSanitizer
-  (`build/rime-san`, `make test`): 99/99 passing, no sanitizer reports.
+  (`build/rime-san`, `make test`): 124/124 passing, no sanitizer reports.
+- Random-input and mutation fuzzing of `rime check` under ASan/UBSan
+  (`tests/fuzz_check.py`): 1,000 iterations across seeds 1 and 2 after the fix
+  (0 crashes, 0 timeouts, 0 sanitizer reports).
 - Manual review of the driver (`compiler/driver/main.cpp`), module loader
   (`compiler/semantic/modules.cpp`), parser, and tooling for unsafe input handling.
 - Adversarial nesting inputs (100,000 nested parentheses and `if` blocks).
@@ -74,11 +77,25 @@ very large inputs can still consume memory/time proportional to their size
 (spans are 32-bit, so inputs are effectively limited to 4 GiB). The cgroup
 limits of the host provide a backstop. Treat this as a known limitation.
 
+### 6. Parser error recovery could loop forever - FIXED
+
+Fuzzing `rime check` found that `fn t({` followed by a line starting with `=`
+made the parser loop forever: `Parser::parse_fn_decl` broke out of parameter
+parsing at `{`, `parse_block` parsed `=` as a statement, and
+`synchronize_stmt()` returned immediately because the `=` token had
+`newline_before`, so `parse_block` retried the same token and appended a
+diagnostic on every iteration until `std::bad_alloc` (or the OOM killer).
+`parse_program` and `parse_match` had the same pattern. All three loops now
+force progress (`advance()`) when error recovery leaves the token position
+unchanged. Verified: the 8-byte repro now exits 1 with `E0105`/`E0113`, the
+original fuzz inputs terminate, the regression test runs under a 5-second
+timeout in `tests/run_tests.sh`, and 1,000 fuzz iterations are clean.
+
 ## Known remaining risks
 
 - The LSP reads JSON-RPC from stdin; it was exercised with the tooling test but
-  not fuzzed. Random-input fuzzing of `rime check` under ASan/UBSan is planned,
-  not yet completed.
+  not fuzzed. `rime check` fuzzing is available as `tests/fuzz_check.py`
+  (requires `build/rime-san`).
 - `rime test` writes a synthesized runner named `rime_test_<pid>.rime` into the
   test file's directory (falling back to the temp directory). A hostile
   directory could interfere; run tests only in directories you control.
