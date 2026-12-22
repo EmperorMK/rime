@@ -13,6 +13,7 @@
 #include "compiler/semantic/resolver.hpp"
 #include "compiler/tooling/tooling.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -52,6 +53,134 @@ std::string shell_quote(const std::string& s) {
     }
     out.push_back('\'');
     return out;
+}
+
+// One content-addressed binary cache shared across all projects.
+// Location: RIME_CACHE_DIR, else $XDG_CACHE_HOME/rime, else ~/.cache/rime.
+// Hard size limit: RIME_CACHE_LIMIT_MB (default 200 MB); oldest entries are
+// removed automatically after each store until the cache fits.
+std::string shared_cache_dir() {
+    const char* env = std::getenv("RIME_CACHE_DIR");
+    if (env && *env) return env;
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && *xdg) return (fs::path(xdg) / "rime").string();
+    const char* home = std::getenv("HOME");
+    if (home && *home) return (fs::path(home) / ".cache" / "rime").string();
+    return {};
+}
+
+uint64_t shared_cache_limit_bytes() {
+    const char* env = std::getenv("RIME_CACHE_LIMIT_MB");
+    if (env && *env) {
+        char* end = nullptr;
+        double mb = std::strtod(env, &end);
+        if (end && *end == '\0' && mb >= 0.0)
+            return static_cast<uint64_t>(mb * 1024.0 * 1024.0);
+    }
+    return 200ULL * 1024ULL * 1024ULL;
+}
+
+// Invalidates the shared cache whenever the compiler binary changes.
+std::string compiler_fingerprint(const char* argv0) {
+    std::error_code ec;
+    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) exe = argv0 ? fs::path(argv0) : fs::path();
+    if (exe.empty()) return "unknown";
+    auto sz = fs::file_size(exe, ec);
+    if (ec) return "unknown";
+    auto mt = fs::last_write_time(exe, ec);
+    if (ec) return "unknown";
+    return std::to_string(sz) + ":" +
+           std::to_string(static_cast<long long>(mt.time_since_epoch().count()));
+}
+
+void shared_cache_prune(const std::string& dir) {
+    if (dir.empty()) return;
+    const uint64_t limit = shared_cache_limit_bytes();
+    std::error_code ec;
+    fs::path bin_dir = fs::path(dir) / "bin";
+    if (!fs::is_directory(bin_dir, ec)) return;
+    struct Entry { fs::path path; uint64_t size; };
+    std::vector<Entry> entries;
+    uint64_t total = 0;
+    for (const auto& de : fs::directory_iterator(bin_dir, ec)) {
+        if (ec) break;
+        std::error_code fec;
+        if (!de.is_regular_file(fec) || fec) continue;
+        const std::string fname = de.path().filename().string();
+        if (!fname.empty() && fname[0] == '.') continue; // in-progress temp file
+        auto sz = de.file_size(fec);
+        if (fec) continue;
+        total += sz;
+        entries.push_back({de.path(), static_cast<uint64_t>(sz)});
+    }
+    if (total <= limit) return;
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        std::error_code e1, e2;
+        auto ta = fs::last_write_time(a.path, e1);
+        auto tb = fs::last_write_time(b.path, e2);
+        if (e1 || e2) return false;
+        return ta < tb;
+    });
+    for (const auto& e : entries) {
+        if (total <= limit) break;
+        std::error_code rec;
+        if (fs::remove(e.path, rec) && !rec) total -= e.size;
+    }
+}
+
+bool shared_cache_fetch(const std::string& dir, const std::string& hash,
+                         const std::string& dest_path) {
+    if (dir.empty() || hash.empty()) return false;
+    std::error_code ec;
+    fs::path src = fs::path(dir) / "bin" / hash;
+    if (!fs::is_regular_file(src, ec) || ec) return false;
+    fs::path dest(dest_path);
+    if (dest.has_parent_path()) fs::create_directories(dest.parent_path(), ec);
+    ec.clear();
+    fs::path tmp = fs::path(dest_path + ".rime_cache_tmp." + std::to_string(static_cast<long>(getpid())));
+    fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    auto perms = fs::status(src, ec).permissions();
+    if (!ec) fs::permissions(tmp, perms, fs::perm_options::replace, ec);
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    ec.clear();
+    fs::last_write_time(src, fs::file_time_type::clock::now(), ec);
+    return true;
+}
+
+bool shared_cache_store(const std::string& dir, const std::string& hash,
+                         const std::string& src_path) {
+    if (dir.empty() || hash.empty()) return false;
+    std::error_code ec;
+    fs::path bin_dir = fs::path(dir) / "bin";
+    fs::create_directories(bin_dir, ec);
+    if (ec) return false;
+    fs::path dest = bin_dir / hash;
+    fs::path tmp = bin_dir / ("." + hash + ".tmp." + std::to_string(static_cast<long>(getpid())));
+    fs::copy_file(src_path, tmp, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    auto perms = fs::status(src_path, ec).permissions();
+    if (!ec) fs::permissions(tmp, perms, fs::perm_options::replace, ec);
+    fs::rename(tmp, dest, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    ec.clear();
+    fs::last_write_time(dest, fs::file_time_type::clock::now(), ec);
+    shared_cache_prune(dir);
+    return true;
 }
 
 void print_usage() {
@@ -296,6 +425,7 @@ int main(int argc, char** argv) {
     }
 
     // Load the main file plus every `use`d module into one AST arena.
+    const std::string main_source_key = src.text;
     rime::AstArena ast;
     std::vector<std::string> module_files;
     if (!rime::load_program(input_path, src, ast, diags, &module_files)) {
@@ -304,26 +434,67 @@ int main(int argc, char** argv) {
     }
     auto t2 = Clock::now();
 
-    // Content-hashed incremental build cache for manifest projects (includes imported modules)
+    // Content-hashed build cache (includes imported modules). Manifest
+    // projects keep a local target/<name>.hash fast path; ordinary builds
+    // also share one content-addressed binary cache across projects
+    // (RIME_CACHE_DIR or $XDG_CACHE_HOME/rime or ~/.cache/rime) with a hard
+    // size limit (RIME_CACHE_LIMIT_MB, default 200 MB) and LRU cleanup.
     std::string build_hash;
-    if (manifest.found && (cmd == "build" || cmd == "run") && !legacy_c99 &&
+    std::string shared_dir;
+    if ((cmd == "build" || cmd == "run") && !legacy_c99 &&
         !library_static && !library_shared) {
-        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc +
-                            "|native=" + std::string(native_backend ? "1" : "0") + "|v=0.7.0";
+        std::string key = main_source_key + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc +
+                            "|native=" + std::string(native_backend ? "1" : "0") + "|v=0.7.0" +
+                            "|exe=" + compiler_fingerprint(argv[0]);
+        for (const std::string& lib : link_libs) key += "|l=" + lib;
         for (const std::string& mf : module_files) {
             std::string mtext;
-            if (read_file(mf, mtext)) key += "|m=" + mf + ":" + mtext;
+            if (read_file(mf, mtext)) key += "|m=" + mtext;
         }
         build_hash = rime::hash_hex(rime::hash_bytes(key));
-        std::string cached_hash;
-        if (fs::exists(out_path) && read_file(cache_hash_file, cached_hash) && cached_hash == build_hash) {
-            if (show_stats) std::cerr << "cache: hit (" << build_hash << ")\n";
-            if (cmd == "run") {
-                int run_rc = std::system(shell_quote(out_path).c_str());
-                if (run_rc == -1) return 1;
-                return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+        if (manifest.found) {
+            std::string cached_hash;
+            if (fs::exists(out_path) && read_file(cache_hash_file, cached_hash) && cached_hash == build_hash) {
+                if (show_stats) std::cerr << "cache: hit (" << build_hash << ")\n";
+                if (cmd == "run") {
+                    int run_rc = std::system(shell_quote(out_path).c_str());
+                    if (run_rc == -1) return 1;
+                    return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                }
+                return 0;
             }
-            return 0;
+        }
+        // Shared cache is skipped under --stats so measurements always compile.
+        if (!show_stats) {
+            shared_dir = shared_cache_dir();
+            if (!shared_dir.empty()) {
+                const std::string entry = (fs::path(shared_dir) / "bin" / build_hash).string();
+                std::error_code ec;
+                if (fs::is_regular_file(entry, ec)) {
+                    if (cmd == "run" && !manifest.found) {
+                        fs::last_write_time(entry, fs::file_time_type::clock::now(), ec);
+                        int run_rc = std::system(shell_quote(entry).c_str());
+                        if (run_rc == -1) return 1;
+                        return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                    }
+                    if (shared_cache_fetch(shared_dir, build_hash, out_path)) {
+                        if (manifest.found) {
+                            fs::path hpath(cache_hash_file);
+                            if (hpath.has_parent_path()) {
+                                std::error_code ec2;
+                                fs::create_directories(hpath.parent_path(), ec2);
+                            }
+                            write_file(cache_hash_file, build_hash);
+                        }
+                        if (cmd == "run") {
+                            int run_rc = std::system(shell_quote(out_path).c_str());
+                            if (run_rc == -1) return 1;
+                            return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
+                        }
+                        return 0;
+                    }
+                }
+            }
         }
     }
 
@@ -585,6 +756,11 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << (gen_native ? "native backend" : "C99 backend")
                   << " compilation failed\n";
         return 1;
+    }
+
+    if (!build_hash.empty() && !library_static && !library_shared && !legacy_c99) {
+        if (shared_dir.empty()) shared_dir = shared_cache_dir();
+        shared_cache_store(shared_dir, build_hash, bin_path.string());
     }
 
     if (manifest.found && !build_hash.empty() && !legacy_c99) {

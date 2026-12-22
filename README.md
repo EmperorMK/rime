@@ -1,6 +1,6 @@
 # Rime Programming Language
 
-> **Status:** Phases 0–7 Complete; **Phase 8 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include`, static/shared libraries, C header generation, working examples). `build/rime` 994,144 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **133/133 tests passing**.  
+> **Status:** Phases 0–7 Complete; **Phase 8 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include`, static/shared libraries, C header generation, working examples). `build/rime` 994,144 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **137/137 tests passing**.  
 > **Extension:** `.rime` | **CLI:** `rime` | **Compiler Host:** Zero-dependency C++20 (`g++ 14.2.0` bootstrap)
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture.
@@ -8,7 +8,9 @@
 ## Build & Test (Phase 8)
 ```bash
 make        # builds build/rime (-std=c++20 -Wall -Wextra -Werror -O2)
-make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs 133 tests
+make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs 137 tests
+# Shared build cache (default ~/.cache/rime or $XDG_CACHE_HOME/rime):
+#   RIME_CACHE_DIR override, RIME_CACHE_LIMIT_MB hard limit (default 200 MB, LRU cleanup)
 ./build/rime run tests/integration/modules_stdlib.rime
 ./build/rime run tests/integration/modules_stdlib.rime --native  # native x86-64 backend path
 ./build/rime run tests/integration/extern_c.rime

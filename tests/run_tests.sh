@@ -6,6 +6,11 @@ RIME_SAN="./build/rime-san"
 PASS=0
 FAIL=0
 
+# Keep the shared cross-project build cache hermetic for the test run.
+CACHE_TMP="$(mktemp -d /tmp/rime_cache_XXXXXX)"
+export RIME_CACHE_DIR="$CACHE_TMP"
+trap 'rm -rf "$CACHE_TMP"' EXIT
+
 pass() {
     echo "  PASS: $1"
     PASS=$((PASS + 1))
@@ -151,7 +156,7 @@ OUT_LEG="$("$RIME" run tests/integration/regions_drop.rime --legacy-c99)"
 
 echo "=== Phase 7 tooling checks (init / cache / test / fmt / lint / doc / lsp) ==="
 TMP_P7="$(mktemp -d /tmp/rime_p7_XXXXXX)"
-trap 'rm -rf "$TMP_P7"' EXIT
+trap 'rm -rf "$TMP_P7" "$CACHE_TMP"' EXIT
 
 "$RIME" init "$TMP_P7/app" >/dev/null \
     && [[ -f "$TMP_P7/app/rime.toml" && -f "$TMP_P7/app/src/main.rime" && -f "$TMP_P7/app/tests/basic_test.rime" ]] \
@@ -174,6 +179,47 @@ trap 'rm -rf "$TMP_P7"' EXIT
 RUN_APP="$("$RIME" run "$TMP_P7/app" 2>&1)"
 [[ "$RUN_APP" == "hello from app" ]] \
     && pass "tooling manifest run" || fail "tooling manifest run got [$RUN_APP]"
+
+# Shared cross-project binary cache: same content in two project dirs compiles
+# once; a cache hit works even when the C compiler wrapper fails afterwards.
+mkdir -p "$TMP_P7/proj1" "$TMP_P7/proj2" "$TMP_P7/shared_cache"
+printf 'pub fn main() -> i32 {\n    println(7)\n    return 0\n}\n' > "$TMP_P7/proj1/main.rime"
+cp "$TMP_P7/proj1/main.rime" "$TMP_P7/proj2/main.rime"
+cat > "$TMP_P7/cc_wrapper.sh" <<'CC_EOF'
+#!/bin/sh
+if [ -f "$CC_FAIL_FLAG" ]; then exit 1; fi
+exec gcc "$@"
+CC_EOF
+chmod +x "$TMP_P7/cc_wrapper.sh"
+RIME_CACHE_DIR="$TMP_P7/shared_cache" CC_FAIL_FLAG="$TMP_P7/cc_fail" \
+    "$RIME" build "$TMP_P7/proj1/main.rime" --cc "$TMP_P7/cc_wrapper.sh" -o "$TMP_P7/proj1/out" >/dev/null 2>&1
+touch "$TMP_P7/cc_fail"
+if RIME_CACHE_DIR="$TMP_P7/shared_cache" CC_FAIL_FLAG="$TMP_P7/cc_fail" \
+        "$RIME" build "$TMP_P7/proj2/main.rime" --cc "$TMP_P7/cc_wrapper.sh" -o "$TMP_P7/proj2/out" >/dev/null 2>&1 \
+   && [ "$("$TMP_P7/proj2/out")" = "7" ] \
+   && [ "$(find "$TMP_P7/shared_cache/bin" -type f | wc -l)" -eq 1 ]; then
+    pass "tooling shared cache across projects"
+else
+    fail "tooling shared cache across projects"
+fi
+
+# Shared cache hard size limit with automatic LRU cleanup: two ~17 KB
+# binaries under a 0.03 MB limit leave only the newest entry.
+mkdir -p "$TMP_P7/limited1" "$TMP_P7/limited2" "$TMP_P7/limited_cache"
+printf 'pub fn main() -> i32 {\n    println(11)\n    return 0\n}\n' > "$TMP_P7/limited1/main.rime"
+printf 'pub fn main() -> i32 {\n    println(12)\n    return 0\n}\n' > "$TMP_P7/limited2/main.rime"
+RIME_CACHE_DIR="$TMP_P7/limited_cache" RIME_CACHE_LIMIT_MB=0.03 \
+    "$RIME" build "$TMP_P7/limited1/main.rime" -o "$TMP_P7/limited1/out" >/dev/null 2>&1
+sleep 0.05
+RIME_CACHE_DIR="$TMP_P7/limited_cache" RIME_CACHE_LIMIT_MB=0.03 \
+    "$RIME" build "$TMP_P7/limited2/main.rime" -o "$TMP_P7/limited2/out" >/dev/null 2>&1
+LIMITED_COUNT="$(find "$TMP_P7/limited_cache/bin" -type f | wc -l)"
+LIMITED_SIZE="$(du -sb "$TMP_P7/limited_cache/bin" | cut -f1)"
+if [ "$LIMITED_COUNT" -eq 1 ] && [ "$LIMITED_SIZE" -le 31457 ]; then
+    pass "tooling shared cache size limit and cleanup"
+else
+    fail "tooling shared cache size limit and cleanup (count=$LIMITED_COUNT size=$LIMITED_SIZE)"
+fi
 
 TEST_APP="$("$RIME_SAN" test "$TMP_P7/app/tests" 2>&1)"
 [[ "$TEST_APP" == *"PASS: test_basic_math"* ]] \

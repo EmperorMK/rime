@@ -85,3 +85,9 @@ memory is ~5x lower than Rust.
    tests/integration/arith_control.rime` median 31.00 ms with `--native` vs
    57.98 ms with the C99 path (7 runs, indicative).
 4. Parallel module pipeline (deferred: frontend is <1 ms vs ~48.55 ms C compile).
+5. Shared cross-project binary cache - one content-addressed cache shared across
+   all projects (`RIME_CACHE_DIR`, else `$XDG_CACHE_HOME/rime`, else
+   `~/.cache/rime`), with a hard size limit (`RIME_CACHE_LIMIT_MB`, default
+   200 MB) and automatic LRU cleanup. Measured on this container (indicative):
+   `rime run tests/integration/arith_control.rime` cold median 50.50 ms vs
+   shared-cache hit median 4.88 ms (5 runs each; see `BENCHMARKS.md`).

@@ -95,6 +95,15 @@ The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
   automatically falls back to the C99 backend with a note on stderr (explicit
   `--emit-asm` still reports the codegen error). `--native` cannot be combined
   with `--legacy-c99`, `--lib` or `--shared`.
+- Shared build cache: ordinary `rime build`/`rime run` (not library builds,
+  not `--legacy-c99`) use one content-addressed binary cache shared across all
+  projects at `RIME_CACHE_DIR`, else `$XDG_CACHE_HOME/rime`, else
+  `~/.cache/rime`. Entries are keyed by source, imported module contents,
+  profile, C compiler, native flag, link libraries and a compiler-binary
+  fingerprint. The cache has a hard size limit of `RIME_CACHE_LIMIT_MB`
+  (default 200 MB); after each store the least-recently-used entries are
+  deleted until the cache fits. Cache hits are skipped under `--stats` so
+  measurements always compile.
   Measured on this container (7 runs, indicative): `rime run
   tests/integration/arith_control.rime` median 31.00 ms with `--native` vs
   57.98 ms with the C99 path.

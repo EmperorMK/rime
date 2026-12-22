@@ -242,3 +242,20 @@ performance default.
 The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
 the same output as the g++-built compiler on all 14 integration programs.
+
+### Shared cross-project binary cache (2026-12-22)
+
+Content-addressed binary cache shared across all projects
+(`RIME_CACHE_DIR`, else `$XDG_CACHE_HOME/rime`, else `~/.cache/rime`) with a
+hard size limit (`RIME_CACHE_LIMIT_MB`, default 200 MB) and automatic LRU
+cleanup. Measured on this container (indicative, 2-CPU cgroup) for
+`rime run tests/integration/arith_control.rime` with an isolated cache dir,
+5 runs each:
+
+| Case | Median | Min |
+| :--- | ---: | ---: |
+| Cold build (empty cache) | 50.50 ms | 47.44 ms |
+| Shared-cache hit | 4.88 ms | 4.14 ms |
+
+Eviction verified with `RIME_CACHE_LIMIT_MB=0.02`: two distinct builds leave
+only the newest ~17 KB entry in the cache directory.

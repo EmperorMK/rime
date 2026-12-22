@@ -18,4 +18,4 @@ Layout:
 - Examples (`examples/*.rime` must compile, run, and produce the expected output).
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
-Current status: `make test` → 135 passed, 0 failed.
+Current status: `make test` → 137 passed, 0 failed.
