@@ -639,6 +639,18 @@ if [ "$native_drv_ok" -eq 1 ]; then
 else
     fail "native driver run matches C backend on all integration programs"
 fi
+native_ex_ok=1
+for f in examples/*.rime; do
+    if [ "$("$RIME" run "$f" --native)" != "$("$RIME" run "$f")" ]; then
+        native_ex_ok=0
+        break
+    fi
+done
+if [ "$native_ex_ok" -eq 1 ]; then
+    pass "native driver run matches C backend on all examples"
+else
+    fail "native driver run matches C backend on all examples"
+fi
 if "$RIME" run tests/integration/hello.rime --native --stats 2>"$TMP_P7/native_stats.txt" >/dev/null \
    && grep -q '^stats: ' "$TMP_P7/native_stats.txt"; then
     pass "native driver prints stats"

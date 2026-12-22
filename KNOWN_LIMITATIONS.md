@@ -82,6 +82,12 @@ The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
   (`pthread_t` 8, `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Not yet supported: advanced spawn/channel payload shapes listed above.
   Unsupported programs fail with a codegen diagnostic instead of miscompiling.
+- Nested aggregate values: struct literals with aggregate fields, enum payloads,
+  `Option`/`Result` constructors with aggregate values, aggregate call
+  arguments coming from place projections (e.g. `ref.read().field`), and
+  printing arbitrary `str` operands (fields, projections, constants) are
+  supported. All six working examples in `examples/` match the C backend through
+  the native path.
 - Driver integration: `rime build`/`rime run --native` emits x86-64 assembly and
   invokes the C compiler only as assembler/linker (no C compilation step).
   `--native` cannot be combined with `--legacy-c99`, `--lib` or `--shared`.

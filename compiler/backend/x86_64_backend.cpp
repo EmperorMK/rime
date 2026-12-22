@@ -649,11 +649,11 @@ public:
               Layouts& layouts,
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
-              size_t& str_counter,
+              size_t& str_counter, size_t& local_label,
               const std::map<const MirStmt*, uint32_t>& spawn_ids)
         : fn_(fn), sem_(sem), layouts_(layouts), text_(text),
           rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
-          spawn_ids_(spawn_ids) {}
+          local_label_(local_label), spawn_ids_(spawn_ids) {}
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -834,7 +834,8 @@ private:
             if (bb.term.kind == MirTermKind::Call) {
                 size_t slots = 0;
                 for (const MirOperand& arg : bb.term.args) {
-                    if (is_aggregate_kind(kind(arg.type_id))) slots += 2;
+                    if (is_aggregate_kind(kind(arg.type_id)))
+                        slots += std::max<size_t>(2, (layouts_.of(arg.type_id).size + 7) / 8);
                     else slots += (kind(arg.type_id) == TypeKind::Str) ? 2 : 1;
                 }
                 max_arg_slots = std::max(max_arg_slots, slots);
@@ -1718,6 +1719,51 @@ private:
             text_ << "    movb $0, " << mem_at(off + i, via_ptr) << "\n";
     }
 
+    // Stores an operand value into an aggregate field/payload slot. Scalars,
+    // floats and strings go through eval_operand + store_value_at; aggregate
+    // values are copied byte-exact from their source place (or zeroed and
+    // tagged for unit-only constants). `doff`/`dptr` describe the destination.
+    bool emit_value_into(TypeId tid, int doff, bool dptr, const MirOperand& op) {
+        TypeKind k = kind(tid);
+        if (is_aggregate_kind(k)) {
+            if (op.kind == MirOperandKind::Const) {
+                const MirConst& c = op.constant;
+                if (c.kind == MirConstKind::EnumUnitTag) {
+                    zero_range(doff, static_cast<int>(layouts_.of(tid).size), dptr);
+                    text_ << "    movl $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
+                          << ", " << mem_at(doff, dptr) << "\n";
+                    return true;
+                }
+                if (c.kind == MirConstKind::OptionNone) {
+                    zero_range(doff, static_cast<int>(layouts_.of(tid).size), dptr);
+                    return true;
+                }
+                return fail("native backend: unsupported nested aggregate constant");
+            }
+            if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) {
+                int soff = 0; TypeId stype = 0; bool sptr = false;
+                if (!resolve_place(op.place, soff, stype, sptr)) return false;
+                if (sptr && dptr)
+                    return fail("native backend: nested aggregate copy through two derefs is not supported yet");
+                const int size = static_cast<int>(layouts_.of(tid).size);
+                int i = 0;
+                for (; i + 8 <= size; i += 8) {
+                    text_ << "    movq " << mem_at(soff + i, sptr) << ", %rax\n";
+                    text_ << "    movq %rax, " << mem_at(doff + i, dptr) << "\n";
+                }
+                for (; i < size; ++i) {
+                    text_ << "    movb " << mem_at(soff + i, sptr) << ", %al\n";
+                    text_ << "    movb %al, " << mem_at(doff + i, dptr) << "\n";
+                }
+                return true;
+            }
+            return fail("native backend: unsupported nested aggregate operand");
+        }
+        if (!eval_operand(op)) return false;
+        store_value_at(doff, dptr, k);
+        return true;
+    }
+
     bool emit_aggregate_assign(const MirPlace& lhs, const MirRvalue& rv) {
         int off = 0; TypeId t = 0; bool via_ptr = false;
         if (!resolve_place(lhs, off, t, via_ptr)) return false;
@@ -1731,11 +1777,8 @@ private:
                     TypeId ft = 0;
                     for (const auto& f : st.fields)
                         if (f.name == fi.name) ft = f.type_id;
-                    if (is_aggregate_kind(kind(ft)))
-                        return fail("native backend: nested aggregate struct fields are not supported yet");
-                    if (!eval_operand(fi.value)) return false;
                     int foff = off + static_cast<int>(layouts_.field_offset(t, fi.name));
-                    store_value_at(foff, via_ptr, kind(ft));
+                    if (!emit_value_into(ft, foff, via_ptr, fi.value)) return false;
                 }
                 return true;
             }
@@ -1744,11 +1787,8 @@ private:
                 const auto& v = en.variants[rv.variant_idx];
                 text_ << "    movl $" << v.tag << ", " << mem_at(off, via_ptr) << "\n";
                 if (v.payload_type != kInvalidId && v.payload_type != sem_.unit_type()) {
-                    if (is_aggregate_kind(kind(v.payload_type)))
-                        return fail("native backend: nested aggregate enum payloads are not supported yet");
-                    if (!eval_operand(rv.a)) return false;
                     int poff = off + static_cast<int>(layouts_.enum_payload_offset(t, "v_" + v.name));
-                    store_value_at(poff, via_ptr, kind(v.payload_type));
+                    if (!emit_value_into(v.payload_type, poff, via_ptr, rv.a)) return false;
                 }
                 return true;
             }
@@ -1756,10 +1796,8 @@ private:
                 text_ << "    movb $1, " << mem_at(off, via_ptr) << "\n";
                 TypeId et = sem_.types[t].elem_type;
                 if (et != sem_.unit_type()) {
-                    if (is_aggregate_kind(kind(et)))
-                        return fail("native backend: nested aggregate option values are not supported yet");
-                    if (!eval_operand(rv.a)) return false;
-                    store_value_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr, kind(et));
+                    if (!emit_value_into(et, off + static_cast<int>(layouts_.option_value_offset(t)),
+                                          via_ptr, rv.a)) return false;
                 }
                 return true;
             }
@@ -1769,10 +1807,8 @@ private:
                 text_ << "    movb $" << (is_ok ? 1 : 0) << ", " << mem_at(off, via_ptr) << "\n";
                 TypeId pt = is_ok ? sem_.types[t].elem_type : sem_.types[t].err_type;
                 if (pt != sem_.unit_type()) {
-                    if (is_aggregate_kind(kind(pt)))
-                        return fail("native backend: nested aggregate result values are not supported yet");
-                    if (!eval_operand(rv.a)) return false;
-                    store_value_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr, kind(pt));
+                    if (!emit_value_into(pt, off + static_cast<int>(layouts_.result_data_offset(t)),
+                                          via_ptr, rv.a)) return false;
                 }
                 return true;
             }
@@ -1949,24 +1985,13 @@ private:
     bool emit_print(const MirStmt& st) {
         const TypeKind k = kind(st.op.type_id);
         if (k == TypeKind::Str) {
-            if (st.op.kind == MirOperandKind::Const && st.op.constant.kind == MirConstKind::Str) {
-                text_ << "    leaq " << str_label_for(st.op.constant.text) << "(%rip), %rsi\n";
-                text_ << "    leaq " << (st.newline ? ".Lfmt_s_nl" : ".Lfmt_s") << "(%rip), %rdi\n";
-                text_ << "    xorl %eax, %eax\n    call printf@PLT\n";
-                return true;
-            }
-            if ((st.op.kind == MirOperandKind::Copy || st.op.kind == MirOperandKind::Move) &&
-                st.op.place.proj.empty()) {
-                LocalId lid = st.op.place.local;
-                text_ << "    movq " << mem(slot_[lid]) << ", %rdi\n";
-                text_ << "    movl $1, %esi\n";
-                text_ << "    movq " << mem(slot_[lid] + 8) << ", %rdx\n";
-                text_ << "    movq stdout@GOTPCREL(%rip), %rax\n    movq (%rax), %rcx\n";
-                text_ << "    call fwrite@PLT\n";
-                if (st.newline) text_ << "    movl $10, %edi\n    call putchar@PLT\n";
-                return true;
-            }
-            return fail("native backend: unsupported str print operand");
+            if (!eval_operand(st.op)) return false;
+            text_ << "    movq %rax, %rdi\n";
+            text_ << "    movl $1, %esi\n";
+            text_ << "    movq stdout@GOTPCREL(%rip), %rax\n    movq (%rax), %rcx\n";
+            text_ << "    call fwrite@PLT\n";
+            if (st.newline) text_ << "    movl $10, %edi\n    call putchar@PLT\n";
+            return true;
         }
         if (is_float(k)) {
             if (!eval_operand(st.op)) return false;
@@ -2150,20 +2175,9 @@ private:
                         int off0 = scratch_ + scratch_slots * 8;
                         int off1 = scratch_ + (scratch_slots + 1) * 8;
                         scratch_slots += 2;
-                        if (arg.kind == MirOperandKind::Const && arg.constant.kind == MirConstKind::Str) {
-                            std::string lbl = str_label_for(arg.constant.text);
-                            text_ << "    leaq " << lbl << "(%rip), %rax\n";
-                            text_ << "    movq %rax, " << mem(off0) << "\n";
-                            text_ << "    movq $" << lbl << "_len, " << mem(off1) << "\n";
-                        } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) && arg.place.proj.empty()) {
-                            LocalId lid = arg.place.local;
-                            text_ << "    movq " << mem(slot_[lid]) << ", %rax\n";
-                            text_ << "    movq %rax, " << mem(off0) << "\n";
-                            text_ << "    movq " << mem(slot_[lid] + 8) << ", %rax\n";
-                            text_ << "    movq %rax, " << mem(off1) << "\n";
-                        } else {
-                            return fail("native backend: unsupported str call argument");
-                        }
+                        if (!eval_operand(arg)) return false;
+                        text_ << "    movq %rax, " << mem(off0) << "\n";
+                        text_ << "    movq %rdx, " << mem(off1) << "\n";
                         const int halves[2] = {off0, off1};
                         for (int h = 0; h < 2; ++h) {
                             if (regs_used < 6) {
@@ -2190,10 +2204,14 @@ private:
                                     if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
                                         val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
                                     text_ << "    movq $" << val << ", " << mem(off) << "\n";
-                                } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
-                                           arg.place.proj.empty()) {
-                                    LocalId lid = arg.place.local;
-                                    text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                                } else if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
+                                    if (arg.place.proj.empty()) {
+                                        LocalId lid = arg.place.local;
+                                        text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                                    } else {
+                                        if (!emit_addr_of_reg(arg.place, "%r11")) return false;
+                                        text_ << "    movq " << part.offset << "(%r11), %rax\n";
+                                    }
                                     text_ << "    movq %rax, " << mem(off) << "\n";
                                 } else {
                                     return fail("native backend: unsupported aggregate call argument");
@@ -2211,9 +2229,22 @@ private:
                             int size = static_cast<int>((layouts_.of(atid).size + 7) / 8) * 8;
                             if (size <= 0) size = 8;
                             if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
-                                if (!arg.place.proj.empty())
-                                    return fail("native backend: unsupported aggregate call argument");
-                                stack_items.push_back({size, 1, slot_[arg.place.local], 0});
+                                if (arg.place.proj.empty()) {
+                                    stack_items.push_back({size, 1, slot_[arg.place.local], 0});
+                                } else {
+                                    if (!emit_addr_of_reg(arg.place, "%r11")) return false;
+                                    int off = scratch_ + scratch_slots * 8;
+                                    scratch_slots += (size + 7) / 8;
+                                    for (int i = 0; i + 8 <= size; i += 8) {
+                                        text_ << "    movq " << i << "(%r11), %rax\n";
+                                        text_ << "    movq %rax, " << mem(off + i) << "\n";
+                                    }
+                                    for (int i = (size / 8) * 8; i < size; ++i) {
+                                        text_ << "    movb " << i << "(%r11), %al\n";
+                                        text_ << "    movb %al, " << mem(off + i) << "\n";
+                                    }
+                                    stack_items.push_back({size, 1, off, 0});
+                                }
                             } else if (arg.kind == MirOperandKind::Const &&
                                        arg.constant.kind == MirConstKind::OptionNone) {
                                 stack_items.push_back({size, 2, 0, 0});
@@ -2343,12 +2374,12 @@ private:
     std::ostringstream& rodata_;
     std::map<std::string, std::string>& str_labels_;
     size_t& str_counter_;
+    size_t& local_label_;
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
     std::vector<int> slot_;
     int scratch_ = 0;
     int frame_ = 0;
     int sret_slot_ = 0;
-    size_t local_label_ = 0;
     bool ok_ = true;
     std::string error_;
 };
@@ -2362,6 +2393,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     std::ostringstream rodata;
     std::map<std::string, std::string> str_labels;
     size_t str_counter = 0;
+    size_t local_label = 0;
     Layouts layouts(sem);
 
     // Spawn sites are numbered in declaration order so the caller-side
@@ -2386,7 +2418,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         }
     }
     for (const MirFn& fn : mir.functions) {
-        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, spawn_ids);
+        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
