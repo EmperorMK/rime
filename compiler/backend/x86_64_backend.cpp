@@ -1,5 +1,6 @@
 #include "compiler/backend/x86_64_backend.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <sstream>
@@ -35,17 +36,137 @@ bool is_signed(TypeKind k) {
     }
 }
 
+struct Layout {
+    uint32_t size = 0;
+    uint32_t align = 1;
+};
+
+uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; }
+
+// Mirrors the C layout of the C99 backend: structs pack their fields in
+// declaration order with natural alignment; enums are `{ int tag; union {...} }`;
+// Option is `{ bool is_some; T value; }` and Result is `{ bool is_ok; union {...} }`.
+class Layouts {
+public:
+    explicit Layouts(const SemanticInfo& sem) : sem_(sem) {}
+
+    Layout of(TypeId t) {
+        auto it = memo_.find(t);
+        if (it != memo_.end()) return it->second;
+        Layout l = compute(t);
+        memo_[t] = l;
+        return l;
+    }
+
+    uint32_t field_offset(TypeId t, const std::string& name) {
+        of(t);
+        auto it = field_offsets_.find(t);
+        if (it == field_offsets_.end()) return 0;
+        auto f = it->second.find(name);
+        return f == it->second.end() ? 0 : f->second;
+    }
+
+    uint32_t enum_payload_offset(TypeId t, const std::string& field_name) {
+        of(t);
+        const auto& ti = sem_.types[t];
+        if (ti.kind != TypeKind::Enum) return 0;
+        const auto& en = sem_.enums[ti.decl_id];
+        std::string want = field_name;
+        if (want.rfind("v_", 0) == 0) want = want.substr(2);
+        for (size_t i = 0; i < en.variants.size(); ++i) {
+            if (en.variants[i].name == want) return enum_union_offsets_[t];
+        }
+        return enum_union_offsets_[t];
+    }
+
+    uint32_t option_value_offset(TypeId t) { of(t); return option_value_[t]; }
+    uint32_t result_data_offset(TypeId t) { of(t); return result_data_[t]; }
+
+private:
+    Layout compute(TypeId t) {
+        if (t >= sem_.types.size()) return {};
+        const auto& ti = sem_.types[t];
+        switch (ti.kind) {
+            case TypeKind::Unit: return {0, 1};
+            case TypeKind::Bool: case TypeKind::I8: case TypeKind::U8: return {1, 1};
+            case TypeKind::I16: case TypeKind::U16: return {2, 2};
+            case TypeKind::I32: case TypeKind::U32: case TypeKind::F32:
+            case TypeKind::Char: return {4, 4};
+            case TypeKind::I64: case TypeKind::U64: case TypeKind::Isize:
+            case TypeKind::Usize: case TypeKind::F64: return {8, 8};
+            case TypeKind::Str: return {16, 8};
+            case TypeKind::Struct: {
+                const auto& st = sem_.structs[ti.decl_id];
+                if (st.fields.empty()) return {1, 1};
+                uint32_t off = 0, align = 1;
+                auto& offsets = field_offsets_[t];
+                for (const auto& f : st.fields) {
+                    Layout fl = of(f.type_id);
+                    off = align_up(off, fl.align);
+                    offsets[f.name] = off;
+                    off += fl.size;
+                    align = std::max(align, fl.align);
+                }
+                return {align_up(off, align), align};
+            }
+            case TypeKind::Enum: {
+                const auto& en = sem_.enums[ti.decl_id];
+                if (!en.has_payload) return {4, 4};
+                uint32_t align = 4;
+                for (const auto& v : en.variants) {
+                    if (v.payload_type != kInvalidId) align = std::max(align, of(v.payload_type).align);
+                }
+                uint32_t union_off = align_up(4, align);
+                enum_union_offsets_[t] = union_off;
+                uint32_t max_size = 0;
+                for (const auto& v : en.variants) {
+                    if (v.payload_type != kInvalidId) max_size = std::max(max_size, of(v.payload_type).size);
+                }
+                return {align_up(union_off + max_size, align), align};
+            }
+            case TypeKind::Option: {
+                bool has_value = (ti.elem_type != sem_.unit_type());
+                Layout el = of(ti.elem_type);
+                uint32_t off = 1, align = std::max<uint32_t>(1, el.align);
+                if (has_value) {
+                    off = align_up(1, el.align);
+                    option_value_[t] = off;
+                }
+                return {align_up(off + (has_value ? el.size : 0), align), align};
+            }
+            case TypeKind::Result: {
+                Layout el = of(ti.elem_type);
+                Layout er = of(ti.err_type);
+                uint32_t align = std::max({1u, el.align, er.align});
+                uint32_t off = align_up(1, align);
+                result_data_[t] = off;
+                return {align_up(off + std::max(el.size, er.size), align), align};
+            }
+            default:
+                return {8, 8};
+        }
+    }
+
+    const SemanticInfo& sem_;
+    std::map<TypeId, Layout> memo_;
+    std::map<TypeId, std::map<std::string, uint32_t>> field_offsets_;
+    std::map<TypeId, uint32_t> enum_union_offsets_;
+    std::map<TypeId, uint32_t> option_value_;
+    std::map<TypeId, uint32_t> result_data_;
+};
+
 // Emits one Rime function as System V AMD64 assembly (GNU as, AT&T syntax).
 // Values live in 8-byte stack slots (16 for `str`); %rax is the accumulator
 // and %r10/%rcx are scratch. Correctness first: no register allocation yet.
 class FnEmitter {
 public:
     FnEmitter(const MirFn& fn, const MirProgram& prog, const SemanticInfo& sem,
+              Layouts& layouts,
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
               size_t& str_counter)
-        : fn_(fn), prog_(prog), sem_(sem), text_(text), rodata_(rodata),
-          str_labels_(str_labels), str_counter_(str_counter) {}
+        : fn_(fn), prog_(prog), sem_(sem), layouts_(layouts), text_(text),
+          rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter) {}
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -94,11 +215,17 @@ private:
         int off = 0;
         for (const MirLocal& loc : fn_.locals) {
             TypeKind k = kind(loc.type_id);
-            if (!scalar_kind(k)) {
-                fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
-                return;
+            switch (k) {
+                case TypeKind::RegionRef: case TypeKind::Task: case TypeKind::Channel:
+                case TypeKind::AtomicI64: case TypeKind::TypeParam: case TypeKind::Error:
+                    fail("native backend: unsupported local type '" + type_name_of(loc.type_id) + "'");
+                    return;
+                default:
+                    break;
             }
-            int sz = (k == TypeKind::Str) ? 16 : 8;
+            int sz = static_cast<int>(layouts_.of(loc.type_id).size);
+            if (k == TypeKind::Str) sz = 16;
+            sz = std::max(8, static_cast<int>(align_up(static_cast<uint32_t>(std::max(sz, 0)), 8)));
             off -= sz;
             slot_[loc.id] = off;
         }
@@ -147,9 +274,64 @@ private:
             case MirStmtKind::Nop:
             case MirStmtKind::Drop:
                 return true;
-            case MirStmtKind::Assign:
+            case MirStmtKind::Assign: {
+                if (st.rhs.kind == MirRvalueKind::Use &&
+                    (st.rhs.a.kind == MirOperandKind::Copy || st.rhs.a.kind == MirOperandKind::Move)) {
+                    int soff = 0; TypeId stype = 0; bool sptr = false;
+                    if (!resolve_place(st.rhs.a.place, soff, stype, sptr)) return false;
+                    TypeKind sk = kind(stype);
+                    if (!is_integer(sk) && sk != TypeKind::Unit && sk != TypeKind::Str) {
+                        int doff = 0; TypeId dtype = 0; bool dptr = false;
+                        if (!resolve_place(st.lhs, doff, dtype, dptr)) return false;
+                        const int size = static_cast<int>(layouts_.of(stype).size);
+                        int i = 0;
+                        for (; i + 8 <= size; i += 8) {
+                            text_ << "    movq " << mem_at(soff + i, sptr) << ", %rax\n";
+                            text_ << "    movq %rax, " << mem_at(doff + i, dptr) << "\n";
+                        }
+                        for (; i < size; ++i) {
+                            text_ << "    movb " << mem_at(soff + i, sptr) << ", %al\n";
+                            text_ << "    movb %al, " << mem_at(doff + i, dptr) << "\n";
+                        }
+                        return true;
+                    }
+                }
+                if (st.rhs.kind == MirRvalueKind::Use && st.rhs.a.kind == MirOperandKind::Const) {
+                    const MirConst& c = st.rhs.a.constant;
+                    if (c.kind == MirConstKind::OptionNone) {
+                        int off = 0; TypeId t = 0; bool via_ptr = false;
+                        if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                        zero_range(off, static_cast<int>(layouts_.of(t).size), via_ptr);
+                        return true;
+                    }
+                    if (c.kind == MirConstKind::EnumUnitTag) {
+                        int off = 0; TypeId t = 0; bool via_ptr = false;
+                        if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                        text_ << "    movl $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
+                              << ", " << mem_at(off, via_ptr) << "\n";
+                        return true;
+                    }
+                }
+                if (st.rhs.kind == MirRvalueKind::EnumTag ||
+                    st.rhs.kind == MirRvalueKind::OptionIsSome ||
+                    st.rhs.kind == MirRvalueKind::ResultIsOk) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.rhs.a.place, off, t, via_ptr)) return false;
+                    if (st.rhs.kind == MirRvalueKind::EnumTag)
+                        text_ << "    movl " << mem_at(off, via_ptr) << ", %eax\n";
+                    else
+                        text_ << "    movzbl " << mem_at(off, via_ptr) << ", %eax\n";
+                    return store_lhs(st.lhs);
+                }
+                if (st.rhs.kind == MirRvalueKind::StructLit ||
+                    st.rhs.kind == MirRvalueKind::VariantCtor ||
+                    st.rhs.kind == MirRvalueKind::OptionSome ||
+                    st.rhs.kind == MirRvalueKind::ResultOk ||
+                    st.rhs.kind == MirRvalueKind::ResultErr)
+                    return emit_aggregate_assign(st.lhs, st.rhs);
                 if (!emit_rvalue(st.rhs)) return false;
                 return store_lhs(st.lhs);
+            }
             case MirStmtKind::CompoundAssign: {
                 if (!load_place(st.lhs)) return false;
                 text_ << "    movq %rax, %r10\n";
@@ -232,24 +414,142 @@ private:
         }
     }
 
-    bool load_place(const MirPlace& p) {
-        if (!p.proj.empty()) {
-            return fail("native backend: place projections are not supported yet");
+    bool resolve_place(const MirPlace& p, int& off, TypeId& t, bool& via_ptr) {
+        off = slot_[p.local];
+        t = fn_.locals[p.local].type_id;
+        via_ptr = false;
+        for (const auto& pr : p.proj) {
+            switch (pr.kind) {
+                case MirProjection::Kind::Field:
+                    off += static_cast<int>(layouts_.field_offset(t, pr.field_name));
+                    t = pr.field_type;
+                    break;
+                case MirProjection::Kind::OptionValue:
+                    off += static_cast<int>(layouts_.option_value_offset(t));
+                    t = sem_.types[t].elem_type;
+                    break;
+                case MirProjection::Kind::ResultOk:
+                    off += static_cast<int>(layouts_.result_data_offset(t));
+                    t = sem_.types[t].elem_type;
+                    break;
+                case MirProjection::Kind::ResultErr:
+                    off += static_cast<int>(layouts_.result_data_offset(t));
+                    t = sem_.types[t].err_type;
+                    break;
+                case MirProjection::Kind::EnumPayload:
+                    off += static_cast<int>(layouts_.enum_payload_offset(t, pr.field_name));
+                    t = pr.field_type;
+                    break;
+                case MirProjection::Kind::Deref:
+                    if (via_ptr) return fail("native backend: multiple derefs are not supported");
+                    text_ << "    movq " << mem(off) << ", %r11\n";
+                    off = 0;
+                    via_ptr = true;
+                    break;
+            }
         }
-        TypeKind k = kind(fn_.locals[p.local].type_id);
+        return true;
+    }
+
+    std::string mem_at(int off, bool via_ptr) const {
+        return std::to_string(off) + (via_ptr ? "(%r11)" : "(%rbp)");
+    }
+
+    bool load_place(const MirPlace& p) {
+        int off = 0;
+        TypeId t = 0;
+        bool via_ptr = false;
+        if (!resolve_place(p, off, t, via_ptr)) return false;
+        TypeKind k = kind(t);
         if (k == TypeKind::Str) {
             return fail("native backend: str values are only supported in print");
         }
-        text_ << "    movq " << mem(slot_[p.local]) << ", %rax\n";
+        if (!is_integer(k) && k != TypeKind::Unit) {
+            return fail("native backend: aggregate value load is not supported yet");
+        }
+        text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
         return true;
     }
 
     bool store_lhs(const MirPlace& lhs) {
-        if (!lhs.proj.empty()) {
-            return fail("native backend: place projections are not supported yet");
+        int off = 0;
+        TypeId t = 0;
+        bool via_ptr = false;
+        if (!resolve_place(lhs, off, t, via_ptr)) return false;
+        TypeKind k = kind(t);
+        if (k == TypeKind::Str || (!is_integer(k) && k != TypeKind::Unit)) {
+            return fail("native backend: aggregate value store is not supported yet");
         }
-        text_ << "    movq %rax, " << mem(slot_[lhs.local]) << "\n";
+        text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
         return true;
+    }
+
+    void zero_range(int off, int size, bool via_ptr) {
+        if (size <= 0) size = 8;
+        int i = 0;
+        for (; i + 8 <= size; i += 8)
+            text_ << "    movq $0, " << mem_at(off + i, via_ptr) << "\n";
+        for (; i < size; ++i)
+            text_ << "    movb $0, " << mem_at(off + i, via_ptr) << "\n";
+    }
+
+    bool emit_aggregate_assign(const MirPlace& lhs, const MirRvalue& rv) {
+        int off = 0; TypeId t = 0; bool via_ptr = false;
+        if (!resolve_place(lhs, off, t, via_ptr)) return false;
+        zero_range(off, static_cast<int>(layouts_.of(t).size), via_ptr);
+        switch (rv.kind) {
+            case MirRvalueKind::StructLit: {
+                const auto& ti = sem_.types[t];
+                if (ti.kind != TypeKind::Struct) return fail("native backend: struct literal with non-struct place");
+                const auto& st = sem_.structs[ti.decl_id];
+                for (const auto& fi : rv.fields) {
+                    TypeId ft = 0;
+                    for (const auto& f : st.fields)
+                        if (f.name == fi.name) ft = f.type_id;
+                    if (!is_integer(kind(ft))) return fail("native backend: only scalar struct fields are supported yet");
+                    if (!eval_operand(fi.value)) return false;
+                    int foff = off + static_cast<int>(layouts_.field_offset(t, fi.name));
+                    text_ << "    movq %rax, " << mem_at(foff, via_ptr) << "\n";
+                }
+                return true;
+            }
+            case MirRvalueKind::VariantCtor: {
+                const auto& en = sem_.enums[rv.target_id];
+                const auto& v = en.variants[rv.variant_idx];
+                text_ << "    movl $" << v.tag << ", " << mem_at(off, via_ptr) << "\n";
+                if (v.payload_type != kInvalidId && v.payload_type != sem_.unit_type()) {
+                    if (!is_integer(kind(v.payload_type))) return fail("native backend: only scalar enum payloads are supported yet");
+                    if (!eval_operand(rv.a)) return false;
+                    int poff = off + static_cast<int>(layouts_.enum_payload_offset(t, "v_" + v.name));
+                    text_ << "    movq %rax, " << mem_at(poff, via_ptr) << "\n";
+                }
+                return true;
+            }
+            case MirRvalueKind::OptionSome: {
+                text_ << "    movb $1, " << mem_at(off, via_ptr) << "\n";
+                TypeId et = sem_.types[t].elem_type;
+                if (et != sem_.unit_type()) {
+                    if (!is_integer(kind(et))) return fail("native backend: only scalar option values are supported yet");
+                    if (!eval_operand(rv.a)) return false;
+                    text_ << "    movq %rax, " << mem_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr) << "\n";
+                }
+                return true;
+            }
+            case MirRvalueKind::ResultOk:
+            case MirRvalueKind::ResultErr: {
+                const bool is_ok = rv.kind == MirRvalueKind::ResultOk;
+                text_ << "    movb $" << (is_ok ? 1 : 0) << ", " << mem_at(off, via_ptr) << "\n";
+                TypeId pt = is_ok ? sem_.types[t].elem_type : sem_.types[t].err_type;
+                if (pt != sem_.unit_type()) {
+                    if (!is_integer(kind(pt))) return fail("native backend: only scalar result values are supported yet");
+                    if (!eval_operand(rv.a)) return false;
+                    text_ << "    movq %rax, " << mem_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr) << "\n";
+                }
+                return true;
+            }
+            default:
+                return fail("native backend: unsupported aggregate rvalue");
+        }
     }
 
     bool emit_binop(BinOp op, TypeKind k) {
@@ -447,6 +747,7 @@ private:
     const MirFn& fn_;
     const MirProgram& prog_;
     const SemanticInfo& sem_;
+    Layouts& layouts_;
     std::ostringstream& text_;
     std::ostringstream& rodata_;
     std::map<std::string, std::string>& str_labels_;
@@ -467,10 +768,11 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     std::ostringstream rodata;
     std::map<std::string, std::string> str_labels;
     size_t str_counter = 0;
+    Layouts layouts(sem);
 
     text << "    .text\n";
     for (const MirFn& fn : mir.functions) {
-        FnEmitter e(fn, mir, sem, text, rodata, str_labels, str_counter);
+        FnEmitter e(fn, mir, sem, layouts, text, rodata, str_labels, str_counter);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
