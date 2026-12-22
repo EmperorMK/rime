@@ -65,10 +65,13 @@ treat `--cc`/`CC` as trusted configuration, since it selects an executable.
 (covered by `tests/negative/comptime_infinite_loop.rime`), preventing an
 untrusted program from hanging the compiler in a compile-time loop.
 
-### 4. Module import cycles - HANDLED
+### 4. Module import cycles - REJECTED
 
-The module loader keys modules by canonical path and only loads each file once,
-so cyclic `use` graphs terminate.
+Circular `use` imports are rejected with a clear diagnostic (`E0602`, e.g.
+`circular import: main.rime -> cycle_mod.a -> cycle_mod.b -> cycle_mod.a`)
+instead of silently duplicating modules or producing confusing duplicate-definition
+errors. The loader tracks the active import chain by canonical path and stops on
+the first cycle; `tests/negative/circular_import.rime` covers it.
 
 ### 5. Resource exhaustion - LIMITED MITIGATION
 

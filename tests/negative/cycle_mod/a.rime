@@ -1,0 +1,6 @@
+// Part of a circular import fixture used by tests/negative/circular_import.rime.
+use cycle_mod.b
+
+pub fn a() -> i32 {
+    return 1
+}

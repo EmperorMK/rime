@@ -107,6 +107,7 @@ run_negative "match_arm_type_mismatch" tests/negative/match_arm_type_mismatch.ri
 run_negative "missing_module"        tests/negative/missing_module.rime        "E0601" "$RIME_SAN"
 run_negative "unknown_import_name"   tests/negative/unknown_import_name.rime   "E0603" "$RIME_SAN"
 run_negative "import_private"        tests/negative/import_private.rime        "E0603" "$RIME_SAN"
+run_negative "circular_import"       tests/negative/circular_import.rime       "E0602" "$RIME_SAN"
 run_negative "extern_bad_abi"        tests/negative/extern_bad_abi.rime        "E0143" "$RIME_SAN"
 run_negative "extern_with_body"      tests/negative/extern_with_body.rime      "E0144" "$RIME_SAN"
 run_negative "extern_generic"        tests/negative/extern_generic.rime        "E0207" "$RIME_SAN"

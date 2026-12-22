@@ -33,6 +33,7 @@ std::string canonical_path(const std::string& path) {
 struct UseSpec {
     std::string path;                // dotted module path, e.g. "std.io"
     std::vector<std::string> names;  // selected names; empty means import all
+    Span span;                       // span of the `use` keyword in the scanned text
 };
 
 // Lightweight token scan for top-level `use` declarations (no AST needed).
@@ -66,6 +67,7 @@ std::vector<UseSpec> scan_uses(const std::string& file_text) {
             continue;
         }
         UseSpec us;
+        us.span = t.span;
         us.path = std::string(sf.slice(tokens[j].span));
         ++j;
         while (j < tokens.size() && tokens[j].kind == TokenKind::Dot) {
@@ -94,10 +96,11 @@ std::vector<UseSpec> scan_uses(const std::string& file_text) {
 }
 
 struct ModuleEntry {
-    std::string name;   // dotted module name
-    std::string path;   // canonical file path
-    uint32_t start = 0; // offset range in the combined source text
+    std::string name;        // dotted module name
+    std::string path;        // canonical file path
+    uint32_t start = 0;      // offset range in the combined source text
     uint32_t end = 0;
+    uint32_t text_start = 0; // offset where the module's own text begins in combined
 };
 
 } // namespace
@@ -158,11 +161,33 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
     std::vector<ModuleEntry> mods;
     std::map<std::string, size_t> by_path; // canonical file path -> index in mods
 
-    std::function<void(const std::string&, const std::string&)> discover =
-        [&](const std::string& from_file, const std::string& text) {
+    // Circular imports are banned: track the active import chain (canonical
+    // path + display name) and report a clear diagnostic instead of silently
+    // duplicating modules or producing confusing duplicate-definition errors.
+    const std::string main_canon = canonical_path(path);
+    std::vector<std::pair<std::string, std::string>> active;
+    active.push_back({main_canon, fs::path(main_canon).filename().string()});
+    bool cycle_found = false;
+
+    std::function<void(const std::string&, const std::string&, uint32_t)> discover =
+        [&](const std::string& from_file, const std::string& text, uint32_t base) {
             for (const UseSpec& us : scan_uses(text)) {
                 std::string found = resolve_module_file(from_file, us.path);
-                if (found.empty() || by_path.count(found)) continue;
+                if (found.empty()) continue;
+                bool is_active = false;
+                for (const auto& entry : active) {
+                    if (entry.first == found) { is_active = true; break; }
+                }
+                if (is_active) {
+                    std::string chain;
+                    for (const auto& entry : active) chain += entry.second + " -> ";
+                    chain += us.path;
+                    diags.error("E0602", "circular import: " + chain,
+                                {base + us.span.start, base + us.span.end});
+                    cycle_found = true;
+                    return;
+                }
+                if (by_path.count(found)) continue;
                 std::string mtext;
                 if (!read_all(found, mtext)) continue;
                 ModuleEntry e;
@@ -170,15 +195,19 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
                 e.path = found;
                 e.start = static_cast<uint32_t>(combined.size());
                 combined += "// === module " + us.path + " (" + found + ") ===\n";
+                e.text_start = static_cast<uint32_t>(combined.size());
                 combined += mtext;
                 if (!combined.empty() && combined.back() != '\n') combined.push_back('\n');
                 e.end = static_cast<uint32_t>(combined.size());
                 by_path[found] = mods.size();
                 mods.push_back(std::move(e));
-                discover(found, mtext);
+                active.push_back({found, us.path});
+                discover(found, mtext, mods.back().text_start);
+                active.pop_back();
             }
         };
-    discover(canonical_path(path), main_text);
+    discover(main_canon, main_text, 0);
+    if (cycle_found) return false;
 
     main_src = SourceFile(path, std::move(combined));
     Lexer lexer(main_src, diags);
