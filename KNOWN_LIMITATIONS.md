@@ -62,20 +62,21 @@ a growing subset of the C backend:
   copies between locals, width-correct field loads/stores, and by-value
   aggregate arguments and returns classified per System V (aggregates up to
   16 bytes in INTEGER/SSE registers, larger ones on the stack with a hidden
-  return pointer).
+  return pointer), and `inout` parameters (passed as a pointer in one integer
+  register or stack slot).
 - Not yet supported: regions, concurrency (tasks, channels, atomics, spawn),
-  `inout`/address-of, non-integer aggregate payloads. Unsupported programs
-  fail with a codegen diagnostic instead of miscompiling.
+  non-integer aggregate payloads. Unsupported programs fail with a codegen
+  diagnostic instead of miscompiling.
 - Verified by differential tests against the C backend in `tests/run_tests.sh`
-  (`hello`, `arith_control`, `adts_match`, floats, `str` values/equality/calls,
-  stack arguments, struct arguments and returns, large aggregate arguments and
-  returns). Running all `tests/integration/*.rime` programs through
-  `--emit-asm` matches the C backend for `hello`, `arith_control`, `comptime`,
-  `extern_c`, `mir_opt` and `adts_match`; the rest decline because they need
-  address-of (`structs_enums`, `generics_traits`), non-integer aggregate
-  payloads (`option_result_try`), or regions/concurrency/module runtime
-  (`channel_atomic`, `scope_spawn`, `regions_drop`, `ownership_disjoint`,
-  `modules_stdlib`).
+  (`hello`, `arith_control`, `adts_match`, `structs_enums`, `generics_traits`,
+  floats, `str` values/equality/calls, stack arguments, struct arguments and
+  returns, large aggregate arguments and returns, `inout`). Running all
+  `tests/integration/*.rime` programs through `--emit-asm` matches the C
+  backend for `hello`, `arith_control`, `comptime`, `extern_c`, `mir_opt`,
+  `adts_match`, `structs_enums` and `generics_traits`; the rest decline
+  because they need non-integer aggregate payloads (`option_result_try`) or
+  regions/concurrency/module runtime (`channel_atomic`, `scope_spawn`,
+  `regions_drop`, `ownership_disjoint`, `modules_stdlib`).
 
 ## Platform and environment
 

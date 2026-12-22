@@ -369,6 +369,19 @@ private:
         size_t stack_idx = 0;
         for (LocalId lid : fn_.param_locals) {
             TypeKind k = kind(fn_.locals[lid].type_id);
+            if (fn_.locals[lid].is_inout) {
+                // Inout parameters arrive as a pointer (one integer register or stack slot).
+                if (reg < 6) {
+                    text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
+                    ++reg;
+                } else {
+                    int soff = 16 + static_cast<int>(stack_idx) * 8;
+                    text_ << "    movq " << soff << "(%rbp), %rax\n";
+                    text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
+                    ++stack_idx;
+                }
+                continue;
+            }
             if (is_float(k)) {
                 const char* sfx = (k == TypeKind::F32) ? "ss" : "sd";
                 if (xreg < 8) {
@@ -616,7 +629,7 @@ private:
             case MirOperandKind::Const:
                 return emit_const(op.constant);
             case MirOperandKind::AddrOf:
-                return fail("native backend: inout/address-of operands are not supported yet");
+                return emit_addr_of(op.place);
         }
         return fail("native backend: unknown operand");
     }
@@ -663,6 +676,49 @@ private:
             default:
                 return fail("native backend: unsupported constant");
         }
+    }
+
+    // Computes the address of a place into %rax.
+    bool emit_addr_of(const MirPlace& p) {
+        int off = slot_[p.local];
+        TypeId t = fn_.locals[p.local].type_id;
+        size_t i = 0;
+        if (!p.proj.empty() && p.proj[0].kind == MirProjection::Kind::Deref) {
+            text_ << "    movq " << mem_at(off, false) << ", %rax\n";
+            i = 1;
+        } else {
+            text_ << "    leaq " << mem_at(off, false) << ", %rax\n";
+        }
+        int add = 0;
+        for (; i < p.proj.size(); ++i) {
+            const auto& pr = p.proj[i];
+            switch (pr.kind) {
+                case MirProjection::Kind::Field:
+                    add += static_cast<int>(layouts_.field_offset(t, pr.field_name));
+                    t = pr.field_type;
+                    break;
+                case MirProjection::Kind::OptionValue:
+                    add += static_cast<int>(layouts_.option_value_offset(t));
+                    t = sem_.types[t].elem_type;
+                    break;
+                case MirProjection::Kind::ResultOk:
+                    add += static_cast<int>(layouts_.result_data_offset(t));
+                    t = sem_.types[t].elem_type;
+                    break;
+                case MirProjection::Kind::ResultErr:
+                    add += static_cast<int>(layouts_.result_data_offset(t));
+                    t = sem_.types[t].err_type;
+                    break;
+                case MirProjection::Kind::EnumPayload:
+                    add += static_cast<int>(layouts_.enum_payload_offset(t, pr.field_name));
+                    t = pr.field_type;
+                    break;
+                case MirProjection::Kind::Deref:
+                    return fail("native backend: multiple derefs are not supported");
+            }
+        }
+        if (add != 0) text_ << "    addq $" << add << ", %rax\n";
+        return true;
     }
 
     bool resolve_place(const MirPlace& p, int& off, TypeId& t, bool& via_ptr) {
@@ -1210,7 +1266,18 @@ private:
                 int scratch_slots = 0;
                 for (const MirOperand& arg : t.args) {
                     TypeKind ak = kind(arg.type_id);
-                    if (is_float(ak)) {
+                    if (arg.kind == MirOperandKind::AddrOf) {
+                        if (!emit_addr_of(arg.place)) return false;
+                        int off = scratch_ + scratch_slots * 8;
+                        ++scratch_slots;
+                        text_ << "    movq %rax, " << mem(off) << "\n";
+                        if (regs_used < 6) {
+                            staged.push_back({off, regs_used, 0});
+                            ++regs_used;
+                        } else {
+                            stack_items.push_back({8, 0, off, 0});
+                        }
+                    } else if (is_float(ak)) {
                         if (!eval_operand(arg)) return false;
                         int off = scratch_ + scratch_slots * 8;
                         ++scratch_slots;

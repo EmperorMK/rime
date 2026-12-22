@@ -522,6 +522,45 @@ if "$RIME" --emit-asm "$TMP_P7/big_aggregates.rime" > "$TMP_P7/big_aggregates.s"
 else
     fail "native large aggregate arguments and returns match C backend"
 fi
+cat > "$TMP_P7/inout.rime" <<'EOF'
+struct Vec2 {
+    x: i32
+    y: i32
+}
+fn translate(inout p: Vec2, dx: i32, dy: i32) {
+    p.x += dx
+    p.y += dy
+}
+fn bump(inout v: i32) {
+    v += 1
+}
+pub fn main() -> i32 {
+    var p = Vec2 { x: 1, y: 2 }
+    translate(inout p, 5, -1)
+    println(p.x)
+    println(p.y)
+    var n = 41
+    bump(inout n)
+    println(n)
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/inout.s" -o "$TMP_P7/inout_native" 2>/dev/null \
+   && [ "$("$TMP_P7/inout_native")" = "$("$RIME" run "$TMP_P7/inout.rime")" ]; then
+    pass "native inout parameters match C backend"
+else
+    fail "native inout parameters match C backend"
+fi
+for t in structs_enums generics_traits; do
+    if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
+       && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
+       && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
+        pass "native $t matches C backend"
+    else
+        fail "native $t matches C backend"
+    fi
+done
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]
