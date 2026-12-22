@@ -790,6 +790,19 @@ private:
         }
     }
 
+    // Stores the value produced by eval_operand (%rax/%rdx for str, %xmm0 for floats).
+    void store_value_at(int off, bool via_ptr, TypeKind k) {
+        if (k == TypeKind::Str) {
+            text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
+            text_ << "    movq %rdx, " << mem_at(off + 8, via_ptr) << "\n";
+        } else if (is_float(k)) {
+            text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                  << mem_at(off, via_ptr) << "\n";
+        } else {
+            store_scalar_at(off, via_ptr, k);
+        }
+    }
+
     bool load_place(const MirPlace& p) {
         int off = 0;
         TypeId t = 0;
@@ -878,10 +891,11 @@ private:
                     TypeId ft = 0;
                     for (const auto& f : st.fields)
                         if (f.name == fi.name) ft = f.type_id;
-                    if (!is_integer(kind(ft))) return fail("native backend: only scalar struct fields are supported yet");
+                    if (is_aggregate_kind(kind(ft)))
+                        return fail("native backend: nested aggregate struct fields are not supported yet");
                     if (!eval_operand(fi.value)) return false;
                     int foff = off + static_cast<int>(layouts_.field_offset(t, fi.name));
-                    store_scalar_at(foff, via_ptr, kind(ft));
+                    store_value_at(foff, via_ptr, kind(ft));
                 }
                 return true;
             }
@@ -890,10 +904,11 @@ private:
                 const auto& v = en.variants[rv.variant_idx];
                 text_ << "    movl $" << v.tag << ", " << mem_at(off, via_ptr) << "\n";
                 if (v.payload_type != kInvalidId && v.payload_type != sem_.unit_type()) {
-                    if (!is_integer(kind(v.payload_type))) return fail("native backend: only scalar enum payloads are supported yet");
+                    if (is_aggregate_kind(kind(v.payload_type)))
+                        return fail("native backend: nested aggregate enum payloads are not supported yet");
                     if (!eval_operand(rv.a)) return false;
                     int poff = off + static_cast<int>(layouts_.enum_payload_offset(t, "v_" + v.name));
-                    store_scalar_at(poff, via_ptr, kind(v.payload_type));
+                    store_value_at(poff, via_ptr, kind(v.payload_type));
                 }
                 return true;
             }
@@ -901,9 +916,10 @@ private:
                 text_ << "    movb $1, " << mem_at(off, via_ptr) << "\n";
                 TypeId et = sem_.types[t].elem_type;
                 if (et != sem_.unit_type()) {
-                    if (!is_integer(kind(et))) return fail("native backend: only scalar option values are supported yet");
+                    if (is_aggregate_kind(kind(et)))
+                        return fail("native backend: nested aggregate option values are not supported yet");
                     if (!eval_operand(rv.a)) return false;
-                    store_scalar_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr, kind(et));
+                    store_value_at(off + static_cast<int>(layouts_.option_value_offset(t)), via_ptr, kind(et));
                 }
                 return true;
             }
@@ -913,9 +929,10 @@ private:
                 text_ << "    movb $" << (is_ok ? 1 : 0) << ", " << mem_at(off, via_ptr) << "\n";
                 TypeId pt = is_ok ? sem_.types[t].elem_type : sem_.types[t].err_type;
                 if (pt != sem_.unit_type()) {
-                    if (!is_integer(kind(pt))) return fail("native backend: only scalar result values are supported yet");
+                    if (is_aggregate_kind(kind(pt)))
+                        return fail("native backend: nested aggregate result values are not supported yet");
                     if (!eval_operand(rv.a)) return false;
-                    store_scalar_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr, kind(pt));
+                    store_value_at(off + static_cast<int>(layouts_.result_data_offset(t)), via_ptr, kind(pt));
                 }
                 return true;
             }

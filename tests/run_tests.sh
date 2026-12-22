@@ -552,7 +552,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits; do
+for t in structs_enums generics_traits option_result_try; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -561,6 +561,49 @@ for t in structs_enums generics_traits; do
         fail "native $t matches C backend"
     fi
 done
+cat > "$TMP_P7/mixed_fields.rime" <<'EOF'
+struct Mixed {
+    a: i64
+    b: f64
+}
+struct Named {
+    id: i64
+    name: str
+}
+fn mk(a: i64, b: f64) -> Mixed {
+    return Mixed { a: a, b: b }
+}
+fn getb(m: Mixed) -> f64 {
+    return m.b
+}
+fn geta(m: Mixed) -> i64 {
+    return m.a
+}
+fn nam(id: i64, name: str) -> Named {
+    return Named { id: id, name: name }
+}
+fn ids(n: Named) -> i64 {
+    return n.id
+}
+pub fn main() -> i32 {
+    let m = mk(7, 2.5)
+    println(m.a)
+    println(m.b)
+    println(geta(m))
+    println(getb(m))
+    let n = nam(5, "bob")
+    println(n.id)
+    println(ids(n))
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/mixed_fields.rime" > "$TMP_P7/mixed_fields.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/mixed_fields.s" -o "$TMP_P7/mixed_fields_native" 2>/dev/null \
+   && [ "$("$TMP_P7/mixed_fields_native")" = "$("$RIME" run "$TMP_P7/mixed_fields.rime")" ]; then
+    pass "native aggregate fields of float and str match C backend"
+else
+    fail "native aggregate fields of float and str match C backend"
+fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]
