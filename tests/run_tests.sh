@@ -342,5 +342,21 @@ with open(sys.argv[1], "w") as f:
 PY
 run_negative "deep_nesting" "$TMP_P7/deep_nesting.rime" "E0150" "$RIME_SAN"
 
+echo "=== Native x86-64 backend checks ==="
+if "$RIME" --emit-asm tests/integration/hello.rime > "$TMP_P7/hello.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/hello.s" -o "$TMP_P7/hello_native" 2>/dev/null \
+   && [ "$("$TMP_P7/hello_native")" = "hello from rime" ]; then
+    pass "native hello (--emit-asm)"
+else
+    fail "native hello (--emit-asm)"
+fi
+if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" 2>/dev/null \
+   && [ "$("$TMP_P7/arith_native")" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then
+    pass "native arith_control matches C backend"
+else
+    fail "native arith_control matches C backend"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

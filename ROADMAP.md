@@ -124,6 +124,8 @@ Done and verified (2026-12-22):
 - [x] `KNOWN_LIMITATIONS.md` documenting the flat-namespace module model, missing containers/slices, scalar-only C ABI, single-file LSP/doc, POSIX-only host, benchmark caveats, and performance gaps.
 - [x] Robustness regression test in `tests/run_tests.sh` (20,000-deep adversarial nesting must report `E0150`).
 
+- [x] Native x86-64 backend (scalar subset): a `MirBackend` implementation that lowers MIR directly to GNU-as assembly, wired into the driver as `--emit-asm`, with differential tests against the C backend (`hello`, `arith_control`) in `tests/run_tests.sh`. Unsupported constructs (projections, aggregates, floats, regions, concurrency) fail with a diagnostic instead of miscompiling.
+
 Remaining:
 - [ ] Restore the benchmark program sources (`benchmarks/programs/`) and the `benchmarks/run_benchmarks.py` driver after an unrelated workspace rollback removed them.
 - [ ] Random-input fuzzing of `rime check` under ASan/UBSan; clang and strict `-pedantic` portability checks of emitted C.

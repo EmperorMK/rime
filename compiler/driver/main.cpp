@@ -1,6 +1,7 @@
 #include "compiler/ast/ast.hpp"
 #include "compiler/backend/c99_backend.hpp"
 #include "compiler/backend/mir_c99_backend.hpp"
+#include "compiler/backend/x86_64_backend.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
 #include "compiler/lexer/lexer.hpp"
 #include "compiler/mir/lower.hpp"
@@ -71,6 +72,7 @@ void print_usage() {
               << "  rime --mir-raw <file.rime>\n"
               << "  rime --mir     <file.rime> [--dev|--release]\n"
               << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared]\n"
+              << "  rime --emit-asm <file.rime> [--dev|--release]\n"
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n";
 }
 
@@ -394,8 +396,12 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    const bool emit_asm = (cmd == "--emit-asm");
     rime::CodegenOutput cg;
-    if (legacy_c99) {
+    if (emit_asm) {
+        rime::X86_64Backend backend;
+        cg = backend.emit_mir(mir, sem, profile);
+    } else if (legacy_c99) {
         rime::C99Backend backend;
         backend.library_mode = library_static || library_shared;
         cg = backend.emit(src, ast, sem, profile);
@@ -411,7 +417,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (cmd == "--emit-c") {
+    if (cmd == "--emit-c" || emit_asm) {
         std::cout << cg.source;
         return 0;
     }

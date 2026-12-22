@@ -12,6 +12,7 @@ SRCS     := compiler/diagnostics/diagnostics.cpp \
             compiler/mir/opt.cpp \
             compiler/backend/c99_backend.cpp \
             compiler/backend/mir_c99_backend.cpp \
+            compiler/backend/x86_64_backend.cpp \
             compiler/tooling/tooling.cpp \
             compiler/driver/main.cpp
 
