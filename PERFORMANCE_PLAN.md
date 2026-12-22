@@ -70,6 +70,13 @@ memory is ~5x lower than Rust.
 ## Near-term order of work
 
 1. Driver: remove duplicate lex/parse and extra source copies (measure before/after).
-2. Function-granular incremental cache (MIR + object reuse).
+2. Function-granular incremental cache (MIR + object reuse) - implemented as an
+   opt-in path (`RIME_FN_CACHE=1`): the C emitter splits into a shared prelude
+   plus one translation unit per function, compiled objects are content-hashed
+   under `target/<name>.objs/` and only changed functions recompile before
+   relinking. Measured on this host: incremental 11-13 ms (tcc) / 46-65 ms (gcc)
+   vs single-TU 8-12 ms (tcc) / 42-55 ms (gcc); cold split builds are 10-20x
+   slower, so it stays opt-in until the native backend removes the subprocess
+   cost (see `BENCHMARKS.md`).
 3. Native Dev backend behind `MirBackend`.
 4. Parallel module pipeline.

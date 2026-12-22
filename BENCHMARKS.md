@@ -164,3 +164,28 @@ tcc fails on the two concurrency programs (`channel_atomic`, `scope_spawn`)
 because it does not implement the C11 `__atomic_*` builtins
 (`__ATOMIC_SEQ_CST` / `__ATOMIC_RELEASE` are undeclared). For the 12 programs
 both compilers built, the binaries produced identical output and exit codes.
+
+## Function-granular object cache (`RIME_FN_CACHE=1`, 2026-12-22)
+
+In manifest builds with `RIME_FN_CACHE=1`, the C backend emits one translation
+unit per function (shared prelude + function body), compiles each unit to an
+object file cached under `target/<name>.objs/` by content hash, and links the
+objects. After an edit, only changed functions are recompiled and the binary is
+relinked. Verified: a one-function edit reports `cache: functions 13 hit, 1 miss`
+for a 12-function project, and the output matches the single-TU build.
+
+Measured on generated projects (N functions plus the entry wrapper), 3 runs for
+single-TU builds, incremental = rebuild after editing one function:
+
+| Project | C compiler | Split cold build | Incremental (1 fn edited) | Single-TU build |
+| :--- | :--- | ---: | ---: | ---: |
+| 12 functions | tcc 0.9.27 | 87.8 ms | 11.2-13.0 ms | 8.9-11.7 ms |
+| 12 functions | gcc 14.2.0 | 361.7 ms | 53.9-65.1 ms | 41.5-55.4 ms |
+| 50 functions | tcc 0.9.27 | 283.2 ms | 11.4-12.7 ms | 8.2-8.9 ms |
+| 50 functions | gcc 14.2.0 | 1216.0 ms | 46.1-49.0 ms | 48.6-53.0 ms |
+
+Honest conclusion: the object cache is correct, but it does not yet pay off.
+Per-unit compiler startup and the link step dominate, so incremental builds are
+not faster than a single-TU compile of this size, and cold builds are 10-20x
+slower. It therefore stays opt-in. A real win needs in-process code generation
+(the native backend) or much larger functions.

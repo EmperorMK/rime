@@ -399,15 +399,16 @@ int main(int argc, char** argv) {
     }
 
     const bool emit_asm = (cmd == "--emit-asm");
-    // Manifest builds are compiled function-by-function so unchanged functions
-    // can reuse cached object files (link-only incremental rebuilds). This only
-    // pays off with a low-startup C compiler such as tcc; with gcc, per-unit
-    // startup costs more than a single-TU compile. RIME_FN_CACHE=1 forces it.
+    // Manifest builds can be compiled function-by-function so unchanged functions
+    // reuse cached object files (link-only incremental rebuilds). Opt-in via
+    // RIME_FN_CACHE=1: measured on this host it does not yet pay off for small
+    // programs (per-unit compiler startup and link time dominate) and cold builds
+    // are much slower; see BENCHMARKS.md.
     const char* fn_cache_env = std::getenv("RIME_FN_CACHE");
-    const bool fast_cc = cc.find("tcc") != std::string::npos;
+    const bool fn_cache_on = fn_cache_env && std::string(fn_cache_env) == "1";
     const bool use_split = manifest.found && !legacy_c99 && !library_static &&
                              !library_shared && (cmd == "build" || cmd == "run") && !emit_asm &&
-                             (fast_cc || (fn_cache_env && std::string(fn_cache_env) == "1"));
+                             fn_cache_on;
     rime::CodegenOutput cg;
     rime::MirC99Split split;
     if (emit_asm) {
@@ -420,8 +421,12 @@ int main(int argc, char** argv) {
     } else {
         rime::MirC99Backend backend;
         backend.library_mode = library_static || library_shared;
-        cg = backend.emit_mir(mir, sem, profile);
-        if (use_split) split = backend.emit_split(mir, sem);
+        if (use_split) {
+            split = backend.emit_split(mir, sem);
+            cg.ok = true;
+        } else {
+            cg = backend.emit_mir(mir, sem, profile);
+        }
     }
     auto t7 = Clock::now();
 
