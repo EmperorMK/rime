@@ -1,5 +1,6 @@
 #include "compiler/backend/mir_c99_backend.hpp"
 
+#include <iomanip>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -523,9 +524,8 @@ private:
             case MirConstKind::Int:
                 return std::to_string(c.int_val) + "LL";
             case MirConstKind::Float: {
-                if (!c.text.empty()) return c.text;
                 std::ostringstream ss;
-                ss << c.float_val;
+                ss << std::setprecision(17) << c.float_val;
                 return ss.str();
             }
             case MirConstKind::Char:

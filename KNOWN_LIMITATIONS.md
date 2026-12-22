@@ -60,9 +60,9 @@ a growing subset of the C backend:
   enum tags, Option/Result constructors and checks, and byte-exact aggregate
   copies between locals.
 - Not yet supported: by-value aggregate arguments and returns, regions,
-  concurrency (tasks, channels, atomics, spawn), global constants, and more
-  than six integer/str arguments. Unsupported programs fail with a codegen
-  diagnostic instead of miscompiling.
+  concurrency (tasks, channels, atomics, spawn), and more than six integer/str
+  arguments. Unsupported programs fail with a codegen diagnostic instead of
+  miscompiling.
 - Verified by differential tests against the C backend for `hello`,
   `arith_control`, floats and `str` values/equality/calls
   (`tests/run_tests.sh`).

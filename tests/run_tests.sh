@@ -367,6 +367,7 @@ else
     fail "native arith_control matches C backend"
 fi
 cat > "$TMP_P7/floats.rime" <<'EOF'
+const PI: f64 = 3.5
 fn half(x: f64) -> f64 {
     return x / 2.0
 }
@@ -376,6 +377,7 @@ fn mix(a: i64, b: f64) -> f64 {
 pub fn main() -> i32 {
     let a: f64 = 1.5
     let b: f64 = half(a) + 2.25
+    println(PI)
     println(b)
     println(mix(4, 1.25))
     let c: f32 = 0.25
