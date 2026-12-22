@@ -53,18 +53,18 @@ a growing subset of the C backend:
   equality via `memcmp`); floats (`f32`/`f64`) for constants, arithmetic,
   comparisons, unary negation, casts, parameters, returns, calls and printing;
   arithmetic/bitwise/comparison operators, casts, compound assignment,
-  `println`, control flow, direct and `extern "C"` calls (up to six integer/str
-  argument slots and up to eight float arguments), and a `main` wrapper.
+  `println`, control flow, direct and `extern "C"` calls (SysV register and
+  stack arguments: six integer/str register slots, eight float register slots,
+  overflow on the stack), and a `main` wrapper.
 - Local aggregates: structs, enums, `Option` and `Result` with the same layout
   as the C backend, field/Option/Result/enum-payload projections, literals,
   enum tags, Option/Result constructors and checks, and byte-exact aggregate
   copies between locals.
 - Not yet supported: by-value aggregate arguments and returns, regions,
-  concurrency (tasks, channels, atomics, spawn), and more than six integer/str
-  arguments. Unsupported programs fail with a codegen diagnostic instead of
-  miscompiling.
+  concurrency (tasks, channels, atomics, spawn). Unsupported programs fail
+  with a codegen diagnostic instead of miscompiling.
 - Verified by differential tests against the C backend for `hello`,
-  `arith_control`, floats and `str` values/equality/calls
+  `arith_control`, floats, `str` values/equality/calls and stack arguments
   (`tests/run_tests.sh`).
 
 ## Platform and environment

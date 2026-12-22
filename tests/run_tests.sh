@@ -419,6 +419,31 @@ if "$RIME" --emit-asm "$TMP_P7/strs.rime" > "$TMP_P7/strs.s" 2>/dev/null \
 else
     fail "native str values, equality and calls match C backend"
 fi
+cat > "$TMP_P7/stack_args.rime" <<'EOF'
+fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 {
+    return a + b + c + d + e + f + g + h
+}
+fn fsum10(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64, j: f64) -> f64 {
+    return a + b + c + d + e + f + g + h + i + j
+}
+fn mixed(a: i64, b: i64, c: i64, d: i64, e: i64, s: str, g: i64) -> i64 {
+    println(s)
+    return a + b + c + d + e + g
+}
+pub fn main() -> i32 {
+    println(sum8(1, 2, 3, 4, 5, 6, 7, 8))
+    println(fsum10(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0))
+    println(mixed(1, 2, 3, 4, 5, "mid", 6))
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/stack_args.rime" > "$TMP_P7/stack_args.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/stack_args.s" -o "$TMP_P7/stack_args_native" 2>/dev/null \
+   && [ "$("$TMP_P7/stack_args_native")" = "$("$RIME" run "$TMP_P7/stack_args.rime")" ]; then
+    pass "native stack arguments match C backend"
+else
+    fail "native stack arguments match C backend"
+fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

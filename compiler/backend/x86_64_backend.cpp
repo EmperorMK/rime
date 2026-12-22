@@ -232,8 +232,19 @@ private:
             off -= sz;
             slot_[loc.id] = off;
         }
-        // 112 bytes of call scratch: 6 integer/str register slots plus 8 float slots.
-        scratch_ = off - 112;
+        // Call scratch: one 8-byte slot per staged argument (str takes two),
+        // at least the 6 integer + 8 float register slots.
+        size_t max_arg_slots = 14;
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive) continue;
+            if (bb.term.kind == MirTermKind::Call) {
+                size_t slots = 0;
+                for (const MirOperand& arg : bb.term.args)
+                    slots += (kind(arg.type_id) == TypeKind::Str) ? 2 : 1;
+                max_arg_slots = std::max(max_arg_slots, slots);
+            }
+        }
+        scratch_ = off - static_cast<int>(max_arg_slots * 8);
         off = scratch_;
         frame_ = ((-off) + 15) / 16 * 16;
     }
@@ -246,47 +257,70 @@ private:
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
         size_t reg = 0;
         size_t xreg = 0;
+        size_t stack_idx = 0;
         for (LocalId lid : fn_.param_locals) {
             TypeKind k = kind(fn_.locals[lid].type_id);
             if (is_float(k)) {
-                if (xreg >= 8) {
-                    fail("native backend: too many float parameters");
-                    return;
+                const char* sfx = (k == TypeKind::F32) ? "ss" : "sd";
+                if (xreg < 8) {
+                    text_ << "    mov" << sfx << " %xmm" << xreg << ", " << mem(slot_[lid]) << "\n";
+                    ++xreg;
+                } else {
+                    int soff = 16 + static_cast<int>(stack_idx) * 8;
+                    text_ << "    mov" << sfx << " " << soff << "(%rbp), %xmm0\n";
+                    text_ << "    mov" << sfx << " %xmm0, " << mem(slot_[lid]) << "\n";
+                    ++stack_idx;
                 }
-                text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm" << xreg
-                      << ", " << mem(slot_[lid]) << "\n";
-                ++xreg;
                 continue;
             }
             if (k == TypeKind::Str) {
-                if (reg + 2 > 6) {
-                    fail("native backend: too many parameters");
-                    return;
+                const int halves[2] = {slot_[lid], slot_[lid] + 8};
+                for (int h = 0; h < 2; ++h) {
+                    if (reg < 6) {
+                        text_ << "    movq " << kArgRegs64[reg] << ", " << mem(halves[h]) << "\n";
+                        ++reg;
+                    } else {
+                        int soff = 16 + static_cast<int>(stack_idx) * 8;
+                        text_ << "    movq " << soff << "(%rbp), %rax\n";
+                        text_ << "    movq %rax, " << mem(halves[h]) << "\n";
+                        ++stack_idx;
+                    }
                 }
-                text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
-                text_ << "    movq " << kArgRegs64[reg + 1] << ", " << mem(slot_[lid] + 8) << "\n";
-                reg += 2;
                 continue;
             }
-            if (reg >= 6) {
-                fail("native backend: more than 6 parameters");
-                return;
+            if (reg < 6) {
+                switch (k) {
+                    case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
+                        text_ << "    movslq " << kArgRegs32[reg] << ", %rax\n";
+                        text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
+                        break;
+                    case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
+                    case TypeKind::Bool: case TypeKind::Char:
+                        text_ << "    movl " << kArgRegs32[reg] << ", %eax\n";
+                        text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
+                        break;
+                    default:
+                        text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
+                        break;
+                }
+                ++reg;
+            } else {
+                int soff = 16 + static_cast<int>(stack_idx) * 8;
+                switch (k) {
+                    case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
+                        text_ << "    movslq " << soff << "(%rbp), %rax\n";
+                        break;
+                    case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
+                    case TypeKind::Bool: case TypeKind::Char:
+                        text_ << "    movl " << soff << "(%rbp), %eax\n";
+                        break;
+                    default:
+                        text_ << "    movq " << soff << "(%rbp), %rax\n";
+                        break;
+                }
+                text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
+                ++stack_idx;
             }
-            switch (k) {
-                case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
-                    text_ << "    movslq " << kArgRegs32[reg] << ", %rax\n";
-                    text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
-                    break;
-                case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
-                case TypeKind::Bool: case TypeKind::Char:
-                    text_ << "    movl " << kArgRegs32[reg] << ", %eax\n";
-                    text_ << "    movq %rax, " << mem(slot_[lid]) << "\n";
-                    break;
-                default:
-                    text_ << "    movq " << kArgRegs64[reg] << ", " << mem(slot_[lid]) << "\n";
-                    break;
-            }
-            ++reg;
         }
     }
 
@@ -885,51 +919,91 @@ private:
                 text_ << "    jmp " << ret_label() << "\n";
                 return true;
             case MirTermKind::Call: {
-                struct StagedFloat { int kind; int off; int reg; };  // kind: 1 = f32, 2 = f64
-                std::vector<StagedFloat> floats;
-                int total = 0;    // integer register slots (str takes 2)
-                int ftotal = 0;   // xmm register slots
+                const FnSig& sig = sem_.functions[t.fn_idx];
+                struct Staged { int off; int reg; int kind; };  // kind: 0 int, 1 str, 2 f32, 3 f64
+                std::vector<Staged> staged;
+                std::vector<int> stack_order;
+                int regs_used = 0;
+                int xregs_used = 0;
+                int scratch_slots = 0;
                 for (const MirOperand& arg : t.args) {
                     TypeKind ak = kind(arg.type_id);
                     if (is_float(ak)) {
                         if (!eval_operand(arg)) return false;
-                        int soff = scratch_ + (6 + ftotal) * 8;
+                        int off = scratch_ + scratch_slots * 8;
+                        ++scratch_slots;
                         text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
-                              << mem(soff) << "\n";
-                        floats.push_back({ak == TypeKind::F32 ? 1 : 2, soff, ftotal});
-                        ++ftotal;
+                              << mem(off) << "\n";
+                        if (xregs_used < 8) {
+                            staged.push_back({off, xregs_used, ak == TypeKind::F32 ? 2 : 3});
+                            ++xregs_used;
+                        } else {
+                            staged.push_back({off, -1, ak == TypeKind::F32 ? 2 : 3});
+                            stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                        }
                     } else if (ak == TypeKind::Str) {
+                        int off0 = scratch_ + scratch_slots * 8;
+                        int off1 = scratch_ + (scratch_slots + 1) * 8;
+                        scratch_slots += 2;
                         if (arg.kind == MirOperandKind::Const && arg.constant.kind == MirConstKind::Str) {
                             std::string lbl = str_label_for(arg.constant.text);
                             text_ << "    leaq " << lbl << "(%rip), %rax\n";
-                            text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
-                            text_ << "    movq $" << lbl << "_len, " << mem(scratch_ + (total + 1) * 8) << "\n";
+                            text_ << "    movq %rax, " << mem(off0) << "\n";
+                            text_ << "    movq $" << lbl << "_len, " << mem(off1) << "\n";
                         } else if ((arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) && arg.place.proj.empty()) {
                             LocalId lid = arg.place.local;
                             text_ << "    movq " << mem(slot_[lid]) << ", %rax\n";
-                            text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
+                            text_ << "    movq %rax, " << mem(off0) << "\n";
                             text_ << "    movq " << mem(slot_[lid] + 8) << ", %rax\n";
-                            text_ << "    movq %rax, " << mem(scratch_ + (total + 1) * 8) << "\n";
+                            text_ << "    movq %rax, " << mem(off1) << "\n";
                         } else {
                             return fail("native backend: unsupported str call argument");
                         }
-                        total += 2;
+                        const int halves[2] = {off0, off1};
+                        for (int h = 0; h < 2; ++h) {
+                            if (regs_used < 6) {
+                                staged.push_back({halves[h], regs_used, 1});
+                                ++regs_used;
+                            } else {
+                                staged.push_back({halves[h], -1, 1});
+                                stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                            }
+                        }
                     } else {
                         if (!eval_operand(arg)) return false;
-                        text_ << "    movq %rax, " << mem(scratch_ + total * 8) << "\n";
-                        ++total;
+                        int off = scratch_ + scratch_slots * 8;
+                        ++scratch_slots;
+                        text_ << "    movq %rax, " << mem(off) << "\n";
+                        if (regs_used < 6) {
+                            staged.push_back({off, regs_used, 0});
+                            ++regs_used;
+                        } else {
+                            staged.push_back({off, -1, 0});
+                            stack_order.push_back(static_cast<int>(staged.size()) - 1);
+                        }
                     }
                 }
-                if (total > 6) return fail("native backend: more than 6 call arguments");
-                if (ftotal > 8) return fail("native backend: more than 8 float call arguments");
-                for (int i = 0; i < total; ++i)
-                    text_ << "    movq " << mem(scratch_ + i * 8) << ", " << kArgRegs64[i] << "\n";
-                for (const StagedFloat& fa : floats)
-                    text_ << "    mov" << (fa.kind == 1 ? "ss" : "sd") << " " << mem(fa.off)
-                          << ", %xmm" << fa.reg << "\n";
-                const FnSig& sig = sem_.functions[t.fn_idx];
-                if (sig.is_extern) text_ << "    movl $" << ftotal << ", %eax\n";
+                // Variadic/stack arguments go on the stack in reverse order so the
+                // first stack argument is at 16(%rbp) in the callee. Keep rsp
+                // 16-byte aligned before the call.
+                const int nstack = static_cast<int>(stack_order.size());
+                const int pad = (nstack % 2 == 1) ? 8 : 0;
+                if (pad) text_ << "    subq $8, %rsp\n";
+                for (int i = nstack - 1; i >= 0; --i) {
+                    const Staged& a = staged[static_cast<size_t>(stack_order[static_cast<size_t>(i)])];
+                    text_ << "    pushq " << mem(a.off) << "\n";
+                }
+                for (const Staged& a : staged) {
+                    if (a.reg < 0) continue;
+                    if (a.kind == 0 || a.kind == 1)
+                        text_ << "    movq " << mem(a.off) << ", " << kArgRegs64[a.reg] << "\n";
+                    else
+                        text_ << "    mov" << (a.kind == 2 ? "ss" : "sd") << " " << mem(a.off)
+                              << ", %xmm" << a.reg << "\n";
+                }
+                if (sig.is_extern) text_ << "    movl $" << xregs_used << ", %eax\n";
                 text_ << "    call " << sig.c_name << (sig.is_extern ? "@PLT" : "") << "\n";
+                if (nstack > 0) text_ << "    addq $" << (nstack * 8 + pad) << ", %rsp\n";
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
