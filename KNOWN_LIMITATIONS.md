@@ -43,6 +43,22 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 - Spans are 32-bit, so individual source files are effectively limited to
   4 GiB.
 
+## Native x86-64 backend (Phase 9, in progress)
+
+The native backend (`--emit-asm`, `compiler/backend/x86_64_backend.cpp`) is a
+scalar subset of the C backend:
+
+- Supported: integer types, `bool`, `char`, `unit`, `str` printing, constants,
+  arithmetic/bitwise/comparison operators, unary operators, casts, compound
+  assignment, `println`, control flow, direct and `extern "C"` calls (up to six
+  scalar arguments), and a `main` wrapper.
+- Not yet supported: place projections (fields, enum payloads, derefs),
+  aggregates (structs, enums, `Option`, `Result`), floats, regions, concurrency,
+  `str` parameters, and more than six arguments. Unsupported programs fail with
+  a codegen diagnostic instead of miscompiling.
+- Verified by differential tests against the C backend for `hello` and
+  `arith_control` (`tests/run_tests.sh`).
+
 ## Platform and environment
 
 - Tested only on Linux/x86-64 (Debian 13). The compiler relies on POSIX headers
