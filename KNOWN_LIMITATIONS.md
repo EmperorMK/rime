@@ -48,8 +48,9 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 The native backend (`--emit-asm`, `compiler/backend/x86_64_backend.cpp`) covers
 a growing subset of the C backend:
 
-- Supported: integer types, `bool`, `char`, `unit`; `str` parameters, returns,
-  arguments and printing; floats (`f32`/`f64`) for constants, arithmetic,
+- Supported: integer types, `bool`, `char`, `unit`; `str` values (locals,
+  constants, copying, parameters, returns, arguments, printing and `==`/`!=`
+  equality via `memcmp`); floats (`f32`/`f64`) for constants, arithmetic,
   comparisons, unary negation, casts, parameters, returns, calls and printing;
   arithmetic/bitwise/comparison operators, casts, compound assignment,
   `println`, control flow, direct and `extern "C"` calls (up to six integer/str
@@ -59,11 +60,12 @@ a growing subset of the C backend:
   enum tags, Option/Result constructors and checks, and byte-exact aggregate
   copies between locals.
 - Not yet supported: by-value aggregate arguments and returns, regions,
-  concurrency (tasks, channels, atomics, spawn), `str` equality, global
-  constants, and more than six integer/str arguments. Unsupported programs fail
-  with a codegen diagnostic instead of miscompiling.
+  concurrency (tasks, channels, atomics, spawn), global constants, and more
+  than six integer/str arguments. Unsupported programs fail with a codegen
+  diagnostic instead of miscompiling.
 - Verified by differential tests against the C backend for `hello`,
-  `arith_control`, floats and `str` parameters/returns (`tests/run_tests.sh`).
+  `arith_control`, floats and `str` values/equality/calls
+  (`tests/run_tests.sh`).
 
 ## Platform and environment
 

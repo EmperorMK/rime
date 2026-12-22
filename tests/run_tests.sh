@@ -400,16 +400,22 @@ fn greet(s: str) -> str {
     return "from native"
 }
 pub fn main() -> i32 {
-    println(greet("hello str"))
+    let x: str = "hello str"
+    if x == "hello str" {
+        println(greet(x))
+    }
+    if x != "other" {
+        println("ne")
+    }
     return 0
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/strs.rime" > "$TMP_P7/strs.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/strs.s" -o "$TMP_P7/strs_native" 2>/dev/null \
    && [ "$("$TMP_P7/strs_native")" = "$("$RIME" run "$TMP_P7/strs.rime")" ]; then
-    pass "native str params and returns match C backend"
+    pass "native str values, equality and calls match C backend"
 else
-    fail "native str params and returns match C backend"
+    fail "native str values, equality and calls match C backend"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

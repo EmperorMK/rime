@@ -383,7 +383,28 @@ private:
                 return eval_operand(rv.a);
             case MirRvalueKind::Binary: {
                 if (rv.a.type_id == sem_.str_type()) {
-                    return fail("native backend: str comparison is not supported yet");
+                    if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne)
+                        return fail("native backend: only str equality is supported");
+                    if (!eval_operand(rv.a)) return false;
+                    text_ << "    movq %rax, %r10\n";
+                    text_ << "    movq %rdx, %r11\n";
+                    if (!eval_operand(rv.b)) return false;
+                    const std::string ne_lbl = ".Lstrne" + std::to_string(local_label_++);
+                    const std::string end_lbl = ".Lstreq" + std::to_string(local_label_++);
+                    text_ << "    cmpq %rdx, %r11\n";
+                    text_ << "    jne " << ne_lbl << "\n";
+                    text_ << "    movq %r10, %rdi\n";
+                    text_ << "    movq %rax, %rsi\n";
+                    text_ << "    call memcmp@PLT\n";
+                    text_ << "    testl %eax, %eax\n";
+                    text_ << "    sete %al\n";
+                    text_ << "    movzbl %al, %eax\n";
+                    text_ << "    jmp " << end_lbl << "\n";
+                    text_ << ne_lbl << ":\n";
+                    text_ << "    xorl %eax, %eax\n";
+                    text_ << end_lbl << ":\n";
+                    if (rv.bin_op == BinOp::Ne) text_ << "    xorl $1, %eax\n";
+                    return true;
                 }
                 const TypeKind opk = kind(rv.a.type_id);
                 if (!eval_operand(rv.a)) return false;
@@ -447,9 +468,12 @@ private:
                 }
                 return true;
             }
-            case MirConstKind::Str:
-                text_ << "    leaq " << str_label_for(c.text) << "(%rip), %rax\n";
+            case MirConstKind::Str: {
+                std::string lbl = str_label_for(c.text);
+                text_ << "    leaq " << lbl << "(%rip), %rax\n";
+                text_ << "    movq $" << lbl << "_len, %rdx\n";
                 return true;
+            }
             default:
                 return fail("native backend: unsupported constant");
         }
@@ -503,7 +527,9 @@ private:
         if (!resolve_place(p, off, t, via_ptr)) return false;
         TypeKind k = kind(t);
         if (k == TypeKind::Str) {
-            return fail("native backend: str values are only supported in print");
+            text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
+            text_ << "    movq " << mem_at(off + 8, via_ptr) << ", %rdx\n";
+            return true;
         }
         if (is_float(k)) {
             text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " "
@@ -528,7 +554,12 @@ private:
                   << mem_at(off, via_ptr) << "\n";
             return true;
         }
-        if (k == TypeKind::Str || (!is_integer(k) && k != TypeKind::Unit)) {
+        if (k == TypeKind::Str) {
+            text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
+            text_ << "    movq %rdx, " << mem_at(off + 8, via_ptr) << "\n";
+            return true;
+        }
+        if (!is_integer(k) && k != TypeKind::Unit) {
             return fail("native backend: aggregate value store is not supported yet");
         }
         text_ << "    movq %rax, " << mem_at(off, via_ptr) << "\n";
@@ -943,6 +974,7 @@ private:
     std::vector<int> slot_;
     int scratch_ = 0;
     int frame_ = 0;
+    size_t local_label_ = 0;
     bool ok_ = true;
     std::string error_;
 };
