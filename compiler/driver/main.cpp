@@ -231,6 +231,7 @@ int main(int argc, char** argv) {
     }
     std::string cache_bin;
     std::string cache_hash_file;
+    std::string cache_dir;
     if (manifest.found) {
         fs::path mdir(manifest.dir);
         input_path = (mdir / manifest.entry).string();
@@ -241,6 +242,7 @@ int main(int argc, char** argv) {
         fs::path target_dir = mdir / "target";
         cache_bin = (target_dir / manifest.name).string();
         cache_hash_file = (target_dir / (manifest.name + ".hash")).string();
+        cache_dir = (target_dir / (manifest.name + ".objs")).string();
         if (out_path.empty()) out_path = cache_bin;
     } else if (out_path.empty()) {
         if (library_static) out_path = "librime.a";
@@ -295,7 +297,7 @@ int main(int argc, char** argv) {
     std::string build_hash;
     if (manifest.found && (cmd == "build" || cmd == "run") && !legacy_c99 &&
         !library_static && !library_shared) {
-        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|v=0.7.0";
+        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc + "|v=0.7.0";
         for (const std::string& mf : module_files) {
             std::string mtext;
             if (read_file(mf, mtext)) key += "|m=" + mf + ":" + mtext;
@@ -397,7 +399,17 @@ int main(int argc, char** argv) {
     }
 
     const bool emit_asm = (cmd == "--emit-asm");
+    // Manifest builds are compiled function-by-function so unchanged functions
+    // can reuse cached object files (link-only incremental rebuilds). This only
+    // pays off with a low-startup C compiler such as tcc; with gcc, per-unit
+    // startup costs more than a single-TU compile. RIME_FN_CACHE=1 forces it.
+    const char* fn_cache_env = std::getenv("RIME_FN_CACHE");
+    const bool fast_cc = cc.find("tcc") != std::string::npos;
+    const bool use_split = manifest.found && !legacy_c99 && !library_static &&
+                             !library_shared && (cmd == "build" || cmd == "run") && !emit_asm &&
+                             (fast_cc || (fn_cache_env && std::string(fn_cache_env) == "1"));
     rime::CodegenOutput cg;
+    rime::MirC99Split split;
     if (emit_asm) {
         rime::X86_64Backend backend;
         cg = backend.emit_mir(mir, sem, profile);
@@ -409,6 +421,7 @@ int main(int argc, char** argv) {
         rime::MirC99Backend backend;
         backend.library_mode = library_static || library_shared;
         cg = backend.emit_mir(mir, sem, profile);
+        if (use_split) split = backend.emit_split(mir, sem);
     }
     auto t7 = Clock::now();
 
@@ -476,6 +489,55 @@ int main(int argc, char** argv) {
                              " -fPIC -shared " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
+    } else if (use_split && !split.units.empty()) {
+        std::error_code ec;
+        fs::create_directories(cache_dir, ec);
+        const std::string unit_key = "|cc=" + cc + "|opt=" + opt_flag + "|pthread=" + pthread_flag;
+        std::vector<std::string> objs;
+        int hits = 0;
+        int misses = 0;
+        for (size_t i = 0; i < split.units.size(); ++i) {
+            const std::string& unit_src = split.units[i].source;
+            std::string unit_hash = rime::hash_hex(rime::hash_bytes(unit_src + unit_key));
+            fs::path obj_path = fs::path(cache_dir) / (unit_hash + ".o");
+            objs.push_back(obj_path.string());
+            if (fs::exists(obj_path)) {
+                ++hits;
+                continue;
+            }
+            ++misses;
+            fs::path unit_c = work_dir / ("unit_" + std::to_string(i) + ".c");
+            if (!write_file(unit_c.string(), unit_src)) {
+                std::cerr << "error: failed to write intermediate C file\n";
+                rc = 1;
+                break;
+            }
+            std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag +
+                                  " -c " + shell_quote(unit_c.string()) + " -o " +
+                                  shell_quote(obj_path.string());
+            rc = std::system(cc_cmd.c_str());
+            if (rc != 0) break;
+        }
+        if (rc == 0) {
+            std::string link_cmd = shell_quote(cc) + " " + opt_flag + " -o " +
+                                    shell_quote(bin_path.string());
+            for (const auto& o : objs) link_cmd += " " + shell_quote(o);
+            link_cmd += pthread_flag + link_flags;
+            rc = std::system(link_cmd.c_str());
+        }
+        if (rc == 0) {
+            for (const auto& entry : fs::directory_iterator(cache_dir, ec)) {
+                if (entry.path().extension() != ".o") continue;
+                bool used = false;
+                for (const auto& o : objs) {
+                    if (entry.path().string() == o) { used = true; break; }
+                }
+                if (!used) fs::remove(entry.path(), ec);
+            }
+        }
+        if (show_stats) {
+            std::cerr << "cache: functions " << hits << " hit, " << misses << " miss\n";
+        }
     } else {
         std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag + " " +
                              shell_quote(c_path.string()) + " -o " + shell_quote(bin_path.string()) +

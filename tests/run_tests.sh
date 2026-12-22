@@ -161,6 +161,15 @@ trap 'rm -rf "$TMP_P7"' EXIT
     && [[ "$CACHE_OUT" == *"cache: hit"* ]] \
     && pass "tooling build cache hit" || fail "tooling build cache hit got [$CACHE_OUT]"
 
+# Function-granular object cache (RIME_FN_CACHE=1 forces it with gcc; tcc enables it by default).
+"$RIME" init "$TMP_P7/fnapp" >/dev/null \
+    && RIME_FN_CACHE=1 "$RIME" build "$TMP_P7/fnapp" --stats >/dev/null 2>&1 \
+    && perl -pi -e 's/hello from fnapp/hello from fn cache/' "$TMP_P7/fnapp/src/main.rime" \
+    && FN_OUT="$(RIME_FN_CACHE=1 "$RIME" build "$TMP_P7/fnapp" --stats 2>&1)" \
+    && [[ "$FN_OUT" == *"cache: functions"*"hit"* ]] \
+    && [[ "$("$RIME" run "$TMP_P7/fnapp")" == "hello from fn cache" ]] \
+    && pass "tooling function-granular cache" || fail "tooling function-granular cache got [$FN_OUT]"
+
 RUN_APP="$("$RIME" run "$TMP_P7/app" 2>&1)"
 [[ "$RUN_APP" == "hello from app" ]] \
     && pass "tooling manifest run" || fail "tooling manifest run got [$RUN_APP]"
