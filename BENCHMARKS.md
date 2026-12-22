@@ -137,3 +137,17 @@ python3 benchmarks/run_benchmarks.py --runs 5 --json /tmp/rime_bench.json
 
 The driver builds every workload in every available language, verifies outputs
 match, and prints these Markdown tables.
+
+## Integration-corpus run (2026-12-22, after the driver change)
+
+Measured with `python3 benchmarks/run_benchmarks.py --runs 3` over the 14
+programs in `tests/integration` (medians of 3 runs):
+
+- Median `rime build`: **46.6 ms**
+- Median gcc step on the emitted C: **38.6 ms**
+- Median Rime-only share: **8.0 ms** (process start, driver I/O and the
+  frontend; the frontend phases themselves are 0.1-0.4 ms)
+
+Per-program peaks: build RSS 23.8-32.9 MB. This confirms that the bootstrap C
+compiler dominates build time and that Rime's own compilation cost is a small
+fraction of a build.

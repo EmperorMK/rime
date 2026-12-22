@@ -254,7 +254,7 @@ int main(int argc, char** argv) {
 
     using Clock = std::chrono::steady_clock;
     auto t0 = Clock::now();
-    rime::SourceFile src(input_path, text);
+    rime::SourceFile src(input_path, std::move(text));
     rime::Diagnostics diags;
     rime::Lexer lexer(src, diags);
     auto tokens = lexer.tokenize();
@@ -293,7 +293,7 @@ int main(int argc, char** argv) {
     std::string build_hash;
     if (manifest.found && (cmd == "build" || cmd == "run") && !legacy_c99 &&
         !library_static && !library_shared) {
-        std::string key = text + "|p=" + std::to_string(static_cast<int>(profile)) + "|v=0.7.0";
+        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|v=0.7.0";
         for (const std::string& mf : module_files) {
             std::string mtext;
             if (read_file(mf, mtext)) key += "|m=" + mf + ":" + mtext;
