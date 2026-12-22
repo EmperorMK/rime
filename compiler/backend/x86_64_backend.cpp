@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <sstream>
 #include <string>
@@ -35,6 +36,8 @@ bool is_signed(TypeKind k) {
             return false;
     }
 }
+
+bool is_float(TypeKind k) { return k == TypeKind::F32 || k == TypeKind::F64; }
 
 struct Layout {
     uint32_t size = 0;
@@ -229,8 +232,8 @@ private:
             off -= sz;
             slot_[loc.id] = off;
         }
-        // 48 bytes of call scratch keeps argument staging simple and aligned.
-        scratch_ = off - 48;
+        // 112 bytes of call scratch: 6 integer/str register slots plus 8 float slots.
+        scratch_ = off - 112;
         off = scratch_;
         frame_ = ((-off) + 15) / 16 * 16;
     }
@@ -242,8 +245,19 @@ private:
         text_ << "    movq %rsp, %rbp\n";
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
         size_t reg = 0;
+        size_t xreg = 0;
         for (LocalId lid : fn_.param_locals) {
             TypeKind k = kind(fn_.locals[lid].type_id);
+            if (is_float(k)) {
+                if (xreg >= 8) {
+                    fail("native backend: too many float parameters");
+                    return;
+                }
+                text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm" << xreg
+                      << ", " << mem(slot_[lid]) << "\n";
+                ++xreg;
+                continue;
+            }
             if (k == TypeKind::Str) {
                 if (reg + 2 > 6) {
                     fail("native backend: too many parameters");
@@ -287,7 +301,7 @@ private:
                     int soff = 0; TypeId stype = 0; bool sptr = false;
                     if (!resolve_place(st.rhs.a.place, soff, stype, sptr)) return false;
                     TypeKind sk = kind(stype);
-                    if (!is_integer(sk) && sk != TypeKind::Unit && sk != TypeKind::Str) {
+                    if (!is_integer(sk) && !is_float(sk) && sk != TypeKind::Unit && sk != TypeKind::Str) {
                         int doff = 0; TypeId dtype = 0; bool dptr = false;
                         if (!resolve_place(st.lhs, doff, dtype, dptr)) return false;
                         const int size = static_cast<int>(layouts_.of(stype).size);
@@ -341,7 +355,8 @@ private:
             }
             case MirStmtKind::CompoundAssign: {
                 if (!load_place(st.lhs)) return false;
-                text_ << "    movq %rax, %r10\n";
+                if (is_float(kind(st.op.type_id))) text_ << "    movaps %xmm0, %xmm1\n";
+                else text_ << "    movq %rax, %r10\n";
                 if (!eval_operand(st.op)) return false;
                 BinOp op = st.compound_op;
                 switch (op) {
@@ -370,18 +385,20 @@ private:
                 if (rv.a.type_id == sem_.str_type()) {
                     return fail("native backend: str comparison is not supported yet");
                 }
+                const TypeKind opk = kind(rv.a.type_id);
                 if (!eval_operand(rv.a)) return false;
-                text_ << "    movq %rax, %r10\n";
+                if (is_float(opk)) text_ << "    movaps %xmm0, %xmm1\n";
+                else text_ << "    movq %rax, %r10\n";
                 if (!eval_operand(rv.b)) return false;
-                return emit_binop(rv.bin_op, kind(rv.type_id));
+                return emit_binop(rv.bin_op, opk);
             }
             case MirRvalueKind::Unary: {
                 if (!eval_operand(rv.a)) return false;
-                return emit_unop(rv.un_op);
+                return emit_unop(rv.un_op, kind(rv.a.type_id));
             }
             case MirRvalueKind::Cast: {
                 if (!eval_operand(rv.a)) return false;
-                return emit_cast(kind(rv.type_id));
+                return emit_cast(kind(rv.a.type_id), kind(rv.type_id));
             }
             default:
                 return fail("native backend: unsupported rvalue");
@@ -413,6 +430,23 @@ private:
             case MirConstKind::Char:
                 text_ << "    movabsq $" << c.int_val << ", %rax\n";
                 return true;
+            case MirConstKind::Float: {
+                if (kind(c.type_id) == TypeKind::F32) {
+                    float f = static_cast<float>(c.float_val);
+                    uint32_t bits = 0;
+                    std::memcpy(&bits, &f, sizeof(bits));
+                    text_ << "    movl $" << bits << ", %eax\n";
+                    text_ << "    movd %eax, %xmm0\n";
+                } else {
+                    uint64_t bits = 0;
+                    std::memcpy(&bits, &c.float_val, sizeof(bits));
+                    std::ostringstream ss;
+                    ss << "0x" << std::hex << bits;
+                    text_ << "    movabsq $" << ss.str() << ", %rax\n";
+                    text_ << "    movq %rax, %xmm0\n";
+                }
+                return true;
+            }
             case MirConstKind::Str:
                 text_ << "    leaq " << str_label_for(c.text) << "(%rip), %rax\n";
                 return true;
@@ -471,6 +505,11 @@ private:
         if (k == TypeKind::Str) {
             return fail("native backend: str values are only supported in print");
         }
+        if (is_float(k)) {
+            text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " "
+                  << mem_at(off, via_ptr) << ", %xmm0\n";
+            return true;
+        }
         if (!is_integer(k) && k != TypeKind::Unit) {
             return fail("native backend: aggregate value load is not supported yet");
         }
@@ -484,6 +523,11 @@ private:
         bool via_ptr = false;
         if (!resolve_place(lhs, off, t, via_ptr)) return false;
         TypeKind k = kind(t);
+        if (is_float(k)) {
+            text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                  << mem_at(off, via_ptr) << "\n";
+            return true;
+        }
         if (k == TypeKind::Str || (!is_integer(k) && k != TypeKind::Unit)) {
             return fail("native backend: aggregate value store is not supported yet");
         }
@@ -559,7 +603,52 @@ private:
         }
     }
 
+    bool emit_float_binop(BinOp op, TypeKind k) {
+        const char* sfx = (k == TypeKind::F32) ? "ss" : "sd";
+        switch (op) {
+            case BinOp::Add:
+                text_ << "    add" << sfx << " %xmm1, %xmm0\n";
+                return true;
+            case BinOp::Mul:
+                text_ << "    mul" << sfx << " %xmm1, %xmm0\n";
+                return true;
+            case BinOp::Sub:
+                text_ << "    sub" << sfx << " %xmm0, %xmm1\n    movaps %xmm1, %xmm0\n";
+                return true;
+            case BinOp::Div:
+                text_ << "    div" << sfx << " %xmm0, %xmm1\n    movaps %xmm1, %xmm0\n";
+                return true;
+            case BinOp::Eq:
+                text_ << "    ucomi" << sfx << " %xmm0, %xmm1\n";
+                text_ << "    sete %al\n    setnp %cl\n    andb %cl, %al\n    movzbl %al, %eax\n";
+                return true;
+            case BinOp::Ne:
+                text_ << "    ucomi" << sfx << " %xmm0, %xmm1\n";
+                text_ << "    setne %al\n    setp %cl\n    orb %cl, %al\n    movzbl %al, %eax\n";
+                return true;
+            case BinOp::Gt:
+                text_ << "    ucomi" << sfx << " %xmm0, %xmm1\n";
+                text_ << "    seta %al\n    movzbl %al, %eax\n";
+                return true;
+            case BinOp::Ge:
+                text_ << "    ucomi" << sfx << " %xmm0, %xmm1\n";
+                text_ << "    setae %al\n    movzbl %al, %eax\n";
+                return true;
+            case BinOp::Lt:
+                text_ << "    ucomi" << sfx << " %xmm1, %xmm0\n";
+                text_ << "    seta %al\n    movzbl %al, %eax\n";
+                return true;
+            case BinOp::Le:
+                text_ << "    ucomi" << sfx << " %xmm1, %xmm0\n";
+                text_ << "    setae %al\n    movzbl %al, %eax\n";
+                return true;
+            default:
+                return fail("native backend: unsupported float binary operator");
+        }
+    }
+
     bool emit_binop(BinOp op, TypeKind k) {
+        if (is_float(k)) return emit_float_binop(op, k);
         const bool sgn = is_signed(k);
         switch (op) {
             case BinOp::Add:
@@ -612,7 +701,20 @@ private:
         }
     }
 
-    bool emit_unop(UnOp op) {
+    bool emit_unop(UnOp op, TypeKind k) {
+        if (is_float(k)) {
+            if (op != UnOp::Neg) return fail("native backend: unsupported float unary operator");
+            if (k == TypeKind::F32) {
+                text_ << "    movl $0x80000000, %eax\n";
+                text_ << "    movd %eax, %xmm1\n";
+                text_ << "    xorps %xmm1, %xmm0\n";
+            } else {
+                text_ << "    movabsq $0x8000000000000000, %rax\n";
+                text_ << "    movq %rax, %xmm1\n";
+                text_ << "    xorpd %xmm1, %xmm0\n";
+            }
+            return true;
+        }
         switch (op) {
             case UnOp::Neg:
                 text_ << "    negq %rax\n";
@@ -627,7 +729,21 @@ private:
         return fail("native backend: unknown unary operator");
     }
 
-    bool emit_cast(TypeKind target) {
+    bool emit_cast(TypeKind from, TypeKind target) {
+        if (target == TypeKind::F32) {
+            if (from == TypeKind::F32) return true;
+            if (from == TypeKind::F64) { text_ << "    cvtsd2ss %xmm0, %xmm0\n"; return true; }
+            if (is_integer(from)) { text_ << "    cvtsi2ssq %rax, %xmm0\n"; return true; }
+            return fail("native backend: unsupported cast to f32");
+        }
+        if (target == TypeKind::F64) {
+            if (from == TypeKind::F64) return true;
+            if (from == TypeKind::F32) { text_ << "    cvtss2sd %xmm0, %xmm0\n"; return true; }
+            if (is_integer(from)) { text_ << "    cvtsi2sdq %rax, %xmm0\n"; return true; }
+            return fail("native backend: unsupported cast to f64");
+        }
+        if (from == TypeKind::F32) text_ << "    cvttss2siq %xmm0, %rax\n";
+        else if (from == TypeKind::F64) text_ << "    cvttsd2siq %xmm0, %rax\n";
         switch (target) {
             case TypeKind::I8: text_ << "    movsbq %al, %rax\n"; return true;
             case TypeKind::I16: text_ << "    movswq %ax, %rax\n"; return true;
@@ -673,6 +789,13 @@ private:
                 return true;
             }
             return fail("native backend: unsupported str print operand");
+        }
+        if (is_float(k)) {
+            if (!eval_operand(st.op)) return false;
+            if (k == TypeKind::F32) text_ << "    cvtss2sd %xmm0, %xmm0\n";
+            text_ << "    leaq " << (st.newline ? ".Lfmt_g_nl" : ".Lfmt_g") << "(%rip), %rdi\n";
+            text_ << "    movl $1, %eax\n    call printf@PLT\n";
+            return true;
         }
         if (!eval_operand(st.op)) return false;
         if (k == TypeKind::Bool) {
@@ -731,9 +854,20 @@ private:
                 text_ << "    jmp " << ret_label() << "\n";
                 return true;
             case MirTermKind::Call: {
-                int total = 0;
+                struct StagedFloat { int kind; int off; int reg; };  // kind: 1 = f32, 2 = f64
+                std::vector<StagedFloat> floats;
+                int total = 0;    // integer register slots (str takes 2)
+                int ftotal = 0;   // xmm register slots
                 for (const MirOperand& arg : t.args) {
-                    if (kind(arg.type_id) == TypeKind::Str) {
+                    TypeKind ak = kind(arg.type_id);
+                    if (is_float(ak)) {
+                        if (!eval_operand(arg)) return false;
+                        int soff = scratch_ + (6 + ftotal) * 8;
+                        text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                              << mem(soff) << "\n";
+                        floats.push_back({ak == TypeKind::F32 ? 1 : 2, soff, ftotal});
+                        ++ftotal;
+                    } else if (ak == TypeKind::Str) {
                         if (arg.kind == MirOperandKind::Const && arg.constant.kind == MirConstKind::Str) {
                             std::string lbl = str_label_for(arg.constant.text);
                             text_ << "    leaq " << lbl << "(%rip), %rax\n";
@@ -756,16 +890,27 @@ private:
                     }
                 }
                 if (total > 6) return fail("native backend: more than 6 call arguments");
+                if (ftotal > 8) return fail("native backend: more than 8 float call arguments");
                 for (int i = 0; i < total; ++i)
                     text_ << "    movq " << mem(scratch_ + i * 8) << ", " << kArgRegs64[i] << "\n";
+                for (const StagedFloat& fa : floats)
+                    text_ << "    mov" << (fa.kind == 1 ? "ss" : "sd") << " " << mem(fa.off)
+                          << ", %xmm" << fa.reg << "\n";
                 const FnSig& sig = sem_.functions[t.fn_idx];
+                if (sig.is_extern) text_ << "    movl $" << ftotal << ", %eax\n";
                 text_ << "    call " << sig.c_name << (sig.is_extern ? "@PLT" : "") << "\n";
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
-                    text_ << "    movq %rax, " << mem(slot_[t.call_dest.local]) << "\n";
-                    if (kind(fn_.locals[t.call_dest.local].type_id) == TypeKind::Str)
-                        text_ << "    movq %rdx, " << mem(slot_[t.call_dest.local] + 8) << "\n";
+                    TypeKind rk = kind(fn_.locals[t.call_dest.local].type_id);
+                    if (is_float(rk)) {
+                        text_ << "    mov" << (rk == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                              << mem(slot_[t.call_dest.local]) << "\n";
+                    } else {
+                        text_ << "    movq %rax, " << mem(slot_[t.call_dest.local]) << "\n";
+                        if (rk == TypeKind::Str)
+                            text_ << "    movq %rdx, " << mem(slot_[t.call_dest.local] + 8) << "\n";
+                    }
                 }
                 if (t.target != kInvalidMirId) text_ << "    jmp " << bb_label(t.target) << "\n";
                 return true;
@@ -845,6 +990,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << ".Lfmt_s_nl: .string \"%s\\n\"\n";
     text << ".Lfmt_c: .string \"%c\"\n";
     text << ".Lfmt_c_nl: .string \"%c\\n\"\n";
+    text << ".Lfmt_g: .string \"%g\"\n";
+    text << ".Lfmt_g_nl: .string \"%g\\n\"\n";
     text << ".Ltrue: .string \"true\"\n";
     text << ".Lfalse: .string \"false\"\n";
     text << rodata.str();

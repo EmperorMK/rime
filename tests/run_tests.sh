@@ -366,6 +366,51 @@ if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2
 else
     fail "native arith_control matches C backend"
 fi
+cat > "$TMP_P7/floats.rime" <<'EOF'
+fn half(x: f64) -> f64 {
+    return x / 2.0
+}
+fn mix(a: i64, b: f64) -> f64 {
+    return (a as f64) * b
+}
+pub fn main() -> i32 {
+    let a: f64 = 1.5
+    let b: f64 = half(a) + 2.25
+    println(b)
+    println(mix(4, 1.25))
+    let c: f32 = 0.25
+    println(c + 2.0)
+    println(-b)
+    if b > 2.0 {
+        println("gt")
+    }
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/floats.rime" > "$TMP_P7/floats.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/floats.s" -o "$TMP_P7/floats_native" 2>/dev/null \
+   && [ "$("$TMP_P7/floats_native")" = "$("$RIME" run "$TMP_P7/floats.rime")" ]; then
+    pass "native floats match C backend"
+else
+    fail "native floats match C backend"
+fi
+cat > "$TMP_P7/strs.rime" <<'EOF'
+fn greet(s: str) -> str {
+    println(s)
+    return "from native"
+}
+pub fn main() -> i32 {
+    println(greet("hello str"))
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/strs.rime" > "$TMP_P7/strs.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/strs.s" -o "$TMP_P7/strs_native" 2>/dev/null \
+   && [ "$("$TMP_P7/strs_native")" = "$("$RIME" run "$TMP_P7/strs.rime")" ]; then
+    pass "native str params and returns match C backend"
+else
+    fail "native str params and returns match C backend"
+fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

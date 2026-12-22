@@ -45,19 +45,25 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 
 ## Native x86-64 backend (Phase 9, in progress)
 
-The native backend (`--emit-asm`, `compiler/backend/x86_64_backend.cpp`) is a
-scalar subset of the C backend:
+The native backend (`--emit-asm`, `compiler/backend/x86_64_backend.cpp`) covers
+a growing subset of the C backend:
 
-- Supported: integer types, `bool`, `char`, `unit`, `str` printing, constants,
-  arithmetic/bitwise/comparison operators, unary operators, casts, compound
-  assignment, `println`, control flow, direct and `extern "C"` calls (up to six
-  scalar arguments), and a `main` wrapper.
-- Not yet supported: place projections (fields, enum payloads, derefs),
-  aggregates (structs, enums, `Option`, `Result`), floats, regions, concurrency,
-  `str` parameters, and more than six arguments. Unsupported programs fail with
-  a codegen diagnostic instead of miscompiling.
-- Verified by differential tests against the C backend for `hello` and
-  `arith_control` (`tests/run_tests.sh`).
+- Supported: integer types, `bool`, `char`, `unit`; `str` parameters, returns,
+  arguments and printing; floats (`f32`/`f64`) for constants, arithmetic,
+  comparisons, unary negation, casts, parameters, returns, calls and printing;
+  arithmetic/bitwise/comparison operators, casts, compound assignment,
+  `println`, control flow, direct and `extern "C"` calls (up to six integer/str
+  argument slots and up to eight float arguments), and a `main` wrapper.
+- Local aggregates: structs, enums, `Option` and `Result` with the same layout
+  as the C backend, field/Option/Result/enum-payload projections, literals,
+  enum tags, Option/Result constructors and checks, and byte-exact aggregate
+  copies between locals.
+- Not yet supported: by-value aggregate arguments and returns, regions,
+  concurrency (tasks, channels, atomics, spawn), `str` equality, global
+  constants, and more than six integer/str arguments. Unsupported programs fail
+  with a codegen diagnostic instead of miscompiling.
+- Verified by differential tests against the C backend for `hello`,
+  `arith_control`, floats and `str` parameters/returns (`tests/run_tests.sh`).
 
 ## Platform and environment
 
