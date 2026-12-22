@@ -43,10 +43,10 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 - Spans are 32-bit, so individual source files are effectively limited to
   4 GiB.
 
-## Native x86-64 backend (Phase 9, in progress)
+## Native x86-64 backend (Phase 9)
 
-The native backend (`--emit-asm`, `compiler/backend/x86_64_backend.cpp`) covers
-a growing subset of the C backend:
+The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
+`compiler/backend/x86_64_backend.cpp`) covers a growing subset of the C backend:
 
 - Supported: integer types, `bool`, `char`, `unit`; `str` values (locals,
   constants, copying, parameters, returns, arguments, printing and `==`/`!=`
@@ -82,13 +82,21 @@ a growing subset of the C backend:
   (`pthread_t` 8, `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Not yet supported: advanced spawn/channel payload shapes listed above.
   Unsupported programs fail with a codegen diagnostic instead of miscompiling.
+- Driver integration: `rime build`/`rime run --native` emits x86-64 assembly and
+  invokes the C compiler only as assembler/linker (no C compilation step).
+  `--native` cannot be combined with `--legacy-c99`, `--lib` or `--shared`.
+  Measured on this container (7 runs, indicative): `rime run
+  tests/integration/arith_control.rime` median 31.00 ms with `--native` vs
+  57.98 ms with the C99 path.
 - Verified by differential tests against the C backend in `tests/run_tests.sh`
   (`hello`, `arith_control`, `adts_match`, `structs_enums`, `generics_traits`,
   `option_result_try`, `modules_stdlib`, `ownership_disjoint`, `regions_drop`,
   `channel_atomic`, `scope_spawn`, floats, `str` values/equality/calls, stack
   arguments, struct arguments and returns, large aggregate arguments and
-  returns, `inout`, float and str aggregate fields). All 14
-  `tests/integration/*.rime` programs match the C backend through `--emit-asm`.
+  returns, `inout`, float and str aggregate fields, plus driver-level checks
+  for `rime run --native` and `rime build --native`). All 14
+  `tests/integration/*.rime` programs match the C backend through both
+  `--emit-asm` and `rime run --native`.
 
 ## Platform and environment
 

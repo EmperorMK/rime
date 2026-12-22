@@ -605,5 +605,41 @@ else
     fail "native aggregate fields of float and str match C backend"
 fi
 
+echo "=== Native backend driver checks ==="
+if [ "$("$RIME" run tests/integration/arith_control.rime --native)" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then
+    pass "native driver run matches C backend"
+else
+    fail "native driver run matches C backend"
+fi
+if "$RIME" build tests/integration/channel_atomic.rime --native -o "$TMP_P7/native_bin" 2>/dev/null \
+   && [ "$("$TMP_P7/native_bin")" = "$("$RIME" run tests/integration/channel_atomic.rime)" ]; then
+    pass "native driver build produces matching binary"
+else
+    fail "native driver build produces matching binary"
+fi
+native_drv_ok=1
+for f in tests/integration/*.rime; do
+    if [ "$("$RIME" run "$f" --native)" != "$("$RIME" run "$f")" ]; then
+        native_drv_ok=0
+        break
+    fi
+done
+if [ "$native_drv_ok" -eq 1 ]; then
+    pass "native driver run matches C backend on all integration programs"
+else
+    fail "native driver run matches C backend on all integration programs"
+fi
+if "$RIME" run tests/integration/hello.rime --native --stats 2>"$TMP_P7/native_stats.txt" >/dev/null \
+   && grep -q '^stats: ' "$TMP_P7/native_stats.txt"; then
+    pass "native driver prints stats"
+else
+    fail "native driver prints stats"
+fi
+if "$RIME" build tests/integration/hello.rime --native --lib 2>/dev/null; then
+    fail "native driver rejects library mode"
+else
+    pass "native driver rejects library mode"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

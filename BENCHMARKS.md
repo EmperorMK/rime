@@ -189,3 +189,28 @@ Per-unit compiler startup and the link step dominate, so incremental builds are
 not faster than a single-TU compile of this size, and cold builds are 10-20x
 slower. It therefore stays opt-in. A real win needs in-process code generation
 (the native backend) or much larger functions.
+
+## Native backend driver (`--native`, 2026-12-22)
+
+`rime build`/`rime run --native` emits x86-64 assembly from MIR and invokes the
+C compiler only to assemble and link the `.s` file (no C compilation step).
+Differential output against the C backend matches on all 14
+`tests/integration/*.rime` programs.
+
+Measured on this container (Debian 13, 2-CPU cgroup, AMD EPYC 9655P, gcc
+14.2.0; 7 runs, median and min, wall clock, indicative only):
+
+| Command | Median | Min |
+| :--- | ---: | ---: |
+| `rime run tests/integration/arith_control.rime --native` | 31.00 ms | 28.70 ms |
+| `rime run tests/integration/arith_control.rime` (C99 + gcc) | 57.98 ms | 49.26 ms |
+
+Earlier stage measurements on the same container (medians): Rime frontend +
+MIR + codegen (`--emit-asm`) 3.35 ms, `gcc out.s -o bin` 24.34 ms, `as` + `ld`
+20.58 ms (of which `ld` 19.65 ms), `gcc out.c -o bin` 65.39 ms.
+
+Honest conclusion: the native path roughly halves end-to-end build time for a
+small program; the remaining cost is the assembler/linker (`ld` alone ~20 ms).
+The native backend is correctness-first stack-slot codegen (no register
+allocator), so its generated code is not yet benchmarked for runtime speed
+against gcc -O3 output; the C backend remains the runtime-performance default.

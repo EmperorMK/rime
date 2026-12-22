@@ -78,5 +78,10 @@ memory is ~5x lower than Rust.
    vs single-TU 8-12 ms (tcc) / 42-55 ms (gcc); cold split builds are 10-20x
    slower, so it stays opt-in until the native backend removes the subprocess
    cost (see `BENCHMARKS.md`).
-3. Native Dev backend behind `MirBackend`.
-4. Parallel module pipeline.
+3. Native Dev backend behind `MirBackend` - emitted as x86-64 assembly and
+   wired into the driver as `--emit-asm` and `rime build`/`rime run --native`
+   (the C compiler is used only as assembler/linker). All 14 integration
+   programs match the C backend; measured on this container: `rime run
+   tests/integration/arith_control.rime` median 31.00 ms with `--native` vs
+   57.98 ms with the C99 path (7 runs, indicative).
+4. Parallel module pipeline (deferred: frontend is <1 ms vs ~48.55 ms C compile).

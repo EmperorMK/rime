@@ -58,9 +58,9 @@ void print_usage() {
     std::cerr << "rime 0.8.0-alpha (Phase 8 modules + C ABI interop + tooling + MIR + ISO C99)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
-              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--stats] [--legacy-c99]\n"
+              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--stats] [--legacy-c99] [--native]\n"
               << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
-              << "  rime run   [file.rime|dir] [--dev|--release] [--stats] [--legacy-c99] [--link <lib>]\n"
+              << "  rime run   [file.rime|dir] [--dev|--release] [--stats] [--legacy-c99] [--native] [--link <lib>]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
@@ -167,6 +167,7 @@ int main(int argc, char** argv) {
     bool profile_explicit = false;
     bool show_stats = false;
     bool legacy_c99 = false;
+    bool native_backend = false;
     bool library_static = false;
     bool library_shared = false;
     const char* env_cc = std::getenv("CC");
@@ -199,6 +200,8 @@ int main(int argc, char** argv) {
             show_stats = true;
         } else if (a == "--legacy-c99") {
             legacy_c99 = true;
+        } else if (a == "--native") {
+            native_backend = true;
         } else if (a == "--lib") {
             library_static = true;
         } else if (a == "--shared") {
@@ -219,6 +222,14 @@ int main(int argc, char** argv) {
     }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";
+        return 1;
+    }
+    if (native_backend && (legacy_c99 || library_static || library_shared)) {
+        std::cerr << "error: --native cannot be combined with --legacy-c99, --lib or --shared\n";
+        return 1;
+    }
+    if (native_backend && cmd != "build" && cmd != "run" && cmd != "--emit-asm") {
+        std::cerr << "error: --native is only valid with build, run or --emit-asm\n";
         return 1;
     }
 
@@ -297,7 +308,8 @@ int main(int argc, char** argv) {
     std::string build_hash;
     if (manifest.found && (cmd == "build" || cmd == "run") && !legacy_c99 &&
         !library_static && !library_shared) {
-        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc + "|v=0.7.0";
+        std::string key = src.text + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc +
+                            "|native=" + std::string(native_backend ? "1" : "0") + "|v=0.7.0";
         for (const std::string& mf : module_files) {
             std::string mtext;
             if (read_file(mf, mtext)) key += "|m=" + mf + ":" + mtext;
@@ -406,12 +418,12 @@ int main(int argc, char** argv) {
     // are much slower; see BENCHMARKS.md.
     const char* fn_cache_env = std::getenv("RIME_FN_CACHE");
     const bool fn_cache_on = fn_cache_env && std::string(fn_cache_env) == "1";
-    const bool use_split = manifest.found && !legacy_c99 && !library_static &&
+    const bool use_split = manifest.found && !legacy_c99 && !native_backend && !library_static &&
                              !library_shared && (cmd == "build" || cmd == "run") && !emit_asm &&
                              fn_cache_on;
     rime::CodegenOutput cg;
     rime::MirC99Split split;
-    if (emit_asm) {
+    if (emit_asm || native_backend) {
         rime::X86_64Backend backend;
         cg = backend.emit_mir(mir, sem, profile);
     } else if (legacy_c99) {
@@ -456,7 +468,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     fs::path work_dir(work_buf.data());
-    fs::path c_path = work_dir / "out.c";
+    fs::path c_path = work_dir / (native_backend ? "out.s" : "out.c");
     fs::path bin_path = (cmd == "run" && !manifest.found) ? (work_dir / "rime_bin") : fs::path(out_path);
     if (bin_path.has_parent_path()) {
         std::error_code ec;
@@ -464,7 +476,7 @@ int main(int argc, char** argv) {
     }
 
     if (!write_file(c_path.string(), cg.source)) {
-        std::cerr << "error: failed to write intermediate C file\n";
+        std::cerr << "error: failed to write intermediate file\n";
         return 1;
     }
 
@@ -543,6 +555,11 @@ int main(int argc, char** argv) {
         if (show_stats) {
             std::cerr << "cache: functions " << hits << " hit, " << misses << " miss\n";
         }
+    } else if (native_backend) {
+        // The native backend already emitted x86-64 assembly; only assemble and link.
+        std::string cc_cmd = shell_quote(cc) + " " + shell_quote(c_path.string()) + " -o " +
+                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
+        rc = std::system(cc_cmd.c_str());
     } else {
         std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag + " " +
                              shell_quote(c_path.string()) + " -o " + shell_quote(bin_path.string()) +
@@ -552,7 +569,8 @@ int main(int argc, char** argv) {
     auto t8 = Clock::now();
     fs::remove(c_path);
     if (rc != 0) {
-        std::cerr << "error: C99 backend compilation failed\n";
+        std::cerr << "error: " << (native_backend ? "native backend" : "C99 backend")
+                  << " compilation failed\n";
         return 1;
     }
 
