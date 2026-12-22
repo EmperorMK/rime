@@ -662,6 +662,31 @@ if "$RIME" build tests/integration/hello.rime --native --lib 2>/dev/null; then
 else
     pass "native driver rejects library mode"
 fi
+cat > "$TMP_P7/native_fallback.rime" <<'RIME_EOF'
+pub struct Pair {
+    pub x: i32
+    pub y: i32
+}
+fn sum_pair(p: Pair) -> i32 {
+    return p.x + p.y
+}
+pub fn main() -> i32 {
+    var total = 0
+    scope s {
+        let t = s.spawn(sum_pair(Pair { x: 3, y: 4 }))
+        total = t.join()
+    }
+    println(total)
+    return 0
+}
+RIME_EOF
+if "$RIME" run "$TMP_P7/native_fallback.rime" --native 2>"$TMP_P7/native_fallback.err" >"$TMP_P7/native_fallback.out" \
+   && [ "$(<"$TMP_P7/native_fallback.out")" = "$("$RIME" run "$TMP_P7/native_fallback.rime")" ] \
+   && grep -q 'falling back to C99 backend' "$TMP_P7/native_fallback.err"; then
+    pass "native driver falls back to C backend on unsupported constructs"
+else
+    fail "native driver falls back to C backend on unsupported constructs"
+fi
 
 echo "=== Strict C portability checks ==="
 for t in hello channel_atomic scope_spawn modules_stdlib; do

@@ -423,9 +423,22 @@ int main(int argc, char** argv) {
                              fn_cache_on;
     rime::CodegenOutput cg;
     rime::MirC99Split split;
-    if (emit_asm || native_backend) {
+    bool gen_native = native_backend;
+    if (emit_asm) {
         rime::X86_64Backend backend;
         cg = backend.emit_mir(mir, sem, profile);
+    } else if (native_backend) {
+        rime::X86_64Backend backend;
+        cg = backend.emit_mir(mir, sem, profile);
+        if (!cg.ok) {
+            // Automatic fallback: the native backend covers a subset of the
+            // language, so unsupported constructs fall back to the C backend.
+            std::cerr << "note: native backend declined (" << cg.error
+                      << "); falling back to C99 backend\n";
+            rime::MirC99Backend fallback;
+            cg = fallback.emit_mir(mir, sem, profile);
+            gen_native = false;
+        }
     } else if (legacy_c99) {
         rime::C99Backend backend;
         backend.library_mode = library_static || library_shared;
@@ -468,7 +481,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     fs::path work_dir(work_buf.data());
-    fs::path c_path = work_dir / (native_backend ? "out.s" : "out.c");
+    fs::path c_path = work_dir / (gen_native ? "out.s" : "out.c");
     fs::path bin_path = (cmd == "run" && !manifest.found) ? (work_dir / "rime_bin") : fs::path(out_path);
     if (bin_path.has_parent_path()) {
         std::error_code ec;
@@ -555,7 +568,7 @@ int main(int argc, char** argv) {
         if (show_stats) {
             std::cerr << "cache: functions " << hits << " hit, " << misses << " miss\n";
         }
-    } else if (native_backend) {
+    } else if (gen_native) {
         // The native backend already emitted x86-64 assembly; only assemble and link.
         std::string cc_cmd = shell_quote(cc) + " " + shell_quote(c_path.string()) + " -o " +
                               shell_quote(bin_path.string()) + pthread_flag + link_flags;
@@ -569,7 +582,7 @@ int main(int argc, char** argv) {
     auto t8 = Clock::now();
     fs::remove(c_path);
     if (rc != 0) {
-        std::cerr << "error: " << (native_backend ? "native backend" : "C99 backend")
+        std::cerr << "error: " << (gen_native ? "native backend" : "C99 backend")
                   << " compilation failed\n";
         return 1;
     }

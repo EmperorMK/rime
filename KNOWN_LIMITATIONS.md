@@ -90,7 +90,10 @@ The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
   the native path.
 - Driver integration: `rime build`/`rime run --native` emits x86-64 assembly and
   invokes the C compiler only as assembler/linker (no C compilation step).
-  `--native` cannot be combined with `--legacy-c99`, `--lib` or `--shared`.
+  When the native backend declines a construct in `--native` build/run mode it
+  automatically falls back to the C99 backend with a note on stderr (explicit
+  `--emit-asm` still reports the codegen error). `--native` cannot be combined
+  with `--legacy-c99`, `--lib` or `--shared`.
   Measured on this container (7 runs, indicative): `rime run
   tests/integration/arith_control.rime` median 31.00 ms with `--native` vs
   57.98 ms with the C99 path.
