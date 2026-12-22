@@ -39,6 +39,10 @@ bool is_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::AtomicAdd:
         case MirRvalueKind::StdinReadLine:
         case MirRvalueKind::StdinReadAll:
+        case MirRvalueKind::FileOpen:
+        case MirRvalueKind::FileReadLine:
+        case MirRvalueKind::FileReadAll:
+        case MirRvalueKind::FileWrite:
             return false;
         case MirRvalueKind::Binary:
             // Avoid eliminating potentially trapping integer div/mod
@@ -62,7 +66,9 @@ bool rvalue_uses_b(MirRvalueKind k) {
     return k == MirRvalueKind::Binary ||
            k == MirRvalueKind::ChanSend ||
            k == MirRvalueKind::AtomicAdd ||
-           k == MirRvalueKind::ArgsGet;
+           k == MirRvalueKind::ArgsGet ||
+           k == MirRvalueKind::FileOpen ||
+           k == MirRvalueKind::FileWrite;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {
@@ -419,9 +425,11 @@ bool eliminate_dead_temps(MirFn& fn, MirOptStats& stats) {
                 for (const auto& a : st.spawn_args) mark_operand_reads(a, used);
             } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                        st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
-                       st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree) {
+                       st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                       st.kind == MirStmtKind::FileFree) {
                 used.insert(st.local);
-            } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose) {
+            } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
+                       st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose) {
                 mark_operand_reads(st.op, used);
             }
         }
@@ -496,7 +504,8 @@ bool verify_mir(const MirProgram& prog, const SemanticInfo& sem, std::string& er
                 }
                 if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                     st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
-                    st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree) {
+                    st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                    st.kind == MirStmtKind::FileFree) {
                     if (st.local >= fn.locals.size()) {
                         error = "MIR verify failed in '" + fn.name + "': drop/free local out of range";
                         return false;

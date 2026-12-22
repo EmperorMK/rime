@@ -233,6 +233,35 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
         case MirRvalueKind::StdinReadAll:
             os << "stdin_read_all()";
             break;
+        case MirRvalueKind::FileOpen:
+            os << "file_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::FileIsOpen:
+            os << "file_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::FileReadLine:
+            os << "file_read_line(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::FileReadAll:
+            os << "file_read_all(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::FileWrite:
+            os << "file_write(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
     }
 }
 
@@ -325,6 +354,19 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::AtomicFree:
                         os << "atomic_i64_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::FileFlush:
+                        os << "file_flush(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::FileClose:
+                        os << "file_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::FileFree:
+                        os << "file_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::Nop:
                         break;

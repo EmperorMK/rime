@@ -30,6 +30,7 @@ enum class TypeKind : uint8_t {
     Channel,   // Channel<T> bounded thread-safe MPMC queue handle
     AtomicI64, // AtomicI64 lock-free atomic counter handle
     Args,      // command-line arguments handle
+    File,      // buffered file handle
     TypeParam,
 };
 
@@ -126,6 +127,13 @@ enum class CallKind : uint8_t {
     ArgsGet,          // args.get(i) -> str?
     BuiltinReadLine, // read_line() -> str?
     BuiltinReadAll,  // read_all() -> str
+    FileOpen,         // file_open(path, mode) -> File
+    FileIsOpen,       // f.is_open() -> bool
+    FileReadLine,    // f.read_line() -> str?
+    FileReadAll,     // f.read_all() -> str
+    FileWrite,       // f.write(data) -> bool
+    FileFlush,       // f.flush() -> ()
+    FileClose,       // f.close() -> ()
 };
 
 struct ResolvedCall {
@@ -241,6 +249,7 @@ struct SemanticInfo {
     TypeId i64_type() const { return 8; }
     TypeId f64_type() const { return 16; }
     TypeId atomic_i64_type() const { return 17; }
+    TypeId file_type() const { return 19; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

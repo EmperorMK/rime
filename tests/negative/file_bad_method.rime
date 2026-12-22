@@ -1,0 +1,6 @@
+pub fn main() -> i32 {
+    let f = file_open("/tmp/rime_never_opened.txt", "rb")
+    let x = f.count()
+    println(x)
+    return 0
+}

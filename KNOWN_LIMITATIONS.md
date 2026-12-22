@@ -13,8 +13,14 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `stdlib/` are resolved; there is no remote dependency resolution.
 - **No dynamic containers or slices:** no `Vec`, `Map`, `String`, arrays, or
   slices; `str` is the only string type. `str` values come from literals, the
-  built-in `read_line()`/`read_all()` stdin readers (backed by runtime buffers,
-  valid until the next call), and the `Args` handle passed to `main`.
+  built-in `read_line()`/`read_all()` stdin readers, file reads on `File`
+  handles (backed by runtime buffers, valid until the next read on the same
+  stream), and the `Args` handle passed to `main`.
+- **File IO is basic:** built-in `file_open(path, mode)` returns a `File` handle
+  with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, and
+  `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,
+  `write_file`, and `append_file`. There is no seek, rename, remove, directory
+  listing, or binary buffer type yet.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`

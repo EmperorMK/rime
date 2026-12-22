@@ -75,6 +75,7 @@ run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME"
+run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -92,6 +93,7 @@ run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME_SAN"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME_SAN"
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME_SAN"
+run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -120,6 +122,8 @@ run_negative "extern_with_body"      tests/negative/extern_with_body.rime      "
 run_negative "extern_generic"        tests/negative/extern_generic.rime        "E0207" "$RIME_SAN"
 run_negative "args_bad_method"       tests/negative/args_bad_method.rime       "E0506" "$RIME_SAN"
 run_negative "main_bad_param"        tests/negative/main_bad_param.rime        "E0238" "$RIME_SAN"
+run_negative "file_bad_method"      tests/negative/file_bad_method.rime       "E0506" "$RIME_SAN"
+run_negative "file_open_bad_args"   tests/negative/file_open_bad_args.rime    "E0231" "$RIME_SAN"
 
 echo "=== Adversarial memory-safety tests (build/rime-san ASan+UBSan) ==="
 run_negative "use_after_move"          tests/adversarial_memory/use_after_move.rime          "E0401" "$RIME_SAN"
@@ -644,7 +648,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -841,6 +845,93 @@ else
     fail "read_line returns None on empty stdin (got [$STDIN_EMPTY_OUT])"
 fi
 
+echo "=== File IO tests ==="
+cat > "$TMP_P7/file_cli.rime" <<'RIME_EOF'
+pub fn main(args: Args) -> i32 {
+    match args.get(1) {
+        Some(path) => {
+            let f = file_open(path, "wb")
+            if !f.is_open() {
+                println("open-failed")
+                return 1
+            }
+            let wrote = f.write("line1\nline2\n")
+            f.close()
+            println(wrote)
+            let r = file_open(path, "rb")
+            match r.read_line() {
+                Some(line) => println(line)
+                None => println("eof")
+            }
+            let rest = r.read_all()
+            print(rest)
+            r.close()
+            return 0
+        }
+        None => {
+            println("no-path")
+            return 1
+        }
+    }
+}
+RIME_EOF
+FILE_CLI_PATH="$TMP_P7/file_cli_output.txt"
+FILE_CLI_OUT="$("$RIME" run "$TMP_P7/file_cli.rime" -- "$FILE_CLI_PATH")"
+if [ "$FILE_CLI_OUT" = $'true\nline1\nline2' ] \
+   && [ "$(cat "$FILE_CLI_PATH")" = $'line1\nline2' ]; then
+    pass "file handle writes and reads via argv path"
+else
+    fail "file handle writes and reads via argv path (got [$FILE_CLI_OUT])"
+fi
+FILE_CLI_NATIVE_OUT="$("$RIME" run "$TMP_P7/file_cli.rime" --native -- "$FILE_CLI_PATH")"
+if [ "$FILE_CLI_NATIVE_OUT" = "$FILE_CLI_OUT" ] \
+   && [ "$(cat "$FILE_CLI_PATH")" = $'line1\nline2' ]; then
+    pass "native file handle matches C backend"
+else
+    fail "native file handle matches C backend (got [$FILE_CLI_NATIVE_OUT])"
+fi
+cat > "$TMP_P7/file_scope_close.rime" <<'RIME_EOF'
+pub fn main(args: Args) -> i32 {
+    match args.get(1) {
+        Some(path) => {
+            {
+                let f = file_open(path, "wb")
+                println(f.write("auto-closed\n"))
+            }
+            println("after-scope")
+            return 0
+        }
+        None => {
+            return 1
+        }
+    }
+}
+RIME_EOF
+FILE_SCOPE_PATH="$TMP_P7/file_scope_output.txt"
+FILE_SCOPE_OUT="$("$RIME" run "$TMP_P7/file_scope_close.rime" -- "$FILE_SCOPE_PATH")"
+if [ "$FILE_SCOPE_OUT" = $'true\nafter-scope' ] \
+   && [ "$(cat "$FILE_SCOPE_PATH")" = "auto-closed" ]; then
+    pass "file handle closes automatically at scope exit"
+else
+    fail "file handle closes automatically at scope exit (got [$FILE_SCOPE_OUT])"
+fi
+FILE_SCOPE_NATIVE_OUT="$("$RIME" run "$TMP_P7/file_scope_close.rime" --native -- "$FILE_SCOPE_PATH")"
+if [ "$FILE_SCOPE_NATIVE_OUT" = "$FILE_SCOPE_OUT" ] \
+   && [ "$(cat "$FILE_SCOPE_PATH")" = "auto-closed" ]; then
+    pass "native file handle auto-close matches C backend"
+else
+    fail "native file handle auto-close matches C backend (got [$FILE_SCOPE_NATIVE_OUT])"
+fi
+
+if "$RIME" --emit-c "$TMP_P7/file_cli.rime" > "$TMP_P7/file_cli.c" 2>/dev/null \
+   && gcc -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/file_cli.c" \
+          -o "$TMP_P7/file_cli_strict" 2>/dev/null \
+   && [ "$("$TMP_P7/file_cli_strict" "$TMP_P7/file_cli_strict.txt")" = $'true\nline1\nline2' ]; then
+    pass "strict C (gcc -pedantic -Werror) file runtime"
+else
+    fail "strict C (gcc -pedantic -Werror) file runtime"
+fi
+
 if "$RIME" --emit-c "$TMP_P7/stdin_lines.rime" > "$TMP_P7/stdin_lines.c" 2>/dev/null \
    && gcc -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/stdin_lines.c" \
           -o "$TMP_P7/stdin_lines_strict" 2>/dev/null \
@@ -850,7 +941,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

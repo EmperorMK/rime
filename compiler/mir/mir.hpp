@@ -129,6 +129,11 @@ enum class MirRvalueKind : uint8_t {
     ArgsGet,
     StdinReadLine,
     StdinReadAll,
+    FileOpen,
+    FileIsOpen,
+    FileReadLine,
+    FileReadAll,
+    FileWrite,
 };
 
 struct MirFieldInit {
@@ -167,6 +172,9 @@ enum class MirStmtKind : uint8_t {
     ChanFree,       // rime_chan_free(local)
     AtomicStore,    // a.store(val)
     AtomicFree,     // rime_atomic_i64_free(local)
+    FileFlush,      // f.flush()
+    FileClose,      // f.close()
+    FileFree,       // rime_file_free(local)
     Nop,
 };
 

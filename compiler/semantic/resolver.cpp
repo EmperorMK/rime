@@ -130,6 +130,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::Channel:
         case TypeKind::AtomicI64:
         case TypeKind::Args:
+        case TypeKind::File:
             return true;
         case TypeKind::Task:
             return false;
@@ -180,6 +181,7 @@ void Resolver::register_builtins() {
     add(TypeKind::F64, "f64", "double");        // 16
     add(TypeKind::AtomicI64, "AtomicI64", "rime_atomic_i64*"); // 17
     add(TypeKind::Args, "Args", "rime_args*");                 // 18
+    add(TypeKind::File, "File", "rime_file*");                 // 19
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1309,6 +1311,43 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "Args supports '.len()' and '.get(index)'", callee.name);
             return 0;
         }
+        // Check File `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, `.close()`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::File) {
+            if (member == "is_open" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::FileIsOpen, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "read_line" && raw_args.empty()) {
+                TypeId opt_t = get_or_create_option(sem_.str_type());
+                cur_meta().calls[id] = {CallKind::FileReadLine, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "read_all" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::FileReadAll, kInvalidId, 0, sem_.str_type()};
+                cur_meta().node_types[id] = sem_.str_type();
+                return sem_.str_type();
+            }
+            if (member == "write" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::FileWrite, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "flush" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::FileFlush, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            if (member == "close" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::FileClose, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'", callee.name);
+            return 0;
+        }
         return check_method_call(id, callee.a, member, raw_args, n.span);
     }
 
@@ -1350,6 +1389,19 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::BuiltinReadAll, kInvalidId, 0, sem_.str_type()};
         cur_meta().node_types[id] = sem_.str_type();
         return sem_.str_type();
+    }
+
+    // Built-in file opening
+    if (fname == "file_open") {
+        if (raw_args.size() != 2) {
+            diags_.error("E0231", "'file_open' expects 2 arguments (path, mode)", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        check_expr(raw_args[1], sem_.str_type());
+        cur_meta().calls[id] = {CallKind::FileOpen, kInvalidId, 0, sem_.file_type()};
+        cur_meta().node_types[id] = sem_.file_type();
+        return sem_.file_type();
     }
 
     // Built-in Option/Result constructors

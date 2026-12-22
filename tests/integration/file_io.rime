@@ -1,0 +1,73 @@
+// File IO through the built-in File handle and std.fs helpers.
+// Uses fixed scratch paths under /tmp.
+use std.fs.{read_file, write_file, append_file}
+
+fn first_line(f: File) -> str? {
+    return f.read_line()
+}
+
+fn show_opt(value: str?) {
+    match value {
+        Some(s) => println(s)
+        None => println("none")
+    }
+}
+
+pub fn main() -> i32 {
+    let path = "/tmp/rime_file_io_test.txt"
+    let missing_path = "/tmp/rime_file_io_test_missing_9f3a.txt"
+
+    // write_file replaces contents
+    println(write_file(path, "alpha\nbeta\n"))
+
+    // read_file returns the whole file
+    match read_file(path) {
+        Some(data) => print(data)
+        None => println("none")
+    }
+
+    // append_file appends
+    println(append_file(path, "gamma\n"))
+
+    // Streaming: open, is_open, read_line, read_all, close
+    let f = file_open(path, "rb")
+    println(f.is_open())
+    show_opt(first_line(f))
+    let rest = f.read_all()
+    print(rest)
+    show_opt(f.read_line())
+    f.close()
+    println(f.is_open())
+
+    // Handle write/flush, closed automatically at block exit
+    {
+        let w = file_open(path, "wb")
+        println(w.write("one\ntwo\n\nthree"))
+        w.flush()
+    }
+    match read_file(path) {
+        Some(data) => println(data)
+        None => println("none")
+    }
+
+    // Missing file: invalid handle methods are safe
+    let missing = file_open(missing_path, "rb")
+    println(missing.is_open())
+    println(missing.write("x"))
+    show_opt(missing.read_line())
+    match read_file(missing_path) {
+        Some(data) => println(data)
+        None => println("none")
+    }
+
+    // read_line strips CRLF and preserves blank lines; EOF is None
+    let f2 = file_open(path, "rb")
+    show_opt(f2.read_line())
+    show_opt(f2.read_line())
+    show_opt(f2.read_line())
+    show_opt(f2.read_line())
+    show_opt(f2.read_line())
+    f2.close()
+
+    return 0
+}

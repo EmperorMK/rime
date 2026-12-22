@@ -1,0 +1,4 @@
+pub fn main() -> i32 {
+    let f = file_open("/tmp/rime_never_opened.txt")
+    return 0
+}

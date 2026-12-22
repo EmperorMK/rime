@@ -150,6 +150,91 @@ public:
         out_ << "    rime_str r = {buf, len};\n";
         out_ << "    return r;\n";
         out_ << "}\n";
+        out_ << "typedef struct rime_file { FILE* fp; } rime_file;\n";
+        out_ << "static inline RIME_UNUSED rime_file* rime_file_open(rime_str path, rime_str mode) {\n";
+        out_ << "    char* p = (char*)malloc(path.len + 1);\n";
+        out_ << "    char* m = (char*)malloc(mode.len + 1);\n";
+        out_ << "    if (!p || !m) { free(p); free(m); return NULL; }\n";
+        out_ << "    if (path.len > 0) memcpy(p, path.ptr, path.len);\n";
+        out_ << "    p[path.len] = '\\0';\n";
+        out_ << "    if (mode.len > 0) memcpy(m, mode.ptr, mode.len);\n";
+        out_ << "    m[mode.len] = '\\0';\n";
+        out_ << "    FILE* fp = fopen(p, m);\n";
+        out_ << "    free(p);\n";
+        out_ << "    free(m);\n";
+        out_ << "    if (!fp) return NULL;\n";
+        out_ << "    rime_file* f = (rime_file*)malloc(sizeof(rime_file));\n";
+        out_ << "    if (!f) { fclose(fp); return NULL; }\n";
+        out_ << "    f->fp = fp;\n";
+        out_ << "    return f;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_file_is_open(rime_file* f) {\n";
+        out_ << "    return f != NULL && f->fp != NULL;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_file_read_line(rime_file* f, rime_str* out) {\n";
+        out_ << "    static char* buf = NULL;\n";
+        out_ << "    static size_t cap = 0;\n";
+        out_ << "    if (!f || !f->fp) return false;\n";
+        out_ << "    size_t len = 0;\n";
+        out_ << "    int c;\n";
+        out_ << "    while ((c = fgetc(f->fp)) != EOF && c != '\\n') {\n";
+        out_ << "        if (len + 2 > cap) {\n";
+        out_ << "            size_t ncap = cap ? cap * 2 : 256;\n";
+        out_ << "            char* nb = (char*)realloc(buf, ncap);\n";
+        out_ << "            if (!nb) abort();\n";
+        out_ << "            buf = nb;\n";
+        out_ << "            cap = ncap;\n";
+        out_ << "        }\n";
+        out_ << "        buf[len++] = (char)c;\n";
+        out_ << "    }\n";
+        out_ << "    if (c == EOF && len == 0) return false;\n";
+        out_ << "    if (len > 0 && buf[len - 1] == '\\r') len--;\n";
+        out_ << "    if (!buf) { buf = (char*)malloc(1); if (!buf) abort(); cap = 1; }\n";
+        out_ << "    buf[len] = '\\0';\n";
+        out_ << "    out->ptr = buf;\n";
+        out_ << "    out->len = len;\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_file_read_all(rime_file* f) {\n";
+        out_ << "    static char* buf = NULL;\n";
+        out_ << "    static size_t cap = 0;\n";
+        out_ << "    size_t len = 0;\n";
+        out_ << "    if (f && f->fp) {\n";
+        out_ << "        for (;;) {\n";
+        out_ << "            if (len + 4096 > cap) {\n";
+        out_ << "                size_t ncap = cap ? cap * 2 : 4096;\n";
+        out_ << "                while (ncap < len + 4096) ncap *= 2;\n";
+        out_ << "                char* nb = (char*)realloc(buf, ncap);\n";
+        out_ << "                if (!nb) abort();\n";
+        out_ << "                buf = nb;\n";
+        out_ << "                cap = ncap;\n";
+        out_ << "            }\n";
+        out_ << "            size_t n = fread(buf + len, 1, cap - len - 1, f->fp);\n";
+        out_ << "            if (n == 0) break;\n";
+        out_ << "            len += n;\n";
+        out_ << "        }\n";
+        out_ << "    }\n";
+        out_ << "    if (!buf) { buf = (char*)malloc(1); if (!buf) abort(); cap = 1; }\n";
+        out_ << "    buf[len] = '\\0';\n";
+        out_ << "    rime_str r = {buf, len};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_file_write(rime_file* f, rime_str data) {\n";
+        out_ << "    if (!f || !f->fp) return false;\n";
+        out_ << "    if (data.len == 0) return true;\n";
+        out_ << "    return fwrite(data.ptr, 1, data.len, f->fp) == data.len;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_file_flush(rime_file* f) {\n";
+        out_ << "    if (f && f->fp) fflush(f->fp);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_file_close(rime_file* f) {\n";
+        out_ << "    if (f && f->fp) { fclose(f->fp); f->fp = NULL; }\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_file_free(rime_file* f) {\n";
+        out_ << "    if (!f) return;\n";
+        out_ << "    if (f->fp) { fclose(f->fp); f->fp = NULL; }\n";
+        out_ << "    free(f);\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -291,7 +376,9 @@ private:
         return k == MirRvalueKind::Binary ||
                k == MirRvalueKind::ChanSend ||
                k == MirRvalueKind::AtomicAdd ||
-               k == MirRvalueKind::ArgsGet;
+               k == MirRvalueKind::ArgsGet ||
+               k == MirRvalueKind::FileOpen ||
+               k == MirRvalueKind::FileWrite;
     }
 
     void emit_concurrency_runtime() {
@@ -677,10 +764,12 @@ private:
                     for (const auto& a : st.spawn_args) mark_op(a);
                 } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                            st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
-                           st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree) {
+                           st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                           st.kind == MirStmtKind::FileFree) {
                     used_locals.insert(st.local);
                     read_locals.insert(st.local);
-                } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose) {
+                } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
+                           st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose) {
                     mark_op(st.op);
                 }
             }
@@ -916,6 +1005,28 @@ private:
                     case MirRvalueKind::StdinReadAll:
                         out_ << "    " << lhs_s << " = rime_stdin_read_all();\n";
                         break;
+                    case MirRvalueKind::FileOpen:
+                        out_ << "    " << lhs_s << " = rime_file_open(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::FileIsOpen:
+                        out_ << "    " << lhs_s << " = rime_file_is_open(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::FileReadLine: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    { rime_str _rv; if (rime_file_read_line(" << fmt_op(rv.a)
+                             << ", &_rv)) { " << lhs_s << " = (" << ti.c_name
+                             << "){.is_some = true, .value = _rv}; } else { " << lhs_s << " = ("
+                             << ti.c_name << "){.is_some = false}; } }\n";
+                        break;
+                    }
+                    case MirRvalueKind::FileReadAll:
+                        out_ << "    " << lhs_s << " = rime_file_read_all(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::FileWrite:
+                        out_ << "    " << lhs_s << " = rime_file_write(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
                 }
                 break;
             }
@@ -998,6 +1109,15 @@ private:
                 break;
             case MirStmtKind::AtomicFree:
                 out_ << "    rime_atomic_i64_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::FileFlush:
+                out_ << "    rime_file_flush(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::FileClose:
+                out_ << "    rime_file_close(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::FileFree:
+                out_ << "    rime_file_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::Nop:
                 break;

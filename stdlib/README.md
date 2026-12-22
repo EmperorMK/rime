@@ -6,6 +6,7 @@ Implemented modules (loaded with `use <path>`; see `compiler/semantic/modules.cp
 - `core/assert.rime` — `assert(bool)`, `assert_eq_i64(i64, i64)`, `assert_eq_bool(bool, bool)`; aborts via C `exit(1)` with a message on failure.
 - `alloc/arena.rime` — region-backed helpers over `region`/`r.alloc`: `alloc_i64(i64)`, `alloc_sum(i64, i64)`, `alloc_roundtrip(i64, i64)`.
 - `std/io.rime` — typed print wrappers: `print_i64`, `print_bool`, `print_str`, `print_f64` (over the built-in `println`).
+- `std/fs.rime` — safe file IO helpers over the built-in `File` handle: `read_file(path) -> str?`, `write_file(path, contents) -> bool`, `append_file(path, contents) -> bool`.
 - `std/math.rime` — `abs_i64`, `min_i64`, `max_i64`, `clamp_i64`, `sign_i64`, `gcd_i64`, `pow_i64`, `abs_f64`.
 - `std/string.rime` — `length(str) -> i64`, `is_empty(str) -> bool`, `equals_literal(str, str) -> bool` (calls C `strlen` through `extern "C"`).
 

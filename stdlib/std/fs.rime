@@ -1,0 +1,42 @@
+// std // fs
+//
+// Safe convenience wrappers over the built-in File handle (open/read/write/close
+// through libc stdio). File contents returned as `str` live in runtime-managed
+// buffers and stay valid until the next read on the same stream.
+//
+// Usage:
+//     use std.fs
+//     use std.fs.{read_file, write_file}
+
+// Reads the entire file at `path`, or returns None if it cannot be opened.
+pub fn read_file(path: str) -> str? {
+    let f = file_open(path, "rb")
+    if !f.is_open() {
+        return None
+    }
+    let data = f.read_all()
+    f.close()
+    return Some(data)
+}
+
+// Writes `contents` to `path`, replacing any existing contents.
+pub fn write_file(path: str, contents: str) -> bool {
+    let f = file_open(path, "wb")
+    if !f.is_open() {
+        return false
+    }
+    let ok = f.write(contents)
+    f.close()
+    return ok
+}
+
+// Appends `contents` to `path`, creating the file if it does not exist.
+pub fn append_file(path: str, contents: str) -> bool {
+    let f = file_open(path, "ab")
+    if !f.is_open() {
+        return false
+    }
+    let ok = f.write(contents)
+    f.close()
+    return ok
+}

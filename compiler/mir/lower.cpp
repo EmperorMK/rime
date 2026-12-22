@@ -75,7 +75,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -197,6 +197,7 @@ private:
             case CleanupKind::ConcScope: st.kind = MirStmtKind::ScopeFree; break;
             case CleanupKind::Channel: st.kind = MirStmtKind::ChanFree; break;
             case CleanupKind::Atomic: st.kind = MirStmtKind::AtomicFree; break;
+            case CleanupKind::File: st.kind = MirStmtKind::FileFree; break;
         }
         emit_stmt(std::move(st));
     }
@@ -1166,6 +1167,62 @@ private:
             rv.kind = MirRvalueKind::StdinReadAll;
             rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::FileOpen) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::FileOpen;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            rv.b = lower_expr(ast_.node_ids[n.list_start + 1]);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::File, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::FileIsOpen) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::FileIsOpen;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = sem_.bool_type();
+            return assign_to_temp(std::move(rv), sem_.bool_type());
+        }
+
+        if (rc.kind == CallKind::FileReadLine || rc.kind == CallKind::FileReadAll) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::FileReadLine) ? MirRvalueKind::FileReadLine
+                                                         : MirRvalueKind::FileReadAll;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::FileWrite) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::FileWrite;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = sem_.bool_type();
+            return assign_to_temp(std::move(rv), sem_.bool_type());
+        }
+
+        if (rc.kind == CallKind::FileFlush || rc.kind == CallKind::FileClose) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = (rc.kind == CallKind::FileFlush) ? MirStmtKind::FileFlush : MirStmtKind::FileClose;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
         }
 
         // Direct call terminator
