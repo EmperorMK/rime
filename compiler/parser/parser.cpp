@@ -309,15 +309,34 @@ NodeId Parser::parse_top_decl() {
         else diags_.error("E0132", "unknown attribute '@" + std::string(av) + "'", attr.span);
     }
 
-    bool is_pub = false;
+    Visibility vis = Visibility::Private;
     bool is_comptime = false;
     bool is_unsafe = false;
-    if (match(TokenKind::KwPub)) is_pub = true;
+    if (match(TokenKind::KwPub)) {
+        vis = Visibility::Public;
+        // `pub(pkg)` restricts the export to modules of the same package.
+        if (match(TokenKind::LParen)) {
+            if (check(TokenKind::Ident)) {
+                Span name = peek().span;
+                std::string what = std::string(src_.slice(name));
+                advance();
+                if (what == "pkg") {
+                    vis = Visibility::Package;
+                } else {
+                    diags_.error("E0122", "unknown visibility '" + what +
+                                              "' (only 'pub(pkg)' is supported)", name);
+                }
+            } else {
+                diags_.error("E0100", "expected 'pkg' in 'pub(pkg)'", peek().span);
+            }
+            expect(TokenKind::RParen, "')'");
+        }
+    }
     if (match(TokenKind::KwComptime)) is_comptime = true;
     if (match(TokenKind::KwUnsafe)) is_unsafe = true;
 
     if (check(TokenKind::KwUse)) {
-        if (is_pub || is_comptime || is_unsafe || contracts != CONTRACT_NONE) {
+        if (vis != Visibility::Private || is_comptime || is_unsafe || contracts != CONTRACT_NONE) {
             diags_.error("E0122", "'use' cannot take modifiers or attributes", peek().span);
             return kInvalidId;
         }
@@ -328,17 +347,17 @@ NodeId Parser::parse_top_decl() {
             diags_.error("E0122", "extern functions cannot be 'comptime' or 'unsafe'", peek().span);
             return kInvalidId;
         }
-        return parse_extern_fn(is_pub, is_comptime, is_unsafe, contracts, start);
+        return parse_extern_fn(vis, is_comptime, is_unsafe, contracts, start);
     }
-    if (check(TokenKind::KwFn)) return parse_fn_decl(is_pub, is_comptime, is_unsafe, contracts, false, start);
+    if (check(TokenKind::KwFn)) return parse_fn_decl(vis, is_comptime, is_unsafe, contracts, false, start);
     if (is_comptime || is_unsafe || contracts != CONTRACT_NONE) {
         diags_.error("E0122", "expected 'fn' after modifier/attribute", peek().span);
         return kInvalidId;
     }
-    if (check(TokenKind::KwStruct)) return parse_struct_decl(is_pub, start);
-    if (check(TokenKind::KwEnum)) return parse_enum_decl(is_pub, start);
-    if (check(TokenKind::KwConst)) return parse_const_decl(is_pub, start);
-    if (check(TokenKind::KwTrait)) return parse_trait_decl(is_pub, start);
+    if (check(TokenKind::KwStruct)) return parse_struct_decl(vis, start);
+    if (check(TokenKind::KwEnum)) return parse_enum_decl(vis, start);
+    if (check(TokenKind::KwConst)) return parse_const_decl(vis, start);
+    if (check(TokenKind::KwTrait)) return parse_trait_decl(vis, start);
     if (check(TokenKind::KwImpl)) return parse_impl_block(start);
 
     diags_.error("E0103",
@@ -390,7 +409,7 @@ NodeId Parser::parse_use_decl(Span start_span) {
     return ast_->add_node(n);
 }
 
-NodeId Parser::parse_extern_fn(bool is_pub, bool is_comptime, bool is_unsafe, uint8_t contracts,
+NodeId Parser::parse_extern_fn(Visibility vis, bool is_comptime, bool is_unsafe, uint8_t contracts,
                                 Span start_span) {
     advance(); // extern
     if (!check(TokenKind::StringLit)) {
@@ -411,7 +430,7 @@ NodeId Parser::parse_extern_fn(bool is_pub, bool is_comptime, bool is_unsafe, ui
         diags_.error("E0142", "expected 'fn' after extern \"C\"", peek().span);
         return kInvalidId;
     }
-    NodeId id = parse_fn_decl(is_pub, is_comptime, is_unsafe, contracts, true, start_span);
+    NodeId id = parse_fn_decl(vis, is_comptime, is_unsafe, contracts, true, start_span);
     if (id == kInvalidId) return kInvalidId;
     const auto& n = ast_->nodes[id];
     if (n.b != kInvalidId) {
@@ -423,7 +442,7 @@ NodeId Parser::parse_extern_fn(bool is_pub, bool is_comptime, bool is_unsafe, ui
     return id;
 }
 
-NodeId Parser::parse_fn_decl(bool is_pub, bool is_comptime, bool is_unsafe, uint8_t contracts,
+NodeId Parser::parse_fn_decl(Visibility vis, bool is_comptime, bool is_unsafe, uint8_t contracts,
                               bool allow_no_body, Span start_span) {
     advance(); // fn
     if (!check(TokenKind::Ident)) {
@@ -480,7 +499,7 @@ NodeId Parser::parse_fn_decl(bool is_pub, bool is_comptime, bool is_unsafe, uint
 
     Node n;
     n.kind = NodeKind::FnDecl;
-    n.is_pub = is_pub;
+    n.visibility = vis;
     n.is_comptime = is_comptime;
     n.is_unsafe = is_unsafe;
     n.contracts = contracts;
@@ -495,7 +514,7 @@ NodeId Parser::parse_fn_decl(bool is_pub, bool is_comptime, bool is_unsafe, uint
     return ast_->add_node(n);
 }
 
-NodeId Parser::parse_struct_decl(bool is_pub, Span start_span) {
+NodeId Parser::parse_struct_decl(Visibility vis, Span start_span) {
     advance(); // struct
     if (!check(TokenKind::Ident)) {
         diags_.error("E0106", "expected struct name", peek().span);
@@ -529,7 +548,7 @@ NodeId Parser::parse_struct_decl(bool is_pub, Span start_span) {
 
     Node n;
     n.kind = NodeKind::StructDecl;
-    n.is_pub = is_pub;
+    n.visibility = vis;
     n.name = name_tok.span;
     n.aux_start = ast_->push_fields(fields);
     n.aux_len = static_cast<uint32_t>(fields.size());
@@ -539,7 +558,7 @@ NodeId Parser::parse_struct_decl(bool is_pub, Span start_span) {
     return ast_->add_node(n);
 }
 
-NodeId Parser::parse_enum_decl(bool is_pub, Span start_span) {
+NodeId Parser::parse_enum_decl(Visibility vis, Span start_span) {
     advance(); // enum
     if (!check(TokenKind::Ident)) {
         diags_.error("E0108", "expected enum name", peek().span);
@@ -574,7 +593,7 @@ NodeId Parser::parse_enum_decl(bool is_pub, Span start_span) {
 
     Node n;
     n.kind = NodeKind::EnumDecl;
-    n.is_pub = is_pub;
+    n.visibility = vis;
     n.name = name_tok.span;
     n.aux_start = ast_->push_variants(variants);
     n.aux_len = static_cast<uint32_t>(variants.size());
@@ -582,7 +601,7 @@ NodeId Parser::parse_enum_decl(bool is_pub, Span start_span) {
     return ast_->add_node(n);
 }
 
-NodeId Parser::parse_trait_decl(bool is_pub, Span start_span) {
+NodeId Parser::parse_trait_decl(Visibility vis, Span start_span) {
     advance(); // trait
     if (!check(TokenKind::Ident)) {
         diags_.error("E0123", "expected trait name", peek().span);
@@ -602,7 +621,7 @@ NodeId Parser::parse_trait_decl(bool is_pub, Span start_span) {
             advance();
             continue;
         }
-        NodeId m = parse_fn_decl(mpub, false, false, CONTRACT_NONE, true, mstart);
+        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, CONTRACT_NONE, true, mstart);
         if (m != kInvalidId) methods.push_back(m);
         consume_stmt_sep();
     }
@@ -611,7 +630,7 @@ NodeId Parser::parse_trait_decl(bool is_pub, Span start_span) {
 
     Node n;
     n.kind = NodeKind::TraitDecl;
-    n.is_pub = is_pub;
+    n.visibility = vis;
     n.name = name_tok.span;
     n.list_start = ast_->push_node_ids(methods);
     n.list_len = static_cast<uint32_t>(methods.size());
@@ -649,7 +668,7 @@ NodeId Parser::parse_impl_block(Span start_span) {
             advance();
             continue;
         }
-        NodeId m = parse_fn_decl(mpub, false, false, CONTRACT_NONE, false, mstart);
+        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, CONTRACT_NONE, false, mstart);
         if (m != kInvalidId) methods.push_back(m);
         consume_stmt_sep();
     }
@@ -666,7 +685,7 @@ NodeId Parser::parse_impl_block(Span start_span) {
     return ast_->add_node(n);
 }
 
-NodeId Parser::parse_const_decl(bool is_pub, Span start_span) {
+NodeId Parser::parse_const_decl(Visibility vis, Span start_span) {
     advance(); // const
     if (!check(TokenKind::Ident)) {
         diags_.error("E0110", "expected const name", peek().span);
@@ -684,7 +703,7 @@ NodeId Parser::parse_const_decl(bool is_pub, Span start_span) {
 
     Node n;
     n.kind = NodeKind::ConstDecl;
-    n.is_pub = is_pub;
+    n.visibility = vis;
     n.name = name_tok.span;
     n.type_ref = tid;
     n.a = val;

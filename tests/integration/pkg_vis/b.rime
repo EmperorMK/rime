@@ -1,0 +1,6 @@
+// Same package as a.rime, so `pub(pkg)` items are importable here.
+use pkg_vis.a.{pkg_helper}
+
+pub fn call_pkg_helper(x: i64) -> i64 {
+    return pkg_helper(x) * 2
+}

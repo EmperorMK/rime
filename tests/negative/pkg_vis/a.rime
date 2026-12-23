@@ -1,0 +1,4 @@
+// Package-visible helper, used by tests/negative/import_private_pkg.rime.
+pub(pkg) fn pkg_helper(x: i64) -> i64 {
+    return x + 1
+}

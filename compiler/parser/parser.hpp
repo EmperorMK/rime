@@ -54,14 +54,14 @@ private:
 
     NodeId parse_top_decl();
     NodeId parse_use_decl(Span start_span);
-    NodeId parse_extern_fn(bool is_pub, bool is_comptime, bool is_unsafe, uint8_t contracts,
+    NodeId parse_extern_fn(Visibility vis, bool is_comptime, bool is_unsafe, uint8_t contracts,
                             Span start_span);
-    NodeId parse_fn_decl(bool is_pub, bool is_comptime, bool is_unsafe, uint8_t contracts,
+    NodeId parse_fn_decl(Visibility vis, bool is_comptime, bool is_unsafe, uint8_t contracts,
                          bool allow_no_body, Span start_span);
-    NodeId parse_struct_decl(bool is_pub, Span start_span);
-    NodeId parse_enum_decl(bool is_pub, Span start_span);
-    NodeId parse_const_decl(bool is_pub, Span start_span);
-    NodeId parse_trait_decl(bool is_pub, Span start_span);
+    NodeId parse_struct_decl(Visibility vis, Span start_span);
+    NodeId parse_enum_decl(Visibility vis, Span start_span);
+    NodeId parse_const_decl(Visibility vis, Span start_span);
+    NodeId parse_trait_decl(Visibility vis, Span start_span);
     NodeId parse_impl_block(Span start_span);
     NodeId parse_region();
     NodeId parse_scope();

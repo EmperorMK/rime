@@ -1098,7 +1098,7 @@ std::string generate_docs_markdown(const std::vector<std::string>& files) {
         for (uint32_t i = 0; i < root.list_len; ++i) {
             NodeId nid = ast.node_ids[root.list_start + i];
             const auto& n = ast.nodes[nid];
-            if (!n.is_pub) continue;
+            if (!n.is_pub()) continue;
             std::string name(src.slice(n.name));
             std::string doc = leading_doc_comment(src, n.span.start);
             if (n.kind == NodeKind::StructDecl) {

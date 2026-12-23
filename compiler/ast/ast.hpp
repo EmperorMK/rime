@@ -175,9 +175,14 @@ struct FieldInit {
     Span span;
 };
 
+// Item visibility. `pub` exports to every importer, `pub(pkg)` only to modules
+// of the same package, and Private (the default) stays inside the module.
+enum class Visibility : uint8_t { Private, Package, Public };
+
 struct Node {
     NodeKind kind = NodeKind::Program;
-    bool is_pub = false;
+    Visibility visibility = Visibility::Private;
+    bool is_pub() const { return visibility == Visibility::Public; }
     bool is_comptime = false;
     bool is_unsafe = false;
     bool is_extern = false;

@@ -646,7 +646,7 @@ void Resolver::collect_declarations() {
                 continue;
             }
             if (n.gen_len > 0) {
-                GenericFnTemplate gt{name, id, n.is_pub, n.is_comptime, {}, {}};
+                GenericFnTemplate gt{name, id, n.is_pub(), n.is_comptime, {}, {}};
                 for (uint32_t g = 0; g < n.gen_len; ++g) {
                     const auto& gp = ast_.gen_params[n.gen_start + g];
                     gt.type_params.emplace_back(src_.slice(gp.name));
@@ -664,7 +664,7 @@ void Resolver::collect_declarations() {
             sig.name = name;
             sig.c_name = n.is_extern ? name : ("rm_fn_" + name);
             sig.decl_node = id;
-            sig.is_pub = n.is_pub;
+            sig.is_pub = n.is_pub();
             sig.is_comptime = n.is_comptime;
             sig.is_unsafe = n.is_unsafe;
             sig.is_extern = n.is_extern;
@@ -715,7 +715,7 @@ void Resolver::collect_declarations() {
                 sig.name = mname;
                 sig.c_name = "rm_impl_" + sanitize_c_name(target_name) + "_" + mname + "_" + std::to_string(sem_.functions.size());
                 sig.decl_node = mid;
-                sig.is_pub = mn.is_pub;
+                sig.is_pub = mn.is_pub();
                 sig.is_method = true;
                 sig.self_type = target_tid;
                 sig.ret_type = resolve_type_ref(mn.type_ref);
