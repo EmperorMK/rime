@@ -135,6 +135,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::Vec:
         case TypeKind::Slice:
         case TypeKind::Map:
+        case TypeKind::TcpStream:
             return true;
         case TypeKind::Task:
             return false;
@@ -187,6 +188,7 @@ void Resolver::register_builtins() {
     add(TypeKind::Args, "Args", "rime_args*");                 // 18
     add(TypeKind::File, "File", "rime_file*");                 // 19
     add(TypeKind::String, "String", "rime_string*");           // 20
+    add(TypeKind::TcpStream, "TcpStream", "rime_tcp_stream*"); // 21
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1445,6 +1447,33 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'", callee.name);
             return 0;
         }
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::TcpStream) {
+            if (member == "is_open" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::TcpIsOpen, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "send" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::TcpSend, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "recv" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(sem_.str_type());
+                cur_meta().calls[id] = {CallKind::TcpRecv, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "close" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::TcpClose, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "TcpStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'", callee.name);
+            return 0;
+        }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::String) {
             if (member == "len" && raw_args.empty()) {
@@ -1673,6 +1702,19 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::FileOpen, kInvalidId, 0, sem_.file_type()};
         cur_meta().node_types[id] = sem_.file_type();
         return sem_.file_type();
+    }
+
+    if (fname == "tcp_connect") {
+        if (raw_args.size() != 2) {
+            diags_.error("E0231", "'tcp_connect' expects 2 arguments (host, port)", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        check_expr(raw_args[1], sem_.i64_type());
+        sem_.uses_sockets = true;
+        cur_meta().calls[id] = {CallKind::TcpConnect, kInvalidId, 0, sem_.tcp_stream_type()};
+        cur_meta().node_types[id] = sem_.tcp_stream_type();
+        return sem_.tcp_stream_type();
     }
 
     // Built-in dynamic string constructors

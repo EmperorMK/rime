@@ -262,6 +262,32 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::TcpConnect:
+            os << "tcp_connect(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpIsOpen:
+            os << "tcp_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpSend:
+            os << "tcp_send(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpRecv:
+            os << "tcp_recv(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::StringNew:
             os << "string_new()";
             break;
@@ -504,6 +530,14 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::FileFree:
                         os << "file_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::TcpClose:
+                        os << "tcp_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::TcpFree:
+                        os << "tcp_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::StringPush:
                         os << "string_push(";

@@ -40,6 +40,12 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,
   `write_file`, and `append_file`. There is no seek, rename, remove, directory
   listing, or binary buffer type yet.
+- **Networking is basic:** a client-side TCP stream only: `tcp_connect(host, port)`
+  returns a `TcpStream` handle with `.is_open()`, `.send(data) -> i64`,
+  `.recv(max) -> str?` (runtime buffer, valid until the next receive), and
+  `.close()` (auto-closed at scope exit). Implemented on the C99 backend only;
+  the native backend declines it and falls back to C99. There is no listener or
+  accept, no UDP, and no HTTP or TLS yet.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`

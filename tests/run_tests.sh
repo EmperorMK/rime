@@ -83,6 +83,36 @@ run_integration "vec_core"           tests/integration/vec_core.rime            
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
 
+# TCP echo test: starts a local echo server on a fixed loopback port.
+if command -v python3 >/dev/null 2>&1; then
+    python3 -u -c '
+import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 43117))
+s.listen(1)
+c, _ = s.accept()
+while True:
+    d = c.recv(1024)
+    if not d: break
+    c.sendall(d)
+c.close()
+s.close()
+' >/dev/null 2>&1 &
+    TCP_SERVER_PID=$!
+    sleep 0.5
+    TCP_OUT=$("$RIME" run tests/integration/tcp_echo.rime 2>&1) || true
+    kill "$TCP_SERVER_PID" 2>/dev/null || true
+    wait "$TCP_SERVER_PID" 2>/dev/null || true
+    if [ "$TCP_OUT" = "$(printf 'true\n5\nhello\nfalse')" ]; then
+        pass "tcp echo"
+    else
+        fail "tcp echo got [$TCP_OUT]"
+    fi
+else
+    echo "  SKIP: tcp echo (python3 not available for the echo server)"
+fi
+
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
 run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4'                   "$RIME_SAN"

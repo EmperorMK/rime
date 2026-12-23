@@ -1,0 +1,15 @@
+pub fn main() -> i32 {
+    let s = tcp_connect("127.0.0.1", 43117)
+    println(s.is_open())
+    if !s.is_open() {
+        return 1
+    }
+    println(s.send("hello"))
+    match s.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    s.close()
+    println(s.is_open())
+    return 0
+}

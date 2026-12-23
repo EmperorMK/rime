@@ -35,6 +35,7 @@ enum class TypeKind : uint8_t {
     Vec,       // growable heap vector handle Vec<T>
     Slice,     // contiguous view handle Slice<T>
     Map,       // heap hash map handle Map<K, V>
+    TcpStream, // connected TCP socket handle
     TypeParam,
 };
 
@@ -169,6 +170,11 @@ enum class CallKind : uint8_t {
     MapContains,     // m.contains(k) -> bool
     MapRemove,       // m.remove(k) -> bool
     MapClear,        // m.clear() -> ()
+    TcpConnect,      // tcp_connect(host, port) -> TcpStream?
+    TcpSend,         // s.send(data) -> i64 (bytes sent, -1 on error)
+    TcpRecv,         // s.recv(max) -> str?
+    TcpClose,        // s.close() -> ()
+    TcpIsOpen,       // s.is_open() -> bool
 };
 
 struct ResolvedCall {
@@ -278,6 +284,7 @@ struct SemanticInfo {
     std::unordered_map<NodeId, std::string> scope_names;
     std::vector<std::string> c_includes; // `@c_include("header.h")` directives
     bool uses_concurrency = false;
+    bool uses_sockets = false;
 
     TypeId unit_type() const { return 1; }
     TypeId bool_type() const { return 2; }
@@ -289,6 +296,7 @@ struct SemanticInfo {
     TypeId atomic_i64_type() const { return 17; }
     TypeId file_type() const { return 19; }
     TypeId string_type() const { return 20; }
+    TypeId tcp_stream_type() const { return 21; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

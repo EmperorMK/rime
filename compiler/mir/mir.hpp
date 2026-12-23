@@ -134,6 +134,10 @@ enum class MirRvalueKind : uint8_t {
     FileReadLine,
     FileReadAll,
     FileWrite,
+    TcpConnect,
+    TcpIsOpen,
+    TcpSend,
+    TcpRecv,
     StringNew,
     StringFrom,
     StringLen,
@@ -199,6 +203,8 @@ enum class MirStmtKind : uint8_t {
     FileFlush,      // f.flush()
     FileClose,      // f.close()
     FileFree,       // rime_file_free(local)
+    TcpClose,       // s.close()
+    TcpFree,        // rime_tcp_free(local)
     StringPush,    // s.push(data)
     StringPushChar,// s.push_char(c)
     StringClear,   // s.clear()
@@ -305,6 +311,7 @@ struct MirProgram {
     std::vector<MirFn> functions;
     uint32_t entry_fn_idx = kInvalidMirId; // SemanticInfo::functions index of `main`
     bool uses_concurrency = false;
+    bool uses_sockets = false;
 };
 
 struct MirOptStats {
