@@ -26,3 +26,34 @@ pub fn http_get(host: str, port: i64, path: str) -> String {
     s.close()
     return resp
 }
+
+// Sends a request with an arbitrary method, extra header block and body.
+// `headers` is raw header lines (e.g. "Cookie: a=b\r\nContent-Length: 5\r\n");
+// include Content-Length yourself when sending a body.
+pub fn http_request(host: str, port: i64, method: str, path: str, headers: str, body: str) -> String {
+    let resp = string_new()
+    let s = tcp_connect(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push(method)
+    req.push(" ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\n")
+    req.push(headers)
+    req.push("Connection: close\r\n\r\n")
+    req.push(body)
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}
