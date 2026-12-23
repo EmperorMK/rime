@@ -132,6 +132,8 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::Args:
         case TypeKind::File:
         case TypeKind::String:
+        case TypeKind::Vec:
+        case TypeKind::Slice:
             return true;
         case TypeKind::Task:
             return false;

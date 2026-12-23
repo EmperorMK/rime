@@ -32,6 +32,8 @@ enum class TypeKind : uint8_t {
     Args,      // command-line arguments handle
     File,      // buffered file handle
     String,    // growable heap string handle
+    Vec,       // growable heap vector handle Vec<T>
+    Slice,     // contiguous view handle Slice<T>
     TypeParam,
 };
 
@@ -143,6 +145,20 @@ enum class CallKind : uint8_t {
     StringPushChar,  // s.push_char(c) -> ()
     StringClear,     // s.clear() -> ()
     StringAsStr,     // s.as_str() -> str
+    VecNew,          // vec<T>(cap) -> Vec<T>
+    VecLen,          // v.len() -> i64
+    VecCapacity,     // v.capacity() -> i64
+    VecIsEmpty,      // v.is_empty() -> bool
+    VecPush,         // v.push(val) -> ()
+    VecPop,          // v.pop() -> T?
+    VecGet,          // v.get(i) -> T?
+    VecSet,          // v.set(i, val) -> bool
+    VecClear,        // v.clear() -> ()
+    VecAsSlice,      // v.as_slice() -> Slice<T>
+    VecSlice,        // v.slice(start, end) -> Slice<T>
+    SliceLen,        // s.len() -> i64
+    SliceIsEmpty,    // s.is_empty() -> bool
+    SliceGet,        // s.get(i) -> T?
 };
 
 struct ResolvedCall {
@@ -242,6 +258,8 @@ struct SemanticInfo {
     std::unordered_map<std::string, TypeId> region_ref_cache;
     std::unordered_map<std::string, TypeId> task_cache;
     std::unordered_map<std::string, TypeId> channel_cache;
+    std::unordered_map<std::string, TypeId> vec_cache;
+    std::unordered_map<std::string, TypeId> slice_cache;
     std::unordered_map<std::string, TypeId> struct_inst_cache;
     std::unordered_map<std::string, uint32_t> fn_inst_cache;
     // Maps RegionExpr NodeId -> region name, ScopeExpr NodeId -> scope name
@@ -305,6 +323,8 @@ private:
     TypeId get_or_create_region_ref(NodeId region_node, TypeId elem);
     TypeId get_or_create_task(NodeId scope_node, TypeId elem);
     TypeId get_or_create_channel(TypeId elem);
+    TypeId get_or_create_vec(TypeId elem);
+    TypeId get_or_create_slice(TypeId elem);
     NodeId lookup_region(const std::string& name) const;
     NodeId lookup_conc_scope(const std::string& name) const;
     TypeId resolve_type_ref(TypeRefId tid);
