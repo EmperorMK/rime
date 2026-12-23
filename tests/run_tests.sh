@@ -81,6 +81,7 @@ run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME"
+run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -104,6 +105,7 @@ run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME_SAN"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME_SAN"
+run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -995,7 +997,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic vec_dynamic vec_stdlib vec_core map_basic; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

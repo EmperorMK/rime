@@ -1157,6 +1157,12 @@ bool Resolver::unify_type_param(TypeRefId tr_id, TypeId actual,
                    unify_type_param(ast_.type_ids[tr.args_start + 1], sem_.types[actual].err_type,
                                     tparams, inferred);
         }
+        if (tr.args_len == 2 && nm == "Map" && sem_.types[actual].kind == TypeKind::Map) {
+            return unify_type_param(ast_.type_ids[tr.args_start], sem_.types[actual].key_type,
+                                    tparams, inferred) &&
+                   unify_type_param(ast_.type_ids[tr.args_start + 1], sem_.types[actual].elem_type,
+                                    tparams, inferred);
+        }
         return true;
     }
     return true;

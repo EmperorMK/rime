@@ -1,0 +1,11 @@
+// Hash map helpers.
+
+// Returns the value stored for `key`, or `fallback` when the key is absent.
+pub fn get_or<K, V>(m: Map<K, V>, key: K, fallback: V) -> V {
+    var out: V = fallback
+    match m.get(key) {
+        Some(v) => out = v
+        None => {}
+    }
+    return out
+}

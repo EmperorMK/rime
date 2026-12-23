@@ -1,0 +1,11 @@
+use alloc.map
+
+pub fn main() -> i32 {
+    let m = map<str, i64>(2)
+    m.insert("a", 1)
+    m.insert("b", 2)
+    println(get_or(m, "a", 0))
+    println(get_or(m, "b", 0))
+    println(get_or(m, "c", -1))
+    return 0
+}
