@@ -146,6 +146,17 @@ std::string format_type_ref(const AstArena& ast, const SourceFile& src, TypeRefI
             s.push_back('>');
             return s;
         }
+        case TypeRefKind::Function: {
+            std::string s = "fn(";
+            for (uint32_t i = 0; i + 1 < tr.args_len; ++i) {
+                if (i > 0) s += ", ";
+                s += format_type_ref(ast, src, ast.type_ids[tr.args_start + i]);
+            }
+            s += ") -> ";
+            if (tr.args_len > 0) s += format_type_ref(ast, src, ast.type_ids[tr.args_start + tr.args_len - 1]);
+            else s += "()";
+            return s;
+        }
     }
     return "?";
 }

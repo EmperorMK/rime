@@ -46,6 +46,7 @@ enum class MirConstKind : uint8_t {
     GlobalConst,
     EnumUnitTag,
     OptionNone,
+    FnAddr, // C function pointer constant; text = function c_name
 };
 
 struct MirConst {

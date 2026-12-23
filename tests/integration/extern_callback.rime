@@ -1,0 +1,12 @@
+@c_include("stdlib.h")
+extern "C" fn atexit(cb: fn() -> ()) -> i32
+
+fn on_exit() {
+    println("bye")
+}
+
+pub fn main() -> i32 {
+    atexit(on_exit)
+    println("hi")
+    return 0
+}

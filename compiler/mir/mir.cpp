@@ -69,6 +69,7 @@ void write_const(std::ostringstream& os, const MirConst& c, const SemanticInfo& 
             }
             break;
         case MirConstKind::OptionNone: os << "None"; break;
+        case MirConstKind::FnAddr: os << "fn(" << c.text << ")"; break;
     }
 }
 

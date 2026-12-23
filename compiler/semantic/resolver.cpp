@@ -139,6 +139,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::TcpStream:
         case TypeKind::TcpListener:
         case TypeKind::TlsStream:
+        case TypeKind::Function:
             return true;
         case TypeKind::Task:
             return false;
@@ -167,7 +168,7 @@ Resolver::Resolver(const SourceFile& src, const AstArena& ast, Diagnostics& diag
 void Resolver::register_builtins() {
     auto add = [&](TypeKind k, const char* name, const char* cname) {
         TypeId id = static_cast<TypeId>(sem_.types.size());
-        sem_.types.push_back({k, name, cname, kInvalidId, kInvalidId, kInvalidId});
+        sem_.types.push_back({k, name, cname, kInvalidId, kInvalidId, kInvalidId, kInvalidId, {}});
         sem_.type_by_name[name] = id;
     };
     add(TypeKind::Error, "<error>", "int32_t"); // 0
@@ -217,7 +218,7 @@ TypeId Resolver::get_or_create_option(TypeId elem) {
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = sem_.type_name(elem) + "?";
     std::string cname = "rm_opt_" + std::to_string(id);
-    sem_.types.push_back({TypeKind::Option, disp, cname, kInvalidId, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::Option, disp, cname, kInvalidId, elem, kInvalidId, kInvalidId, {}});
     sem_.option_cache[key] = id;
     return id;
 }
@@ -231,7 +232,7 @@ TypeId Resolver::get_or_create_result(TypeId ok_t, TypeId err_t) {
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = "Result<" + sem_.type_name(ok_t) + ", " + sem_.type_name(err_t) + ">";
     std::string cname = "rm_res_" + std::to_string(id);
-    sem_.types.push_back({TypeKind::Result, disp, cname, kInvalidId, ok_t, err_t});
+    sem_.types.push_back({TypeKind::Result, disp, cname, kInvalidId, ok_t, err_t, kInvalidId, {}});
     sem_.result_cache[key] = id;
     return id;
 }
@@ -246,7 +247,7 @@ TypeId Resolver::get_or_create_region_ref(NodeId region_node, TypeId elem) {
     std::string rname = sem_.region_names.count(region_node) ? sem_.region_names[region_node] : "r";
     std::string disp = "Ref<" + rname + ", " + sem_.type_name(elem) + ">";
     std::string cname = sem_.c_type_name(elem) + "*";
-    sem_.types.push_back({TypeKind::RegionRef, disp, cname, region_node, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::RegionRef, disp, cname, region_node, elem, kInvalidId, kInvalidId, {}});
     sem_.region_ref_cache[key] = id;
     return id;
 }
@@ -268,7 +269,7 @@ TypeId Resolver::get_or_create_task(NodeId scope_node, TypeId elem) {
     std::string sname = sem_.scope_names.count(scope_node) ? sem_.scope_names[scope_node] : "s";
     std::string disp = "Task<" + sname + ", " + sem_.type_name(elem) + ">";
     std::string cname = "rime_task*";
-    sem_.types.push_back({TypeKind::Task, disp, cname, scope_node, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::Task, disp, cname, scope_node, elem, kInvalidId, kInvalidId, {}});
     sem_.task_cache[key] = id;
     return id;
 }
@@ -282,7 +283,7 @@ TypeId Resolver::get_or_create_channel(TypeId elem) {
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = "Channel<" + sem_.type_name(elem) + ">";
     std::string cname = "rime_chan*";
-    sem_.types.push_back({TypeKind::Channel, disp, cname, kInvalidId, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::Channel, disp, cname, kInvalidId, elem, kInvalidId, kInvalidId, {}});
     sem_.channel_cache[key] = id;
     return id;
 }
@@ -295,7 +296,7 @@ TypeId Resolver::get_or_create_vec(TypeId elem) {
 
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = "Vec<" + sem_.type_name(elem) + ">";
-    sem_.types.push_back({TypeKind::Vec, disp, "rime_vec*", kInvalidId, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::Vec, disp, "rime_vec*", kInvalidId, elem, kInvalidId, kInvalidId, {}});
     sem_.vec_cache[key] = id;
     return id;
 }
@@ -308,7 +309,7 @@ TypeId Resolver::get_or_create_slice(TypeId elem) {
 
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = "Slice<" + sem_.type_name(elem) + ">";
-    sem_.types.push_back({TypeKind::Slice, disp, "rime_slice*", kInvalidId, elem, kInvalidId});
+    sem_.types.push_back({TypeKind::Slice, disp, "rime_slice*", kInvalidId, elem, kInvalidId, kInvalidId, {}});
     sem_.slice_cache[key] = id;
     return id;
 }
@@ -322,7 +323,7 @@ TypeId Resolver::get_or_create_map(TypeId key, TypeId value) {
 
     TypeId id = static_cast<TypeId>(sem_.types.size());
     std::string disp = "Map<" + sem_.type_name(key) + ", " + sem_.type_name(value) + ">";
-    sem_.types.push_back({TypeKind::Map, disp, "rime_map*", kInvalidId, value, kInvalidId, key});
+    sem_.types.push_back({TypeKind::Map, disp, "rime_map*", kInvalidId, value, kInvalidId, key, {}});
     sem_.map_cache[k] = id;
     return id;
 }
@@ -334,10 +335,50 @@ NodeId Resolver::lookup_conc_scope(const std::string& name) const {
     return kInvalidId;
 }
 
+TypeId Resolver::get_or_create_fn_type(const std::vector<TypeId>& params, TypeId ret) {
+    if (ret == 0 || ret >= sem_.types.size()) return 0;
+    std::string key = std::to_string(ret);
+    std::string disp = "fn(";
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (i > 0) {
+            key += ",";
+            disp += ", ";
+        }
+        key += std::to_string(params[i]);
+        disp += sem_.type_name(params[i]);
+    }
+    key += ")->" + std::to_string(ret);
+    disp += ") -> " + sem_.type_name(ret);
+    auto it = sem_.fn_type_cache.find(key);
+    if (it != sem_.fn_type_cache.end()) return it->second;
+
+    TypeId id = static_cast<TypeId>(sem_.types.size());
+    TypeInfo ti;
+    ti.kind = TypeKind::Function;
+    ti.name = disp;
+    ti.c_name = "void*";
+    ti.elem_type = ret;
+    ti.param_types = params;
+    sem_.types.push_back(std::move(ti));
+    sem_.fn_type_cache[key] = id;
+    return id;
+}
+
 TypeId Resolver::resolve_type_ref(TypeRefId tid) {
     if (tid == kInvalidId || tid >= ast_.types.size()) return 0;
     const auto& tr = ast_.types[tid];
     if (tr.kind == TypeRefKind::Unit) return sem_.unit_type();
+    if (tr.kind == TypeRefKind::Function) {
+        std::vector<TypeId> params;
+        TypeId ret = sem_.unit_type();
+        if (tr.args_len > 0) {
+            for (uint32_t i = 0; i + 1 < tr.args_len; ++i) {
+                params.push_back(resolve_type_ref(ast_.type_ids[tr.args_start + i]));
+            }
+            ret = resolve_type_ref(ast_.type_ids[tr.args_start + tr.args_len - 1]);
+        }
+        return get_or_create_fn_type(params, ret);
+    }
     if (tr.kind == TypeRefKind::Option) {
         TypeId inner = resolve_type_ref(ast_.type_ids[tr.args_start]);
         return get_or_create_option(inner);
@@ -446,7 +487,7 @@ TypeId Resolver::instantiate_struct(uint32_t gen_idx, const std::vector<TypeId>&
 
     uint32_t si = static_cast<uint32_t>(sem_.structs.size());
     TypeId tid = static_cast<TypeId>(sem_.types.size());
-    sem_.types.push_back({TypeKind::Struct, disp, cname, si, kInvalidId, kInvalidId});
+    sem_.types.push_back({TypeKind::Struct, disp, cname, si, kInvalidId, kInvalidId, kInvalidId, {}});
     sem_.struct_inst_cache[key] = tid;
     sem_.structs.push_back({disp, cname, gt.decl_node, tid, {}});
 
@@ -561,7 +602,7 @@ void Resolver::collect_declarations() {
             uint32_t si = static_cast<uint32_t>(sem_.structs.size());
             TypeId tid = static_cast<TypeId>(sem_.types.size());
             std::string cname = "rm_" + name;
-            sem_.types.push_back({TypeKind::Struct, name, cname, si, kInvalidId, kInvalidId});
+            sem_.types.push_back({TypeKind::Struct, name, cname, si, kInvalidId, kInvalidId, kInvalidId, {}});
             sem_.type_by_name[name] = tid;
             sem_.structs.push_back({name, cname, id, tid, {}});
         } else if (n.kind == NodeKind::EnumDecl) {
@@ -572,7 +613,7 @@ void Resolver::collect_declarations() {
             uint32_t ei = static_cast<uint32_t>(sem_.enums.size());
             TypeId tid = static_cast<TypeId>(sem_.types.size());
             std::string cname = "rm_" + name;
-            sem_.types.push_back({TypeKind::Enum, name, cname, ei, kInvalidId, kInvalidId});
+            sem_.types.push_back({TypeKind::Enum, name, cname, ei, kInvalidId, kInvalidId, kInvalidId, {}});
             sem_.type_by_name[name] = tid;
             sem_.enums.push_back({name, cname, id, tid, false, {}});
         } else if (n.kind == NodeKind::TraitDecl) {
@@ -2447,6 +2488,10 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
                 result = v->type_id;
             } else if (auto cit = sem_.const_by_name.find(name); cit != sem_.const_by_name.end()) {
                 result = sem_.consts[cit->second].type_id;
+            } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
+                const auto& fsig = sem_.functions[fit->second];
+                cur_meta().fn_refs.push_back(fit->second);
+                result = get_or_create_fn_type(fsig.param_types, fsig.ret_type);
             } else {
                 diags_.error("E0240", "undefined identifier '" + name + "'", n.span);
                 result = 0;

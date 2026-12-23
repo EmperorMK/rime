@@ -25,6 +25,7 @@ enum class TypeRefKind : uint8_t {
     Unit,
     Option,  // T?
     Generic, // Name<T1, T2, ...>
+    Function, // fn(T1, T2) -> R; type_ids = [params..., return]
 };
 
 struct TypeRef {

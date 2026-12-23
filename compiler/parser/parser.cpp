@@ -203,7 +203,36 @@ std::vector<TypeRefId> Parser::parse_generic_args() {
 
 TypeRefId Parser::parse_type_ref() {
     TypeRefId base = kInvalidId;
-    if (check(TokenKind::LParen)) {
+    if (check(TokenKind::KwFn)) {
+        Token f = advance();
+        if (!expect(TokenKind::LParen, "'('")) return kInvalidId;
+        std::vector<TypeRefId> args;
+        while (!check(TokenKind::RParen) && !check(TokenKind::Eof)) {
+            // Optional parameter label: `fn(x: i32)` and `fn(i32)` are both accepted.
+            if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Colon) {
+                advance();
+                advance();
+            }
+            TypeRefId pt = parse_type_ref();
+            if (pt == kInvalidId) break;
+            args.push_back(pt);
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::RParen, "')'");
+        TypeRefId ret = kInvalidId;
+        if (match(TokenKind::Arrow)) {
+            ret = parse_type_ref();
+        } else {
+            ret = ast_->add_type({TypeRefKind::Unit, f.span, f.span, 0, 0});
+        }
+        if (ret != kInvalidId) args.push_back(ret);
+        TypeRef tr;
+        tr.kind = TypeRefKind::Function;
+        tr.span = join(f.span, peek().span);
+        tr.args_start = ast_->push_type_ids(args);
+        tr.args_len = static_cast<uint32_t>(args.size());
+        base = ast_->add_type(tr);
+    } else if (check(TokenKind::LParen)) {
         Token l = advance();
         if (check(TokenKind::RParen)) {
             Token r = advance();

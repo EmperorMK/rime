@@ -602,6 +602,13 @@ private:
                 if (lid != kInvalidMirId) {
                     return read_place(place_for_local(lid), t);
                 }
+                if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
+                    MirConst c;
+                    c.kind = MirConstKind::FnAddr;
+                    c.type_id = t;
+                    c.text = sem_.functions[fit->second].c_name;
+                    return MirOperand::cval(std::move(c));
+                }
                 return make_unit_const();
             }
 
@@ -2156,6 +2163,9 @@ MirProgram lower_to_mir(const SourceFile& src,
                 if (rc.kind == CallKind::NormalFn && rc.target_id < sem.functions.size()) {
                     if (reachable.insert(rc.target_id).second) work.push_back(rc.target_id);
                 }
+            }
+            for (uint32_t ref : sem.functions[fi].meta.fn_refs) {
+                if (ref < sem.functions.size() && reachable.insert(ref).second) work.push_back(ref);
             }
             for (const auto& [nid, tid] : sem.functions[fi].meta.node_types) {
                 auto k = ast.nodes[nid].kind;
