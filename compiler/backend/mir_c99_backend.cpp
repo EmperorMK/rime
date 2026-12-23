@@ -133,6 +133,8 @@ public:
         out_ << "    if (end > start) { r.ptr = s.ptr + start; r.len = (size_t)(end - start); }\n";
         out_ << "    return r;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_str_len(rime_str s) { return (int64_t)s.len; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_is_empty(rime_str s) { return s.len == 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_str_find(rime_str s, rime_str needle, int64_t* found) {\n";
         out_ << "    if (needle.len == 0) { *found = 0; return true; }\n";
         out_ << "    if (needle.len > s.len) return false;\n";
@@ -140,6 +142,19 @@ public:
         out_ << "        if (memcmp(s.ptr + i, needle.ptr, needle.len) == 0) { *found = (int64_t)i; return true; }\n";
         out_ << "    }\n";
         out_ << "    return false;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_rfind(rime_str s, rime_str needle, int64_t* found) {\n";
+        out_ << "    if (needle.len == 0) { *found = 0; return true; }\n";
+        out_ << "    if (needle.len > s.len) return false;\n";
+        out_ << "    for (size_t i = s.len - needle.len + 1; i > 0; --i) {\n";
+        out_ << "        size_t pos = i - 1;\n";
+        out_ << "        if (memcmp(s.ptr + pos, needle.ptr, needle.len) == 0) { *found = (int64_t)pos; return true; }\n";
+        out_ << "    }\n";
+        out_ << "    return false;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_contains(rime_str s, rime_str needle) {\n";
+        out_ << "    int64_t found = 0;\n";
+        out_ << "    return rime_str_find(s, needle, &found);\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_str_starts_with(rime_str s, rime_str prefix) {\n";
         out_ << "    return prefix.len <= s.len && (prefix.len == 0 || memcmp(s.ptr, prefix.ptr, prefix.len) == 0);\n";
@@ -1677,9 +1692,23 @@ private:
                         out_ << "    " << lhs_s << " = rime_str_slice(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ");\n";
                         break;
+                    case MirRvalueKind::StrLen:
+                        out_ << "    " << lhs_s << " = rime_str_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StrIsEmpty:
+                        out_ << "    " << lhs_s << " = rime_str_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
                     case MirRvalueKind::StrFind:
                         out_ << "    " << lhs_s << ".is_some = rime_str_find(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", &" << lhs_s << ".value);\n";
+                        break;
+                    case MirRvalueKind::StrRFind:
+                        out_ << "    " << lhs_s << ".is_some = rime_str_rfind(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", &" << lhs_s << ".value);\n";
+                        break;
+                    case MirRvalueKind::StrContains:
+                        out_ << "    " << lhs_s << " = rime_str_contains(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
                         break;
                     case MirRvalueKind::StrStartsWith:
                         out_ << "    " << lhs_s << " = rime_str_starts_with(" << fmt_op(rv.a) << ", "

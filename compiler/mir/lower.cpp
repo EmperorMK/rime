@@ -1489,10 +1489,23 @@ private:
             return assign_to_temp(std::move(rv), rc.result_type);
         }
 
-        if (rc.kind == CallKind::StrFind) {
+        if (rc.kind == CallKind::StrLen || rc.kind == CallKind::StrIsEmpty) {
             const auto& fa = ast_.nodes[n.a];
             MirRvalue rv;
-            rv.kind = MirRvalueKind::StrFind;
+            rv.kind = (rc.kind == CallKind::StrLen) ? MirRvalueKind::StrLen
+                                                    : MirRvalueKind::StrIsEmpty;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::StrFind || rc.kind == CallKind::StrRFind ||
+            rc.kind == CallKind::StrContains) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::StrFind) ? MirRvalueKind::StrFind
+                    : (rc.kind == CallKind::StrRFind) ? MirRvalueKind::StrRFind
+                                                       : MirRvalueKind::StrContains;
             rv.a = lower_expr(fa.a);
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
             rv.type_id = rc.result_type;
