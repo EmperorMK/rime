@@ -1,0 +1,133 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Rime",
+  "scopeName": "source.rime",
+  "fileTypes": ["rime"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#char-literals" },
+    { "include": "#attributes" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#paths" },
+    { "include": "#primitive-types" },
+    { "include": "#type-names" },
+    { "include": "#booleans" },
+    { "include": "#control-keywords" },
+    { "include": "#declaration-keywords" },
+    { "include": "#modifier-keywords" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "include": "#block-comments" },
+        { "match": "//.*$", "name": "comment.line.double-slash.rime" }
+      ]
+    },
+    "block-comments": {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.rime",
+      "patterns": [
+        { "include": "#block-comments" }
+      ]
+    },
+    "strings": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.rime",
+      "patterns": [
+        { "match": "\\\\u\\{[0-9a-fA-F]+\\}", "name": "constant.character.escape.unicode.rime" },
+        { "match": "\\\\x[0-9a-fA-F]{2}", "name": "constant.character.escape.hex.rime" },
+        { "match": "\\\\[\\\\\"'nrtbfv0]", "name": "constant.character.escape.rime" },
+        { "match": "\\\\.", "name": "constant.character.escape.rime" }
+      ]
+    },
+    "char-literals": {
+      "match": "'(?:\\\\(?:u\\{[0-9a-fA-F]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'",
+      "name": "constant.character.rime"
+    },
+    "attributes": {
+      "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": "punctuation.definition.annotation.rime",
+        "2": "entity.name.function.decorator.rime"
+      }
+    },
+    "numbers": {
+      "patterns": [
+        { "match": "\\b0[xX][0-9a-fA-F_]+", "name": "constant.numeric.integer.hexadecimal.rime" },
+        { "match": "\\b0[bB][01_]+", "name": "constant.numeric.integer.binary.rime" },
+        { "match": "(?<![\\w)\\]])-?\\d[\\d_]*\\.[\\d_]+(?:[eE][+-]?\\d+)?", "name": "constant.numeric.float.rime" },
+        { "match": "(?<![\\w)\\]])-?\\d[\\d_]*[eE][+-]?\\d+", "name": "constant.numeric.float.rime" },
+        { "match": "(?<![\\w)\\]])-?\\d[\\d_]*", "name": "constant.numeric.integer.rime" }
+      ]
+    },
+    "functions": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": "keyword.other.fn.rime",
+        "2": "entity.name.function.rime"
+      }
+    },
+    "paths": {
+      "match": "\\b([A-Z][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": "entity.name.type.rime",
+        "2": "constant.other.enum-member.rime"
+      }
+    },
+    "primitive-types": {
+      "match": "\\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str)\\b",
+      "name": "support.type.primitive.rime"
+    },
+    "type-names": {
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "name": "entity.name.type.rime"
+    },
+    "booleans": {
+      "match": "\\b(?:true|false)\\b",
+      "name": "constant.language.boolean.rime"
+    },
+    "control-keywords": {
+      "match": "\\b(?:if|else|while|loop|break|continue|return|match)\\b",
+      "name": "keyword.control.rime"
+    },
+    "declaration-keywords": {
+      "match": "\\b(?:fn|let|var|const|struct|enum|trait|impl|use)\\b",
+      "name": "keyword.other.rime"
+    },
+    "modifier-keywords": {
+      "patterns": [
+        { "match": "\\b(?:pub|extern|comptime|unsafe)\\b", "name": "storage.modifier.rime" },
+        { "match": "\\b(?:read|inout|move)\\b", "name": "storage.modifier.mode.rime" },
+        { "match": "\\bas\\b", "name": "keyword.operator.cast.rime" },
+        { "match": "\\b(?:region|scope)\\b", "name": "keyword.other.rime" },
+        { "match": "\\bself\\b", "name": "variable.language.self.rime" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "match": "->", "name": "punctuation.separator.arrow.rime" },
+        { "match": "=>", "name": "punctuation.separator.fat-arrow.rime" },
+        { "match": "==|!=|<=|>=|&&|\\|\\||\\+=|-=|\\*=|/=|%=", "name": "keyword.operator.rime" },
+        { "match": "[+\\-*/%=<>!&|^~]", "name": "keyword.operator.rime" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": "[()]", "name": "punctuation.section.parens.rime" },
+        { "match": "[\\[\\]]", "name": "punctuation.section.brackets.rime" },
+        { "match": "[{}]", "name": "punctuation.section.braces.rime" },
+        { "match": ",", "name": "punctuation.separator.comma.rime" },
+        { "match": ";", "name": "punctuation.terminator.statement.rime" },
+        { "match": "\\.", "name": "punctuation.separator.dot.rime" },
+        { "match": ":", "name": "punctuation.separator.colon.rime" },
+        { "match": "\\?", "name": "punctuation.definition.optional.rime" }
+      ]
+    }
+  }
+}
