@@ -1,0 +1,376 @@
+// std // json
+//
+// Minimal JSON parser for Rime's built-in `str` type.
+//
+// Usage:
+//     use std.json
+//
+// Everything here is non-owning: a `Json` holds `str` views into the input
+// text (and no heap allocation is performed), so the input passed to
+// `json_parse` must stay alive while the parsed value is used. `Json` is a
+// plain struct, so it is affine in Rime: pass it on as a `read` value (the
+// default parameter mode) rather than moving it when it is needed again.
+//
+// Supported: null, true/false, integers and the full JSON number grammar,
+// strings with escape validation, arrays and objects (nested up to
+// JSON_MAX_DEPTH). Numbers are exposed as i64 via `num`: fractional or
+// exponent forms are validated but their value is not represented (`num`
+// stays 0 and `text` keeps the raw token).
+
+// Upper bound used for open-ended slices; `str.slice` clamps to the string end.
+pub const JSON_VIEW_END: i64 = 9223372036854775807
+
+// Maximum nesting depth accepted for arrays and objects.
+pub const JSON_MAX_DEPTH: i64 = 128
+
+pub enum JsonKind {
+    Null
+    Bool
+    Number
+    Str
+    Array
+    Object
+}
+
+// Flat, non-owning view over one JSON value.
+//
+// - Null:   nothing is set.
+// - Bool:   `flag` holds the value.
+// - Number: `num` holds the parsed integer (0 for fractional forms), `text`
+//           the raw number token.
+// - Str:    `text` is the raw inner text between the quotes; escapes are
+//           validated but not decoded.
+// - Array:  `text` is the raw inner text without the brackets.
+// - Object: `text` is the raw inner text without the braces.
+//
+// All `text` fields are views into the input passed to `json_parse`; that
+// input must outlive the `Json`.
+pub struct Json {
+    kind: JsonKind
+    text: str
+    flag: bool
+    num: i64
+}
+
+// Numeric tag for a kind: 0 Null, 1 Bool, 2 Number, 3 Str, 4 Array, 5 Object.
+// Rime enums have no `==` in the C backend, so kinds are compared by tag.
+pub fn json_kind_tag(k: JsonKind) -> i64 {
+    match k {
+        JsonKind.Null => { return 0 }
+        JsonKind.Bool => { return 1 }
+        JsonKind.Number => { return 2 }
+        JsonKind.Str => { return 3 }
+        JsonKind.Array => { return 4 }
+        JsonKind.Object => { return 5 }
+    }
+}
+
+pub fn json_is_object(j: Json) -> bool {
+    return json_kind_tag(j.kind) == 5
+}
+
+// One byte at `i`, or "" past the end (slice clamps).
+pub fn json_at(s: str, i: i64) -> str {
+    return s.slice(i, i + 1)
+}
+
+pub fn json_is_digit(c: str) -> bool {
+    if c == "" {
+        return false
+    }
+    match "0123456789".find(c) {
+        Some(_) => { return true }
+        None => { return false }
+    }
+}
+
+pub fn json_is_hex(c: str) -> bool {
+    if c == "" {
+        return false
+    }
+    match "0123456789abcdefABCDEF".find(c) {
+        Some(_) => { return true }
+        None => { return false }
+    }
+}
+
+// Skips JSON whitespace (space, tab, LF, CR) and returns the next position.
+pub fn json_skip_ws(s: str, pos: i64) -> i64 {
+    var i = pos
+    loop {
+        let c = json_at(s, i)
+        if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            i = i + 1
+        } else {
+            return i
+        }
+    }
+    return i
+}
+
+// Validates a quoted string starting at `pos` (which must be '"').
+// Returns the index just past the closing quote, or -1 when malformed.
+pub fn json_scan_string(s: str, pos: i64) -> i64 {
+    if json_at(s, pos) != "\"" {
+        return -1
+    }
+    var i = pos + 1
+    loop {
+        let c = json_at(s, i)
+        if c == "" {
+            return -1
+        }
+        if c == "\"" {
+            return i + 1
+        }
+        if c == "\\" {
+            let e = json_at(s, i + 1)
+            if e == "\"" || e == "\\" || e == "/" || e == "b" || e == "f" || e == "n" || e == "r" || e == "t" {
+                i = i + 2
+            } else if e == "u" {
+                if !json_is_hex(json_at(s, i + 2)) || !json_is_hex(json_at(s, i + 3))
+                    || !json_is_hex(json_at(s, i + 4)) || !json_is_hex(json_at(s, i + 5)) {
+                    return -1
+                }
+                i = i + 6
+            } else {
+                return -1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    return -1
+}
+
+// Validates a JSON number starting at `pos`; returns the end index or -1.
+pub fn json_scan_number(s: str, pos: i64) -> i64 {
+    var i = pos
+    if json_at(s, i) == "-" {
+        i = i + 1
+    }
+    let d = json_at(s, i)
+    if d == "0" {
+        i = i + 1
+    } else if json_is_digit(d) {
+        while json_is_digit(json_at(s, i)) {
+            i = i + 1
+        }
+    } else {
+        return -1
+    }
+    if json_at(s, i) == "." {
+        i = i + 1
+        if !json_is_digit(json_at(s, i)) {
+            return -1
+        }
+        while json_is_digit(json_at(s, i)) {
+            i = i + 1
+        }
+    }
+    let e = json_at(s, i)
+    if e == "e" || e == "E" {
+        i = i + 1
+        let sign = json_at(s, i)
+        if sign == "+" || sign == "-" {
+            i = i + 1
+        }
+        if !json_is_digit(json_at(s, i)) {
+            return -1
+        }
+        while json_is_digit(json_at(s, i)) {
+            i = i + 1
+        }
+    }
+    return i
+}
+
+pub fn json_literal(s: str, pos: i64, word: str) -> bool {
+    return s.slice(pos, JSON_VIEW_END).starts_with(word)
+}
+
+// Validates one value starting at `pos` (no leading whitespace).
+// `depth` counts the enclosing containers. Returns the end index or -1.
+pub fn json_scan_value(s: str, pos: i64, depth: i64) -> i64 {
+    if depth > JSON_MAX_DEPTH {
+        return -1
+    }
+    let c = json_at(s, pos)
+    if c == "\"" {
+        return json_scan_string(s, pos)
+    }
+    if c == "{" {
+        return json_scan_object(s, pos, depth)
+    }
+    if c == "[" {
+        return json_scan_array(s, pos, depth)
+    }
+    if c == "t" {
+        if json_literal(s, pos, "true") {
+            return pos + 4
+        }
+        return -1
+    }
+    if c == "f" {
+        if json_literal(s, pos, "false") {
+            return pos + 5
+        }
+        return -1
+    }
+    if c == "n" {
+        if json_literal(s, pos, "null") {
+            return pos + 4
+        }
+        return -1
+    }
+    if c == "-" || json_is_digit(c) {
+        return json_scan_number(s, pos)
+    }
+    return -1
+}
+
+// Validates an array starting at `pos` ('['); returns the end index or -1.
+pub fn json_scan_array(s: str, pos: i64, depth: i64) -> i64 {
+    var i = json_skip_ws(s, pos + 1)
+    if json_at(s, i) == "]" {
+        return i + 1
+    }
+    loop {
+        i = json_scan_value(s, i, depth + 1)
+        if i < 0 {
+            return -1
+        }
+        i = json_skip_ws(s, i)
+        let c = json_at(s, i)
+        if c == "]" {
+            return i + 1
+        }
+        if c != "," {
+            return -1
+        }
+        i = json_skip_ws(s, i + 1)
+    }
+    return -1
+}
+
+// Validates an object starting at `pos` ('{'); returns the end index or -1.
+pub fn json_scan_object(s: str, pos: i64, depth: i64) -> i64 {
+    var i = json_skip_ws(s, pos + 1)
+    if json_at(s, i) == "}" {
+        return i + 1
+    }
+    loop {
+        if json_at(s, i) != "\"" {
+            return -1
+        }
+        i = json_scan_string(s, i)
+        if i < 0 {
+            return -1
+        }
+        i = json_skip_ws(s, i)
+        if json_at(s, i) != ":" {
+            return -1
+        }
+        i = json_skip_ws(s, i + 1)
+        i = json_scan_value(s, i, depth + 1)
+        if i < 0 {
+            return -1
+        }
+        i = json_skip_ws(s, i)
+        let c = json_at(s, i)
+        if c == "}" {
+            return i + 1
+        }
+        if c != "," {
+            return -1
+        }
+        i = json_skip_ws(s, i + 1)
+    }
+    return -1
+}
+
+// Parses ONE JSON value from the start of `s` (after leading whitespace) and
+// requires the rest of `s` to be whitespace only. Returns None on malformed
+// input. The result borrows `s`.
+pub fn json_parse(s: str) -> Json? {
+    let start = json_skip_ws(s, 0)
+    let end = json_scan_value(s, start, 0)
+    if end < 0 {
+        return None
+    }
+    if json_at(s, json_skip_ws(s, end)) != "" {
+        return None
+    }
+    let c = json_at(s, start)
+    if c == "{" {
+        return Some(Json { kind: JsonKind.Object, text: s.slice(start + 1, end - 1), flag: false, num: 0 })
+    }
+    if c == "[" {
+        return Some(Json { kind: JsonKind.Array, text: s.slice(start + 1, end - 1), flag: false, num: 0 })
+    }
+    if c == "\"" {
+        return Some(Json { kind: JsonKind.Str, text: s.slice(start + 1, end - 1), flag: false, num: 0 })
+    }
+    if c == "t" {
+        return Some(Json { kind: JsonKind.Bool, text: "", flag: true, num: 0 })
+    }
+    if c == "f" {
+        return Some(Json { kind: JsonKind.Bool, text: "", flag: false, num: 0 })
+    }
+    if c == "n" {
+        return Some(Json { kind: JsonKind.Null, text: "", flag: false, num: 0 })
+    }
+    let raw = s.slice(start, end)
+    var n: i64 = 0
+    match raw.parse_i64() {
+        Some(v) => { n = v }
+        None => { n = 0 }
+    }
+    return Some(Json { kind: JsonKind.Number, text: raw, flag: false, num: n })
+}
+
+// Finds `key` at the top nesting level of an Object and parses its value.
+// Returns None when `j` is not an Object or the key is absent. The result
+// borrows the same input as `j`.
+pub fn json_object_field(j: Json, key: str) -> Json? {
+    if !json_is_object(j) {
+        return None
+    }
+    let inner = j.text
+    var pos: i64 = 0
+    loop {
+        pos = json_skip_ws(inner, pos)
+        if json_at(inner, pos) != "\"" {
+            return None
+        }
+        let key_end = json_scan_string(inner, pos)
+        if key_end < 0 {
+            return None
+        }
+        let k = inner.slice(pos + 1, key_end - 1)
+        pos = json_skip_ws(inner, key_end)
+        if json_at(inner, pos) != ":" {
+            return None
+        }
+        pos = json_skip_ws(inner, pos + 1)
+        let val_end = json_scan_value(inner, pos, 0)
+        if val_end < 0 {
+            return None
+        }
+        if k == key {
+            return json_parse(inner.slice(pos, val_end))
+        }
+        pos = json_skip_ws(inner, val_end)
+        if json_at(inner, pos) == "," {
+            pos = pos + 1
+        }
+    }
+    return None
+}
+
+pub fn json_valid(s: str) -> bool {
+    match json_parse(s) {
+        Some(_) => { return true }
+        None => { return false }
+    }
+}

@@ -1,0 +1,76 @@
+// JSON parsing: valid documents, object field lookup, escapes and invalid input.
+use std.json
+
+fn tag(j: Json) -> i64 {
+    return json_kind_tag(j.kind)
+}
+
+fn is_number_one(j: Json) -> bool {
+    if tag(j) != 2 {
+        return false
+    }
+    return j.num == 1
+}
+
+fn is_str_two(j: Json) -> bool {
+    if tag(j) != 3 {
+        return false
+    }
+    return j.text == "two"
+}
+
+fn is_object(j: Json) -> bool {
+    return tag(j) == 5
+}
+
+fn is_bool_true(j: Json) -> bool {
+    if tag(j) != 1 {
+        return false
+    }
+    return j.flag
+}
+
+fn field_e_is_true(d: Json) -> bool {
+    match json_object_field(d, "e") {
+        Some(e) => { return is_bool_true(e) }
+        None => { return false }
+    }
+}
+
+pub fn main() -> i32 {
+    let doc = "{\"a\": 1, \"b\": \"two\", \"c\": [1, 2], \"d\": {\"e\": true}}"
+    println(json_valid(doc))
+    let obj = match json_parse(doc) {
+        Some(v) => v
+        None => Json { kind: JsonKind.Null, text: "", flag: false, num: 0
+        }
+    }
+    match json_object_field(obj, "a") {
+        Some(v) => println(is_number_one(v))
+        None => println(false)
+    }
+    match json_object_field(obj, "b") {
+        Some(v) => println(is_str_two(v))
+        None => println(false)
+    }
+    match json_object_field(obj, "c") {
+        Some(v) => println(tag(v) == 4)
+        None => println(false)
+    }
+    match json_object_field(obj, "d") {
+        Some(v) => println(is_object(v))
+        None => println(false)
+    }
+    match json_object_field(obj, "d") {
+        Some(v) => println(field_e_is_true(v))
+        None => println(false)
+    }
+    println(json_valid("\"a\\\"b\""))
+    println(json_valid("{\"a\":"))
+    println(json_valid("[1, 2"))
+    println(json_valid("\"unterminated"))
+    println(json_valid("nul"))
+    println(json_valid("1 x"))
+    println(json_valid(""))
+    return 0
+}
