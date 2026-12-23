@@ -88,5 +88,51 @@ pub fn main() -> i32 {
         }
     }
     println(rn) // 63
+
+    // Inclusive ranges: `..=` yields the end bound.
+    var ri: i64 = 0
+    for i in 0..=3 {
+        ri += i
+    }
+    println(ri) // 6
+
+    let ia: i64 = 2
+    let ib: i64 = 5
+    var ris: i64 = 0
+    for i in ia..=ib {
+        ris += i
+    }
+    println(ris) // 14
+
+    var ric: i64 = 0
+    for i in 0..=5 {
+        if i == 2 { continue }
+        ric += i
+    }
+    println(ric) // 13
+
+    var rib: i64 = 0
+    for i in 0..=10 {
+        if i == 3 { break }
+        rib += i
+    }
+    println(rib) // 3
+
+    var rie: i64 = 0
+    for i in 4..=4 {
+        rie += i
+    }
+    for i in 6..=2 {
+        rie += i
+    }
+    println(rie) // 4
+
+    var rin: i64 = 0
+    for i in 0..=1 {
+        for j in 0..=1 {
+            rin += i * 10 + j
+        }
+    }
+    println(rin) // 22
     return 0
 }
