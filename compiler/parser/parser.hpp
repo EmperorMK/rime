@@ -74,7 +74,8 @@ private:
     NodeId parse_if();
     NodeId parse_while();
     NodeId parse_for();
-    NodeId desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body);
+    NodeId desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body,
+                             bool inclusive);
     NodeId parse_loop();
     NodeId parse_match();
     NodeId parse_comptime_expr();

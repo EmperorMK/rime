@@ -874,6 +874,9 @@ NodeId Parser::parse_while() {
 //       }
 //   }
 //
+// `for i in lo..=hi` is the same with `<=` in the loop condition and the same
+// increment, so `hi` is yielded exactly once.
+//
 // The counter is hidden and `i` is a per-iteration `let`, not a mutable `var`:
 // incrementing a user-visible `i` before BODY would make the body observe the
 // next value. `..` is not a lexer token; only a `for` header makes the postfix
@@ -906,6 +909,10 @@ NodeId Parser::parse_for() {
     if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot) {
         advance(); // .
         advance(); // .
+        // `..=` makes the end bound inclusive; the lexer has no `..=` token, so
+        // consume a following `=` here, only in a for header.
+        const bool inclusive = check(TokenKind::Eq);
+        if (inclusive) advance();
         if (check(TokenKind::LBrace) || check(TokenKind::Eof)) {
             diags_.error("E0111", "expected range end expression after '..'", peek().span);
             return kInvalidId;
@@ -918,7 +925,7 @@ NodeId Parser::parse_for() {
         }
         NodeId body = parse_block();
         if (body == kInvalidId) return kInvalidId;
-        return desugar_for_range(kw, var_tok, first, hi, body);
+        return desugar_for_range(kw, var_tok, first, hi, body, inclusive);
     }
 
     NodeId iterable = first;
@@ -1041,7 +1048,8 @@ NodeId Parser::parse_for() {
 }
 
 // Range form `for i in lo..hi`: see the design comment in parse_for.
-NodeId Parser::desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body) {
+NodeId Parser::desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body,
+                                bool inclusive) {
     const std::string suffix = std::to_string(synth_counter_++);
     const Span lo_name = src_.add_synthetic("$rng_lo_" + suffix);
     const Span hi_name = src_.add_synthetic("$rng_hi_" + suffix);
@@ -1104,7 +1112,8 @@ NodeId Parser::desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, 
     init.span = var_tok.span;
     const NodeId init_id = ast_->add_node(init);
 
-    const NodeId cond = binary(BinOp::Lt, ident(idx_name), ident(hi_name));
+    const NodeId cond =
+        binary(inclusive ? BinOp::Le : BinOp::Lt, ident(idx_name), ident(hi_name));
 
     // `let i = $rng_i`: the loop variable is a per-iteration binding.
     Node elem;
