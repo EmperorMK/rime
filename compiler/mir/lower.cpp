@@ -1399,6 +1399,17 @@ private:
             return assign_to_temp(std::move(rv), rc.result_type);
         }
 
+        if (rc.kind == CallKind::StrSlice) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::StrSlice;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
         if (rc.kind == CallKind::StringPush || rc.kind == CallKind::StringPushChar) {
             const auto& fa = ast_.nodes[n.a];
             MirStmt st;

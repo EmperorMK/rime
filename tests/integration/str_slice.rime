@@ -1,0 +1,12 @@
+// str.slice(start, end): non-owning view with clamping, no allocation.
+pub fn main() -> i32 {
+    let s = "hello"
+    println(s.slice(1, 3) == "el")
+    println(s.slice(0, 5) == "hello")
+    println(s.slice(2, 4) == "ll")
+    println(s.slice(-2, 99) == "hello")
+    println(s.slice(3, 1) == "")
+    println(s.slice(10, 20) == "")
+    println(s.slice(2, 2) == "")
+    return 0
+}

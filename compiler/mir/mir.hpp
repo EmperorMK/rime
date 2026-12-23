@@ -148,6 +148,7 @@ enum class MirRvalueKind : uint8_t {
     StringLen,
     StringIsEmpty,
     StringAsStr,
+    StrSlice,      // s.slice(start, end) -> str
     VecNew,        // vec<T>(cap) -> Vec<T>
     VecLen,        // v.len() -> i64
     VecCapacity,   // v.capacity() -> i64

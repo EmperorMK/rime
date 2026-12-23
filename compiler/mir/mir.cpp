@@ -333,6 +333,15 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StrSlice:
+            os << "str_slice(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::VecNew:
             os << "vec_new(";
             write_op(os, rv.a, fn, sem);

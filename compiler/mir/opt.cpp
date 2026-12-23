@@ -82,6 +82,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::VecGet ||
            k == MirRvalueKind::VecSet ||
            k == MirRvalueKind::VecSlice ||
+           k == MirRvalueKind::StrSlice ||
            k == MirRvalueKind::SliceGet ||
            k == MirRvalueKind::MapGet ||
            k == MirRvalueKind::MapContains ||
@@ -89,7 +90,8 @@ bool rvalue_uses_b(MirRvalueKind k) {
 }
 
 bool rvalue_uses_c(MirRvalueKind k) {
-    return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice;
+    return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
+           k == MirRvalueKind::StrSlice;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {

@@ -106,6 +106,17 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_slice(rime_str s, int64_t start, int64_t end) {\n";
+        out_ << "    int64_t len = (int64_t)s.len;\n";
+        out_ << "    if (start < 0) start = 0;\n";
+        out_ << "    if (start > len) start = len;\n";
+        out_ << "    if (end < 0) end = 0;\n";
+        out_ << "    if (end > len) end = len;\n";
+        out_ << "    if (end < start) end = start;\n";
+        out_ << "    rime_str r = {s.ptr, 0};\n";
+        out_ << "    if (end > start) { r.ptr = s.ptr + start; r.len = (size_t)(end - start); }\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
         out_ << "typedef struct { int64_t argc; char** argv; } rime_args;\n";
         out_ << "static inline RIME_UNUSED int64_t rime_args_len(rime_args* a) { return a ? a->argc : 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_args_get(rime_args* a, int64_t i, rime_str* out) {\n";
@@ -1428,6 +1439,10 @@ private:
                         break;
                     case MirRvalueKind::StringAsStr:
                         out_ << "    " << lhs_s << " = rime_string_as_str(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StrSlice:
+                        out_ << "    " << lhs_s << " = rime_str_slice(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ");\n";
                         break;
                     case MirRvalueKind::VecNew:
                         out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";

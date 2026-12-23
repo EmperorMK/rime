@@ -149,6 +149,7 @@ enum class CallKind : uint8_t {
     StringPushChar,  // s.push_char(c) -> ()
     StringClear,     // s.clear() -> ()
     StringAsStr,     // s.as_str() -> str
+    StrSlice,        // s.slice(start, end) -> str
     VecNew,          // vec<T>(cap) -> Vec<T>
     VecLen,          // v.len() -> i64
     VecCapacity,     // v.capacity() -> i64

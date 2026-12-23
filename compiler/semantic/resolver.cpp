@@ -1500,6 +1500,18 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'", callee.name);
             return 0;
         }
+        // Check str `.slice(start, end)`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Str) {
+            if (member == "slice" && raw_args.size() == 2) {
+                check_expr(raw_args[0], sem_.i64_type());
+                check_expr(raw_args[1], sem_.i64_type());
+                cur_meta().calls[id] = {CallKind::StrSlice, kInvalidId, 0, sem_.str_type()};
+                cur_meta().node_types[id] = sem_.str_type();
+                return sem_.str_type();
+            }
+            diags_.error("E0506", "str supports '.slice(start, end)'", callee.name);
+            return 0;
+        }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::String) {
             if (member == "len" && raw_args.empty()) {
