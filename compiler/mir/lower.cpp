@@ -266,7 +266,7 @@ private:
         }
         if (n.kind == NodeKind::FieldAccess && !meta().variant_refs.count(id)) {
             MirPlace base = lower_place(n.a);
-            base.proj.push_back({MirProjection::Kind::Field, std::string(src_.slice(n.name)), node_type(id)});
+            base.proj.push_back({MirProjection::Kind::Field, std::string(src_.slice(n.name)), node_type(id), node_type(n.a)});
             return base;
         }
         // Fallback: materialize rvalue into a temp

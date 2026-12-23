@@ -196,6 +196,7 @@ struct Node {
     Span span;
     Span name;       // ident, decl name, field name, impl target type
     Span extra_name; // trait name in `impl Trait for Type`
+    Span c_name;     // `@c_name("...")` C type name override on a struct
 
     TypeRefId type_ref = kInvalidId; // annotation, return type, cast target, or struct-lit type args container
 

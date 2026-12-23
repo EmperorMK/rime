@@ -795,6 +795,7 @@ public:
         // Forward-declare aggregate types
         for (TypeId tid = 0; tid < sem_.types.size(); ++tid) {
             const auto& ti = sem_.types[tid];
+            if (ti.kind == TypeKind::Struct && sem_.is_c_repr_struct(tid)) continue;
             if (ti.kind == TypeKind::Struct || ti.kind == TypeKind::Option || ti.kind == TypeKind::Result) {
                 out_ << "typedef struct " << ti.c_name << " " << ti.c_name << ";\n";
             }
@@ -1109,6 +1110,7 @@ private:
         if (ti.kind == TypeKind::Struct) {
             emitted_types_.insert(tid);
             const auto& st = sem_.structs[ti.decl_id];
+            if (st.is_c_repr) return;
             for (const auto& f : st.fields) emit_type_def(f.type_id);
             out_ << "struct " << st.c_name << " {\n";
             for (const auto& f : st.fields) {
@@ -1190,7 +1192,8 @@ private:
                     after_deref = true;
                     break;
                 case MirProjection::Kind::Field:
-                    s += ".f_" + pr.field_name;
+                    s += sem_.is_c_repr_struct(pr.owner_type) ? "." : ".f_";
+                    s += pr.field_name;
                     after_deref = false;
                     break;
                 case MirProjection::Kind::OptionValue:
@@ -1446,9 +1449,10 @@ private:
                         out_ << "    " << lhs_s << " = (" << c_type(rv.type_id) << "){";
                         if (rv.fields.empty()) out_ << "0";
                         else {
+                            const bool c_repr = sem_.is_c_repr_struct(rv.type_id);
                             for (size_t i = 0; i < rv.fields.size(); ++i) {
                                 if (i > 0) out_ << ", ";
-                                out_ << ".f_" << rv.fields[i].name << " = " << fmt_op(rv.fields[i].value);
+                                out_ << (c_repr ? "." : ".f_") << rv.fields[i].name << " = " << fmt_op(rv.fields[i].value);
                             }
                         }
                         out_ << "};\n";

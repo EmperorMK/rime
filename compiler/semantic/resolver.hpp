@@ -59,6 +59,7 @@ struct StructInfo {
     std::string c_name;
     NodeId decl_node = kInvalidId;
     TypeId type_id = 0;
+    bool is_c_repr = false; // `@c_name("...")`: use the C header's type directly
     struct Field {
         std::string name;
         TypeId type_id = 0;
@@ -335,6 +336,7 @@ struct SemanticInfo {
     bool is_float(TypeId t) const;
     bool is_numeric(TypeId t) const { return is_integer(t) || is_float(t); }
     bool is_copy(TypeId t) const;
+    bool is_c_repr_struct(TypeId t) const;
     uint32_t lookup_drop(TypeId t) const;
     const std::string& type_name(TypeId t) const;
     const std::string& c_type_name(TypeId t) const;

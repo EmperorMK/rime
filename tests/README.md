@@ -6,6 +6,7 @@ Layout:
 - `integration/` — end-to-end programs executed with `rime run`; each expected output is checked against `tests/run_tests.sh` for both the optimized binary and the ASan+UBSan build.
   - `modules_stdlib.rime` — Phase 8 `use core.* / alloc.* / std.*` imports, selective imports, `pub` exports.
   - `extern_c.rime` — Phase 8 `extern "C"` declarations, `@c_include`, and `str` ABI passing.
+  - `extern_struct.rime` — Phase 8 structs by layout across the C ABI (`@c_name`, struct return and by-value parameter).
   - `cli_args.rime` — `main(args: Args)` argv handle and `rime run -- <args>` forwarding.
   - `file_io.rime` — `file_open`/`is_open`/`read_line`/`read_all`/`write`/`flush`/`close` plus `std.fs` helpers.
   - `string_dynamic.rime` — dynamic `String` growth, `push`/`push_char`/`clear`/`as_str` plus `alloc.string` helpers.

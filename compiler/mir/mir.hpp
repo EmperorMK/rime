@@ -26,6 +26,7 @@ struct MirProjection {
     Kind kind = Kind::Field;
     std::string field_name;
     TypeId field_type = 0;
+    TypeId owner_type = 0; // struct type for Field projections
 };
 
 struct MirPlace {

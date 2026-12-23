@@ -182,6 +182,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             out << "@c_include(" << src.slice(n.name) << ")\n";
             break;
         case NodeKind::StructDecl:
+            if (n.c_name.len() > 0) out << "@c_name(" << src.slice(n.c_name) << ") ";
             out << vis_prefix(n) << "struct " << src.slice(n.name);
             dump_generics(ast, src, n.gen_start, n.gen_len, out);
             out << "\n";
