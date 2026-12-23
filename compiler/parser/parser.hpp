@@ -24,6 +24,9 @@ private:
     AstArena* ast_ = nullptr;
     size_t pos_ = 0;
     uint32_t synth_counter_ = 0;
+    // Inside a `for` header: stop at a two-dot sequence so `lo..hi` can be
+    // detected without adding a range operator to the expression grammar.
+    bool range_header_ = false;
 
     // Recursion guard: deeply nested input must produce a diagnostic, not a stack overflow.
     static constexpr int kMaxNesting = 512;
@@ -71,6 +74,7 @@ private:
     NodeId parse_if();
     NodeId parse_while();
     NodeId parse_for();
+    NodeId desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body);
     NodeId parse_loop();
     NodeId parse_match();
     NodeId parse_comptime_expr();
