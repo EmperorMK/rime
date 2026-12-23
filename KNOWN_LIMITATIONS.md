@@ -14,7 +14,7 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), implemented on the C99
-  backend, plus postfix indexing `v[i]` for `Vec<T>` (i64 index, bounds-checked
+  backend, plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
   and aborts with `panic: index out of bounds` on OOB). The native x86-64
   backend supports Vec core plus `.get`/`.pop` for
   scalar element types; it declines `.set` and Slice operations, where
@@ -36,7 +36,7 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `string_from(str) -> String`; methods `.len() -> i64`, `.is_empty() -> bool`,
   `.push(data: str)`, `.push_char(c: char)`, `.clear()`, `.as_str() -> str`;
   automatically freed at scope exit. `std.alloc.string` adds `concat`, `join3`,
-  and `repeat`. There is no indexing, slicing, or owned-string conversion yet.
+  and `repeat`. There is no indexing or slicing on `String` itself (use `.as_str()` with `str.slice`), and no conversion from `String` to an owned `str`.
 - **File IO is basic:** built-in `file_open(path, mode)` returns a `File` handle
   with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, and
   `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,
@@ -49,7 +49,7 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
   and `.close()`. Handles are auto-closed at scope exit. Implemented on the C99
   backend only; the native backend declines it and falls back to C99. There is
-  no UDP, and no HTTP yet.
+  no UDP, and no HTTP server (client helpers live in `std.http`).
 - **TLS client is C99 only and minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
