@@ -18,6 +18,7 @@ enum class TypeKind : uint8_t {
     Bool,
     Char,
     Str,
+    CStr,      // NUL-terminated C string view (`const char*`)
     I8, I16, I32, I64, Isize,
     U8, U16, U32, U64, Usize,
     F32, F64,
@@ -157,6 +158,8 @@ enum class CallKind : uint8_t {
     StrEndsWith,     // s.ends_with(suffix) -> bool
     StrTrim,         // s.trim() -> str
     StrParseI64,     // s.parse_i64() -> i64?
+    StrToCStr,       // to_cstr(s) -> cstr (heap copy, NUL-terminated)
+    CStrToStr,       // cstr_to_str(c) -> str (strlen view)
     VecNew,          // vec<T>(cap) -> Vec<T>
     VecLen,          // v.len() -> i64
     VecCapacity,     // v.capacity() -> i64
@@ -322,6 +325,7 @@ struct SemanticInfo {
     TypeId tcp_stream_type() const { return 21; }
     TypeId tcp_listener_type() const { return 22; }
     TypeId tls_stream_type() const { return 23; }
+    TypeId cstr_type() const { return 24; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

@@ -70,6 +70,22 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
+        // `cstr` is a non-owning `const char*` view. `rime_cstr_from_str` makes a
+        // NUL-terminated heap copy for use at a C ABI boundary; that copy is
+        // intentionally process-lifetime (leaked) because `cstr` carries no
+        // ownership. `rime_str_from_cstr` is a view valid while the C string lives.
+        out_ << "static inline RIME_UNUSED const char* rime_cstr_from_str(rime_str s) {\n";
+        out_ << "    char* copy = (char*)malloc(s.len + 1);\n";
+        out_ << "    if (!copy) abort();\n";
+        out_ << "    if (s.len > 0) memcpy(copy, s.ptr, s.len);\n";
+        out_ << "    copy[s.len] = '\\0';\n";
+        out_ << "    return copy;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_from_cstr(const char* s) {\n";
+        out_ << "    if (!s) { rime_str r = {\"\", 0}; return r; }\n";
+        out_ << "    rime_str r = {s, strlen(s)};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -329,7 +345,10 @@ private:
 
     void emit_fn_sig(const FnSig& sig) {
         bool exported = library_ && sig.is_pub;
-        out_ << ((sig.is_extern || exported) ? "extern " : "static ") << c_type(sig.ret_type) << " " << sig.c_name << "(";
+        const bool cstr_ret = sig.is_extern && sem_.types[sig.ret_type].kind == TypeKind::CStr;
+        // libc functions return `char*` (getenv, strdup, ...), so an extern `cstr`
+        // return must match that or redeclaring them conflicts with the header.
+        out_ << ((sig.is_extern || exported) ? "extern " : "static ") << (cstr_ret ? "char*" : c_type(sig.ret_type)) << " " << sig.c_name << "(";
         if (sig.param_names.empty()) {
             out_ << "void";
         } else {
@@ -747,6 +766,9 @@ private:
                 if (newline) out_ << " putchar('\\n');";
                 out_ << " }\n";
                 break;
+            case TypeKind::CStr:
+                out_ << "{ const char* _s = " << val << "; printf(\"%s" << nl << "\", _s ? _s : \"(null)\"); }\n";
+                break;
             case TypeKind::Bool:
                 out_ << "printf(\"%s" << nl << "\", (" << val << ") ? \"true\" : \"false\");\n";
                 break;
@@ -944,7 +966,8 @@ private:
                 break;
             case NodeKind::StringLit: {
                 std::string_view raw = src_.slice(n.span);
-                ss << "rime_str_lit(" << raw << ", sizeof(" << raw << ") - 1)";
+                if (node_type(id) == sem_.cstr_type()) ss << raw;
+                else ss << "rime_str_lit(" << raw << ", sizeof(" << raw << ") - 1)";
                 break;
             }
             case NodeKind::CharLit:
@@ -1046,6 +1069,14 @@ private:
                 if (rc.kind == CallKind::RegionWrite) {
                     const auto& fa = ast_.nodes[n.a];
                     ss << "(*(" << expr_str(fa.a) << ") = " << expr_str(ast_.node_ids[n.list_start]) << ")";
+                    break;
+                }
+                if (rc.kind == CallKind::StrToCStr) {
+                    ss << "rime_cstr_from_str(" << expr_str(ast_.node_ids[n.list_start]) << ")";
+                    break;
+                }
+                if (rc.kind == CallKind::CStrToStr) {
+                    ss << "rime_str_from_cstr(" << expr_str(ast_.node_ids[n.list_start]) << ")";
                     break;
                 }
                 const auto& sig = sem_.functions[rc.target_id];

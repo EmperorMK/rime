@@ -121,6 +121,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::Bool:
         case TypeKind::Char:
         case TypeKind::Str:
+        case TypeKind::CStr:
         case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
         case TypeKind::I64: case TypeKind::Isize:
         case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
@@ -193,6 +194,7 @@ void Resolver::register_builtins() {
     add(TypeKind::TcpStream, "TcpStream", "rime_tcp_stream*"); // 21
     add(TypeKind::TcpListener, "TcpListener", "rime_tcp_listener*"); // 22
     add(TypeKind::TlsStream, "TlsStream", "rime_tls*"); // 23
+    add(TypeKind::CStr, "cstr", "const char*"); // 24
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1868,6 +1870,27 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         return sem_.string_type();
     }
 
+    if (fname == "to_cstr") {
+        if (raw_args.size() != 1) {
+            diags_.error("E0231", "'to_cstr' expects 1 argument", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        cur_meta().calls[id] = {CallKind::StrToCStr, kInvalidId, 0, sem_.cstr_type()};
+        cur_meta().node_types[id] = sem_.cstr_type();
+        return sem_.cstr_type();
+    }
+    if (fname == "cstr_to_str") {
+        if (raw_args.size() != 1) {
+            diags_.error("E0231", "'cstr_to_str' expects 1 argument", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.cstr_type());
+        cur_meta().calls[id] = {CallKind::CStrToStr, kInvalidId, 0, sem_.str_type()};
+        cur_meta().node_types[id] = sem_.str_type();
+        return sem_.str_type();
+    }
+
     // Built-in Option/Result constructors
     if (fname == "Some") {
         if (raw_args.size() != 1) {
@@ -2397,7 +2420,13 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
         case NodeKind::FloatLit:
             result = (expected != kInvalidId && sem_.is_float(expected)) ? expected : sem_.f64_type();
             break;
-        case NodeKind::StringLit: result = sem_.str_type(); break;
+        case NodeKind::StringLit:
+            // A literal is NUL-terminated, so it can also be used as a `cstr`.
+            result = (expected != kInvalidId && expected != 0 &&
+                      sem_.types[expected].kind == TypeKind::CStr)
+                         ? expected
+                         : sem_.str_type();
+            break;
         case NodeKind::CharLit: result = sem_.char_type(); break;
         case NodeKind::BoolLit: result = sem_.bool_type(); break;
         case NodeKind::UnitLit: result = sem_.unit_type(); break;

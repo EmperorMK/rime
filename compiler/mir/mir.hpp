@@ -42,6 +42,7 @@ enum class MirConstKind : uint8_t {
     Float,
     Char,
     Str,
+    CStr,
     GlobalConst,
     EnumUnitTag,
     OptionNone,
@@ -160,6 +161,8 @@ enum class MirRvalueKind : uint8_t {
     StrEndsWith,   // s.ends_with(suffix) -> bool
     StrTrim,       // s.trim() -> str
     StrParseI64,   // s.parse_i64() -> i64?
+    StrToCStr,     // to_cstr(s) -> cstr (heap copy, NUL-terminated)
+    CStrToStr,     // cstr_to_str(c) -> str (strlen view)
     VecNew,        // vec<T>(cap) -> Vec<T>
     VecLen,        // v.len() -> i64
     VecCapacity,   // v.capacity() -> i64

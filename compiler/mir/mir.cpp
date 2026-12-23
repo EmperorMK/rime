@@ -59,6 +59,7 @@ void write_const(std::ostringstream& os, const MirConst& c, const SemanticInfo& 
         case MirConstKind::Float: os << c.float_val; break;
         case MirConstKind::Char: os << c.text; break;
         case MirConstKind::Str: os << c.text; break;
+        case MirConstKind::CStr: os << c.text; break;
         case MirConstKind::GlobalConst: os << "const(" << c.text << ")"; break;
         case MirConstKind::EnumUnitTag:
             if (c.enum_idx < sem.enums.size()) {
@@ -410,6 +411,16 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             break;
         case MirRvalueKind::StrParseI64:
             os << "str_parse_i64(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrToCStr:
+            os << "to_cstr(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::CStrToStr:
+            os << "cstr_to_str(";
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
