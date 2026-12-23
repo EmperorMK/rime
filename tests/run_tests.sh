@@ -84,6 +84,7 @@ run_integration "file_io"            tests/integration/file_io.rime             
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME"
+run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse' "$RIME"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME"
@@ -247,6 +248,7 @@ run_integration "file_io"            tests/integration/file_io.rime             
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME_SAN"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
+run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse' "$RIME_SAN"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME_SAN"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME_SAN"
@@ -1157,7 +1159,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

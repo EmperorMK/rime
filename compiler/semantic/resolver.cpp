@@ -1649,6 +1649,16 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         }
         // Check str `.slice(start, end)`
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Str) {
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StrLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "is_empty" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StrIsEmpty, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
             if (member == "slice" && raw_args.size() == 2) {
                 check_expr(raw_args[0], sem_.i64_type());
                 check_expr(raw_args[1], sem_.i64_type());
@@ -1662,6 +1672,19 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().calls[id] = {CallKind::StrFind, kInvalidId, 0, opt_t};
                 cur_meta().node_types[id] = opt_t;
                 return opt_t;
+            }
+            if (member == "rfind" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                TypeId opt_t = get_or_create_option(sem_.i64_type());
+                cur_meta().calls[id] = {CallKind::StrRFind, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "contains" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::StrContains, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
             }
             if (member == "starts_with" && raw_args.size() == 1) {
                 check_expr(raw_args[0], sem_.str_type());
@@ -1686,7 +1709,7 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = opt_t;
                 return opt_t;
             }
-            diags_.error("E0506", "str supports '.slice(start, end)', '.find(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'", callee.name);
+            diags_.error("E0506", "str supports '.len()', '.is_empty()', '.slice(start, end)', '.find(needle)', '.rfind(needle)', '.contains(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'", callee.name);
             return 0;
         }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`

@@ -1,0 +1,74 @@
+// str.len() / str.is_empty() / str.rfind(needle) / str.contains(needle).
+pub fn main() -> i32 {
+    // len: byte length
+    println("".len() == 0)
+    println("hello".len() == 5)
+    println("a\nb".len() == 3)
+
+    // is_empty
+    println("".is_empty())
+    println("a".is_empty())
+    println(" ".is_empty())
+
+    // rfind: byte index of the last occurrence, empty needle matches find -> Some(0)
+    match "hello".rfind("l") {
+        Some(x) => println(x == 3)
+        None => println(false)
+    }
+    match "hello".rfind("ll") {
+        Some(x) => println(x == 2)
+        None => println(false)
+    }
+    match "hello".rfind("he") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "hello".rfind("lo") {
+        Some(x) => println(x == 3)
+        None => println(false)
+    }
+    match "ababab".rfind("ab") {
+        Some(x) => println(x == 4)
+        None => println(false)
+    }
+    match "aaaa".rfind("aa") {
+        Some(x) => println(x == 2)
+        None => println(false)
+    }
+    match "abc".rfind("abc") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "abc".rfind("z") {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "abc".rfind("abcd") {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "abc".rfind("") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "".rfind("") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "".rfind("a") {
+        Some(x) => println(false)
+        None => println(true)
+    }
+
+    // contains
+    println("hello".contains("ll"))
+    println("hello".contains("he"))
+    println("hello".contains("lo"))
+    println("hello".contains("hello"))
+    println("hello".contains("z"))
+    println("hello".contains("hello!"))
+    println("hello".contains(""))
+    println("".contains(""))
+    println("".contains("a"))
+    return 0
+}

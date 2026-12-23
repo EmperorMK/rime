@@ -391,6 +391,30 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StrRFind:
+            os << "str_rfind(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrContains:
+            os << "str_contains(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrLen:
+            os << "str_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrIsEmpty:
+            os << "str_is_empty(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::StrStartsWith:
             os << "str_starts_with(";
             write_op(os, rv.a, fn, sem);

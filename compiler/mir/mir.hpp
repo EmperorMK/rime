@@ -159,6 +159,10 @@ enum class MirRvalueKind : uint8_t {
     StringAsStr,
     StrSlice,      // s.slice(start, end) -> str
     StrFind,       // s.find(needle) -> i64?
+    StrRFind,      // s.rfind(needle) -> i64?
+    StrContains,   // s.contains(needle) -> bool
+    StrLen,        // s.len() -> i64
+    StrIsEmpty,    // s.is_empty() -> bool
     StrStartsWith, // s.starts_with(prefix) -> bool
     StrEndsWith,   // s.ends_with(suffix) -> bool
     StrTrim,       // s.trim() -> str
