@@ -9,6 +9,15 @@ pub fn main() -> i32 {
     v.push(7)
     println(v.len())
     println(v.capacity() >= 3)
+    match v.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    match v.pop() {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(v.len())
     v.clear()
     println(v.len())
     println(v.is_empty())

@@ -1182,6 +1182,46 @@ private:
                     }
                     return true;
                 }
+                if (st.rhs.kind == MirRvalueKind::VecGet || st.rhs.kind == MirRvalueKind::VecPop) {
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(t).size);
+                    const int voff = static_cast<int>(layouts_.option_value_offset(t));
+                    if (via_ptr) {
+                        text_ << "    movq %r11, " << mem(scratch_) << "\n";
+                        zero_range(off, size, true);
+                    } else {
+                        zero_range(off, size, false);
+                    }
+                    if (!eval_operand(st.rhs.a)) return false;
+                    text_ << "    movq %rax, %rdi\n";
+                    if (st.rhs.kind == MirRvalueKind::VecGet) {
+                        if (!eval_operand(st.rhs.b)) return false;
+                        text_ << "    movq %rax, %rsi\n";
+                        if (via_ptr) {
+                            text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                            text_ << "    leaq " << (off + voff) << "(%r11), %rdx\n";
+                        } else {
+                            text_ << "    leaq " << mem(off + voff) << ", %rdx\n";
+                        }
+                        text_ << "    call .Lrime_vec_get\n";
+                    } else {
+                        if (via_ptr) {
+                            text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                            text_ << "    leaq " << (off + voff) << "(%r11), %rsi\n";
+                        } else {
+                            text_ << "    leaq " << mem(off + voff) << ", %rsi\n";
+                        }
+                        text_ << "    call .Lrime_vec_pop\n";
+                    }
+                    if (via_ptr) {
+                        text_ << "    movq " << mem(scratch_) << ", %r11\n";
+                        text_ << "    movb %al, " << off << "(%r11)\n";
+                    } else {
+                        text_ << "    movb %al, " << mem(off) << "\n";
+                    }
+                    return true;
+                }
                 if (st.rhs.kind == MirRvalueKind::RegionRead &&
                     is_aggregate_kind(kind(st.rhs.type_id))) {
                     if (!emit_addr_of_reg(st.lhs, "%r10")) return false;
@@ -3499,6 +3539,85 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq %rbx, %rdi\n";
     text << "    call free@PLT\n";
     text << ".Lvf_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // vec_get(v, i, out) -> bool
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_get:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    movq %rdx, %r13\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lvg_false\n";
+    text << "    testq %r12, %r12\n";
+    text << "    js .Lvg_false\n";
+    text << "    cmpq 8(%rbx), %r12\n";
+    text << "    jge .Lvg_false\n";
+    text << "    testq %r13, %r13\n";
+    text << "    je .Lvg_true\n";
+    text << "    movq %r12, %rax\n";
+    text << "    imulq 24(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    movq %rax, %rsi\n";
+    text << "    movq 24(%rbx), %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << ".Lvg_true:\n";
+    text << "    movl $1, %eax\n";
+    text << "    jmp .Lvg_done\n";
+    text << ".Lvg_false:\n";
+    text << "    xorl %eax, %eax\n";
+    text << ".Lvg_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // vec_pop(v, out) -> bool
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_pop:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lvpp_false\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lvpp_false\n";
+    text << "    decq %rax\n";
+    text << "    movq %rax, 8(%rbx)\n";
+    text << "    testq %r12, %r12\n";
+    text << "    je .Lvpp_true\n";
+    text << "    imulq 24(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    movq %rax, %rsi\n";
+    text << "    movq 24(%rbx), %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << ".Lvpp_true:\n";
+    text << "    movl $1, %eax\n";
+    text << "    jmp .Lvpp_done\n";
+    text << ".Lvpp_false:\n";
+    text << "    xorl %eax, %eax\n";
+    text << ".Lvpp_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
     text << "    popq %r12\n";
     text << "    popq %rbx\n";
     text << "    popq %rbp\n";
