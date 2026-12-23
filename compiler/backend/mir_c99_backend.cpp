@@ -369,6 +369,89 @@ public:
         out_ << "    return true;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED void rime_slice_free(rime_slice* s) { free(s); }\n";
+        out_ << "typedef struct rime_map { unsigned char* keys; unsigned char* vals; unsigned char* used; int64_t len; int64_t cap; int64_t key_size; int64_t val_size; int64_t key_is_str; } rime_map;\n";
+        out_ << "static inline RIME_UNUSED uint64_t rime_map_hash_bytes(const unsigned char* p, int64_t n) {\n";
+        out_ << "    uint64_t h = 1469598103934665603ULL;\n";
+        out_ << "    for (int64_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }\n";
+        out_ << "    return h;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED uint64_t rime_map_hash(rime_map* m, const void* key) {\n";
+        out_ << "    if (m->key_is_str) { rime_str s = *(const rime_str*)key; return rime_map_hash_bytes((const unsigned char*)s.ptr, s.len); }\n";
+        out_ << "    return rime_map_hash_bytes((const unsigned char*)key, m->key_size);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_key_eq(rime_map* m, const void* a, const void* b) {\n";
+        out_ << "    if (m->key_is_str) { rime_str x = *(const rime_str*)a, y = *(const rime_str*)b; return x.len == y.len && (x.len == 0 || memcmp(x.ptr, y.ptr, (size_t)x.len) == 0); }\n";
+        out_ << "    return memcmp(a, b, (size_t)m->key_size) == 0;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_map_grow(rime_map* m, int64_t min_cap) {\n";
+        out_ << "    int64_t ncap = m->cap ? m->cap : 8;\n";
+        out_ << "    while (ncap < min_cap) ncap *= 2;\n";
+        out_ << "    if (ncap == m->cap) return;\n";
+        out_ << "    unsigned char* nk = (unsigned char*)malloc((size_t)(ncap * m->key_size));\n";
+        out_ << "    unsigned char* nv = (unsigned char*)malloc((size_t)(ncap * m->val_size));\n";
+        out_ << "    unsigned char* nu = (unsigned char*)calloc((size_t)ncap, 1);\n";
+        out_ << "    if (!nk || !nv || !nu) abort();\n";
+        out_ << "    for (int64_t i = 0; i < m->cap; ++i) {\n";
+        out_ << "        if (m->used[i] != 1) continue;\n";
+        out_ << "        uint64_t h = rime_map_hash(m, m->keys + i * m->key_size);\n";
+        out_ << "        int64_t j = (int64_t)(h & (uint64_t)(ncap - 1));\n";
+        out_ << "        while (nu[j]) j = (j + 1) & (ncap - 1);\n";
+        out_ << "        nu[j] = 1;\n";
+        out_ << "        memcpy(nk + j * m->key_size, m->keys + i * m->key_size, (size_t)m->key_size);\n";
+        out_ << "        memcpy(nv + j * m->val_size, m->vals + i * m->val_size, (size_t)m->val_size);\n";
+        out_ << "    }\n";
+        out_ << "    free(m->keys); free(m->vals); free(m->used);\n";
+        out_ << "    m->keys = nk; m->vals = nv; m->used = nu; m->cap = ncap;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_map* rime_map_new(int64_t key_size, int64_t val_size, int64_t key_is_str, int64_t cap) {\n";
+        out_ << "    rime_map* m = (rime_map*)malloc(sizeof(rime_map));\n";
+        out_ << "    if (!m) abort();\n";
+        out_ << "    m->key_size = key_size > 0 ? key_size : 1;\n";
+        out_ << "    m->val_size = val_size > 0 ? val_size : 1;\n";
+        out_ << "    m->key_is_str = key_is_str ? 1 : 0;\n";
+        out_ << "    m->len = 0; m->cap = 0; m->keys = NULL; m->vals = NULL; m->used = NULL;\n";
+        out_ << "    rime_map_grow(m, cap > 0 ? cap : 8);\n";
+        out_ << "    return m;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_map_find(rime_map* m, const void* key, bool for_insert, int64_t* insert_at) {\n";
+        out_ << "    uint64_t mask = (uint64_t)(m->cap - 1);\n";
+        out_ << "    int64_t j = (int64_t)(rime_map_hash(m, key) & mask);\n";
+        out_ << "    int64_t tomb = -1;\n";
+        out_ << "    for (;;) {\n";
+        out_ << "        if (m->used[j] == 0) { if (for_insert) *insert_at = tomb >= 0 ? tomb : j; return -1; }\n";
+        out_ << "        if (m->used[j] == 2) { if (tomb < 0) tomb = j; }\n";
+        out_ << "        else if (rime_map_key_eq(m, m->keys + j * m->key_size, key)) { *insert_at = j; return j; }\n";
+        out_ << "        j = (j + 1) & (int64_t)mask;\n";
+        out_ << "    }\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_insert(rime_map* m, const void* key, const void* val) {\n";
+        out_ << "    if (!m) return false;\n";
+        out_ << "    if ((m->len + 1) * 10 >= m->cap * 7) rime_map_grow(m, m->cap + 1);\n";
+        out_ << "    int64_t at = 0;\n";
+        out_ << "    int64_t found = rime_map_find(m, key, true, &at);\n";
+        out_ << "    bool is_new = found < 0;\n";
+        out_ << "    if (is_new) { m->used[at] = 1; memcpy(m->keys + at * m->key_size, key, (size_t)m->key_size); m->len++; }\n";
+        out_ << "    memcpy(m->vals + at * m->val_size, val, (size_t)m->val_size);\n";
+        out_ << "    return is_new;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_get(rime_map* m, const void* key, void* out) {\n";
+        out_ << "    if (!m || m->cap == 0) return false;\n";
+        out_ << "    int64_t at = 0;\n";
+        out_ << "    if (rime_map_find(m, key, false, &at) < 0) return false;\n";
+        out_ << "    if (out) memcpy(out, m->vals + at * m->val_size, (size_t)m->val_size);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_contains(rime_map* m, const void* key) { return rime_map_get(m, key, NULL); }\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_remove(rime_map* m, const void* key) {\n";
+        out_ << "    if (!m || m->cap == 0) return false;\n";
+        out_ << "    int64_t at = 0;\n";
+        out_ << "    if (rime_map_find(m, key, false, &at) < 0) return false;\n";
+        out_ << "    m->used[at] = 2; m->len--; return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_map_len(rime_map* m) { return m ? m->len : 0; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_map_is_empty(rime_map* m) { return !m || m->len == 0; }\n";
+        out_ << "static inline RIME_UNUSED void rime_map_clear(rime_map* m) { if (!m) return; if (m->used) memset(m->used, 0, (size_t)m->cap); m->len = 0; }\n";
+        out_ << "static inline RIME_UNUSED void rime_map_free(rime_map* m) { if (!m) return; free(m->keys); free(m->vals); free(m->used); free(m); }\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -1231,6 +1314,42 @@ private:
                         out_ << ");\n";
                         break;
                     }
+                    case MirRvalueKind::MapNew: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    " << lhs_s << " = rime_map_new((int64_t)sizeof(" << c_type(ti.key_type)
+                             << "), (int64_t)sizeof(" << c_type(ti.elem_type) << "), "
+                             << (sem_.types[ti.key_type].kind == TypeKind::Str ? 1 : 0) << ", "
+                             << fmt_op(rv.a) << ");\n";
+                        break;
+                    }
+                    case MirRvalueKind::MapLen:
+                        out_ << "    " << lhs_s << " = rime_map_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::MapIsEmpty:
+                        out_ << "    " << lhs_s << " = rime_map_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::MapGet: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        TypeId key_t = sem_.types[rv.a.type_id].key_type;
+                        out_ << "    { " << c_type(key_t) << " _mk = " << fmt_op(rv.b)
+                             << "; " << lhs_s << ".is_some = rime_map_get(" << fmt_op(rv.a) << ", &_mk, ";
+                        if (ti.elem_type != sem_.unit_type()) out_ << "&" << lhs_s << ".value";
+                        else out_ << "NULL";
+                        out_ << "); }\n";
+                        break;
+                    }
+                    case MirRvalueKind::MapContains: {
+                        TypeId key_t = sem_.types[rv.a.type_id].key_type;
+                        out_ << "    { " << c_type(key_t) << " _mk = " << fmt_op(rv.b)
+                             << "; " << lhs_s << " = rime_map_contains(" << fmt_op(rv.a) << ", &_mk); }\n";
+                        break;
+                    }
+                    case MirRvalueKind::MapRemove: {
+                        TypeId key_t = sem_.types[rv.a.type_id].key_type;
+                        out_ << "    { " << c_type(key_t) << " _mk = " << fmt_op(rv.b)
+                             << "; " << lhs_s << " = rime_map_remove(" << fmt_op(rv.a) << ", &_mk); }\n";
+                        break;
+                    }
                 }
                 break;
             }
@@ -1346,6 +1465,21 @@ private:
                 break;
             case MirStmtKind::SliceFree:
                 out_ << "    rime_slice_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::MapInsert: {
+                TypeId mt = st.rhs.a.type_id;
+                TypeId key_t = sem_.types[mt].key_type;
+                TypeId val_t = sem_.types[mt].elem_type;
+                out_ << "    { " << c_type(key_t) << " _mk = " << fmt_op(st.rhs.b) << "; "
+                     << c_type(val_t) << " _mv = " << fmt_op(st.rhs.c) << "; rime_map_insert("
+                     << fmt_op(st.rhs.a) << ", &_mk, &_mv); }\n";
+                break;
+            }
+            case MirStmtKind::MapClear:
+                out_ << "    rime_map_clear(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::MapFree:
+                out_ << "    rime_map_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::Nop:
                 break;

@@ -359,6 +359,46 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::MapNew:
+            os << "map_new(";
+            write_op(os, rv.a, fn, sem);
+            os << ", key=";
+            os << sem.type_name(sem.types[rv.type_id].key_type);
+            os << ", val=";
+            os << sem.type_name(sem.types[rv.type_id].elem_type);
+            os << ")";
+            break;
+        case MirRvalueKind::MapLen:
+            os << "map_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::MapIsEmpty:
+            os << "map_is_empty(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::MapGet:
+            os << "map_get(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::MapContains:
+            os << "map_contains(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::MapRemove:
+            os << "map_remove(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
     }
 }
 
@@ -504,6 +544,23 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::SliceFree:
                         os << "slice_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::MapInsert:
+                        os << "map_insert(";
+                        write_op(os, st.rhs.a, fn, sem);
+                        os << ", ";
+                        write_op(os, st.rhs.b, fn, sem);
+                        os << ", ";
+                        write_op(os, st.rhs.c, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::MapClear:
+                        os << "map_clear(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::MapFree:
+                        os << "map_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::Nop:
                         break;

@@ -1,0 +1,39 @@
+pub fn main() -> i32 {
+    let m = map<i64, i64>(4)
+    println(m.len())
+    println(m.is_empty())
+    m.insert(1, 10)
+    m.insert(2, 20)
+    m.insert(1, 11)
+    println(m.len())
+    println(m.contains(1))
+    println(m.contains(3))
+    match m.get(1) {
+        Some(x) => println(x)
+        None => println(-1)
+    }
+    match m.get(3) {
+        Some(x) => println(x)
+        None => println(-1)
+    }
+    println(m.remove(2))
+    println(m.remove(2))
+    println(m.len())
+    m.clear()
+    println(m.len())
+    println(m.is_empty())
+
+    // String keys are hashed and compared by content.
+    let sm = map<str, i64>(2)
+    sm.insert("alpha", 1)
+    sm.insert("beta", 2)
+    sm.insert("alpha", 3)
+    println(sm.len())
+    match sm.get("alpha") {
+        Some(x) => println(x)
+        None => println(-1)
+    }
+    println(sm.contains("beta"))
+    println(sm.contains("gamma"))
+    return 0
+}

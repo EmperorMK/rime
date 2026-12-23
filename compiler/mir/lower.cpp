@@ -94,7 +94,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String, Vec, Slice };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String, Vec, Slice, Map };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -220,6 +220,7 @@ private:
             case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
             case CleanupKind::Vec: st.kind = MirStmtKind::VecFree; break;
             case CleanupKind::Slice: st.kind = MirStmtKind::SliceFree; break;
+            case CleanupKind::Map: st.kind = MirStmtKind::MapFree; break;
         }
         emit_stmt(std::move(st));
     }
@@ -1416,6 +1417,65 @@ private:
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
             rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::MapNew) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::MapNew;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Map, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::MapLen || rc.kind == CallKind::MapIsEmpty) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::MapLen) ? MirRvalueKind::MapLen : MirRvalueKind::MapIsEmpty;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::MapInsert) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::MapInsert;
+            st.rhs.a = lower_expr(fa.a);
+            st.rhs.b = lower_expr(ast_.node_ids[n.list_start]);
+            st.rhs.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
+        if (rc.kind == CallKind::MapGet || rc.kind == CallKind::MapContains ||
+            rc.kind == CallKind::MapRemove) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::MapGet)     ? MirRvalueKind::MapGet
+                      : (rc.kind == CallKind::MapContains) ? MirRvalueKind::MapContains
+                                                          : MirRvalueKind::MapRemove;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::MapClear) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::MapClear;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
         }
 
         // Direct call terminator

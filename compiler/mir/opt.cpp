@@ -78,7 +78,10 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::VecGet ||
            k == MirRvalueKind::VecSet ||
            k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::SliceGet;
+           k == MirRvalueKind::SliceGet ||
+           k == MirRvalueKind::MapGet ||
+           k == MirRvalueKind::MapContains ||
+           k == MirRvalueKind::MapRemove;
 }
 
 bool rvalue_uses_c(MirRvalueKind k) {
@@ -446,16 +449,22 @@ bool eliminate_dead_temps(MirFn& fn, MirOptStats& stats) {
                        st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                        st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
-                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree) {
+                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
+                       st.kind == MirStmtKind::MapFree) {
                 used.insert(st.local);
             } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
                        st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose ||
-                       st.kind == MirStmtKind::StringClear || st.kind == MirStmtKind::VecClear) {
+                       st.kind == MirStmtKind::StringClear || st.kind == MirStmtKind::VecClear ||
+                       st.kind == MirStmtKind::MapClear) {
                 mark_operand_reads(st.op, used);
             } else if (st.kind == MirStmtKind::StringPush || st.kind == MirStmtKind::StringPushChar ||
                        st.kind == MirStmtKind::VecPush) {
                 mark_operand_reads(st.rhs.a, used);
                 mark_operand_reads(st.rhs.b, used);
+            } else if (st.kind == MirStmtKind::MapInsert) {
+                mark_operand_reads(st.rhs.a, used);
+                mark_operand_reads(st.rhs.b, used);
+                mark_operand_reads(st.rhs.c, used);
             }
         }
         if (bb.term.kind == MirTermKind::Branch) mark_operand_reads(bb.term.cond, used);
@@ -531,7 +540,8 @@ bool verify_mir(const MirProgram& prog, const SemanticInfo& sem, std::string& er
                     st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                     st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
                     st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
-                    st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree) {
+                    st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
+                    st.kind == MirStmtKind::MapFree) {
                     if (st.local >= fn.locals.size()) {
                         error = "MIR verify failed in '" + fn.name + "': drop/free local out of range";
                         return false;

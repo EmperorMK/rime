@@ -11,18 +11,21 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.
-- **Dynamic containers are partial:** `Vec<T>` exists as a handle (`vec<T>(cap)`,
-  `.len()`, `.capacity()`, `.is_empty()`, `.push(val)`, `.clear()`), implemented on
-  the C99 backend; the native x86-64 backend supports the core operations
-  (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.clear`) for
-  scalar element types and declines `.get`/`.pop`/`.set`/slices, where `rime build`/
-  `run` fall back to C99. Element destructors are not
-  run when a Vec is freed or cleared, so storing managing handles (`String`,
-  `File`, nested `Vec`) leaks. Slices (`v.as_slice()`, `v.slice(a, b)`) are
-  non-owning views and are invalidated by any Vec growth; there is no borrow
-  checker tying a Slice's lifetime to its Vec. There is no `Map`, no fixed
-  arrays, and no `Slice`
-  yet; `str` plus the built-in growable `String` handle are the string types. `str`
+- **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
+  (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
+  `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), implemented on the C99
+  backend. The native x86-64 backend supports Vec core plus `.get`/`.pop` for
+  scalar element types; it declines `.set` and Slice operations, where
+  `rime build`/`run` fall back to C99. `Map<K, V>` exists as a handle
+  (`map<K, V>(cap)`, `.len()`, `.is_empty()`, `.insert(k, v)`, `.get(k)`,
+  `.contains(k)`, `.remove(k)`, `.clear()`) on the C99 backend only, with keys
+  hashed as raw bytes and `str` keys hashed by content; the native backend
+  declines it and falls back to C99. Element destructors are not run when a
+  container is freed or cleared, so storing managing handles (`String`, `File`,
+  nested containers) leaks. Slices are non-owning views and are invalidated by
+  any Vec growth; there is no borrow checker tying a Slice's lifetime to its
+  Vec. There are no fixed arrays. `str` plus the built-in growable `String`
+  handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until
   the next read on the same stream), `String.as_str()` (valid while the String

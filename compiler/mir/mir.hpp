@@ -148,6 +148,12 @@ enum class MirRvalueKind : uint8_t {
     VecSet,        // v.set(i, val) -> bool
     VecAsSlice,    // v.as_slice() -> Slice<T>
     VecSlice,      // v.slice(start, end) -> Slice<T>
+    MapNew,        // map<K, V>(cap) -> Map<K, V>
+    MapLen,        // m.len() -> i64
+    MapIsEmpty,    // m.is_empty() -> bool
+    MapGet,        // m.get(k) -> V?
+    MapContains,   // m.contains(k) -> bool
+    MapRemove,     // m.remove(k) -> bool
     SliceLen,      // s.len() -> i64
     SliceIsEmpty,  // s.is_empty() -> bool
     SliceGet,      // s.get(i) -> T?
@@ -201,6 +207,9 @@ enum class MirStmtKind : uint8_t {
     VecClear,      // v.clear()
     VecFree,       // rime_vec_free(local)
     SliceFree,     // rime_slice_free(local)
+    MapInsert,     // m.insert(key, val)
+    MapClear,      // m.clear()
+    MapFree,       // rime_map_free(local)
     Nop,
 };
 

@@ -1582,9 +1582,9 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             if (member == "insert" && raw_args.size() == 2) {
                 check_expr(raw_args[0], key_t);
                 check_expr(raw_args[1], val_t);
-                cur_meta().calls[id] = {CallKind::MapInsert, key_t, 0, sem_.bool_type()};
-                cur_meta().node_types[id] = sem_.bool_type();
-                return sem_.bool_type();
+                cur_meta().calls[id] = {CallKind::MapInsert, key_t, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
             }
             if (member == "get" && raw_args.size() == 1) {
                 check_expr(raw_args[0], key_t);
