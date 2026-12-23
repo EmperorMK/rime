@@ -57,3 +57,147 @@ pub fn http_request(host: str, port: i64, method: str, path: str, headers: str, 
     s.close()
     return resp
 }
+
+// Parsed view over a raw HTTP/1.1 response.
+//
+// `HttpResponse` borrows the response text: the `str` passed to `http_parse`
+// (and whatever buffer backs it) must stay alive while the response is used.
+// Accessors return further non-owning views, so parsing allocates nothing.
+
+// Upper bound used for open-ended slices; `str.slice` clamps to the string end.
+pub const HTTP_VIEW_END: i64 = 9223372036854775807
+
+pub struct HttpResponse {
+    raw: str
+}
+
+// Accessors for a parsed HTTP response. This is a trait because Rime supports
+// trait impls rather than inherent methods on structs.
+pub trait HttpResponseParts {
+    fn status_code(read self) -> i64?
+    fn header(read self, name: str) -> str?
+    fn body(read self) -> str
+    fn ok(read self) -> bool
+}
+
+// Maps an ASCII uppercase letter to lowercase; any other byte is unchanged.
+pub fn http_ascii_lower(c: str) -> str {
+    if c == "A" { return "a" }
+    if c == "B" { return "b" }
+    if c == "C" { return "c" }
+    if c == "D" { return "d" }
+    if c == "E" { return "e" }
+    if c == "F" { return "f" }
+    if c == "G" { return "g" }
+    if c == "H" { return "h" }
+    if c == "I" { return "i" }
+    if c == "J" { return "j" }
+    if c == "K" { return "k" }
+    if c == "L" { return "l" }
+    if c == "M" { return "m" }
+    if c == "N" { return "n" }
+    if c == "O" { return "o" }
+    if c == "P" { return "p" }
+    if c == "Q" { return "q" }
+    if c == "R" { return "r" }
+    if c == "S" { return "s" }
+    if c == "T" { return "t" }
+    if c == "U" { return "u" }
+    if c == "V" { return "v" }
+    if c == "W" { return "w" }
+    if c == "X" { return "x" }
+    if c == "Y" { return "y" }
+    if c == "Z" { return "z" }
+    return c
+}
+
+// ASCII case-insensitive equality (no allocation, no to_lower primitive).
+pub fn http_ascii_eq_ci(a: str, b: str) -> bool {
+    var i: i64 = 0
+    loop {
+        let ca = a.slice(i, i + 1)
+        let cb = b.slice(i, i + 1)
+        if ca == "" || cb == "" {
+            return ca == cb
+        }
+        if http_ascii_lower(ca) != http_ascii_lower(cb) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+pub fn http_status_from(s: str) -> i64? {
+    match s.find(" ") {
+        Some(a) => { return http_code_after(s, a) }
+        None => { return None }
+    }
+}
+
+pub fn http_code_after(s: str, a: i64) -> i64? {
+    match s.slice(a + 1, HTTP_VIEW_END).find(" ") {
+        Some(b) => { return s.slice(a + 1, a + 1 + b).parse_i64() }
+        None => { return None }
+    }
+}
+
+// End index of the line starting at `pos`, or -1 when unterminated.
+pub fn http_line_end(s: str, pos: i64) -> i64 {
+    match s.slice(pos, HTTP_VIEW_END).find("\r\n") {
+        Some(e) => { return pos + e }
+        None => { return -1 }
+    }
+}
+
+impl HttpResponseParts for HttpResponse {
+    fn status_code(read self) -> i64? {
+        return http_status_from(self.raw)
+    }
+
+    fn header(read self, name: str) -> str? {
+        var pos: i64 = 0
+        match self.raw.find("\r\n") {
+            Some(i) => { pos = i + 2 }
+            None => { return None }
+        }
+        loop {
+            if self.raw.slice(pos, pos + 2) == "\r\n" {
+                return None
+            }
+            let end = http_line_end(self.raw, pos)
+            if end < 0 {
+                return None
+            }
+            match self.raw.slice(pos, end).find(":") {
+                Some(colon) => {
+                    if http_ascii_eq_ci(self.raw.slice(pos, pos + colon), name) {
+                        return Some(self.raw.slice(pos + colon + 1, end).trim())
+                    }
+                }
+                None => {}
+            }
+            pos = end + 2
+        }
+        return None
+    }
+
+    fn body(read self) -> str {
+        match self.raw.find("\r\n\r\n") {
+            Some(i) => { return self.raw.slice(i + 4, HTTP_VIEW_END) }
+            None => { return "" }
+        }
+    }
+
+    fn ok(read self) -> bool {
+        match self.status_code() {
+            Some(c) => { return c >= 200 && c < 300 }
+            None => { return false }
+        }
+    }
+}
+
+// Wraps a raw HTTP response for parsing. The text is borrowed, not copied.
+pub fn http_parse(raw: str) -> HttpResponse {
+    return HttpResponse { raw: raw }
+}
