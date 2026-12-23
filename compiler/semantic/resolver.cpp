@@ -4,6 +4,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 
 namespace rime {
 namespace {
@@ -110,6 +111,12 @@ uint32_t SemanticInfo::lookup_drop(TypeId t) const {
         }
     }
     return kInvalidId;
+}
+
+bool SemanticInfo::is_c_repr_struct(TypeId t) const {
+    if (t >= types.size() || types[t].kind != TypeKind::Struct) return false;
+    uint32_t d = types[t].decl_id;
+    return d < structs.size() && structs[d].is_c_repr;
 }
 
 bool SemanticInfo::is_copy(TypeId t) const {
@@ -489,7 +496,7 @@ TypeId Resolver::instantiate_struct(uint32_t gen_idx, const std::vector<TypeId>&
     TypeId tid = static_cast<TypeId>(sem_.types.size());
     sem_.types.push_back({TypeKind::Struct, disp, cname, si, kInvalidId, kInvalidId, kInvalidId, {}});
     sem_.struct_inst_cache[key] = tid;
-    sem_.structs.push_back({disp, cname, gt.decl_node, tid, {}});
+    sem_.structs.push_back({disp, cname, gt.decl_node, tid, false, {}});
 
     // Resolve fields under substitution
     const auto* prev = active_subst_;
@@ -602,9 +609,26 @@ void Resolver::collect_declarations() {
             uint32_t si = static_cast<uint32_t>(sem_.structs.size());
             TypeId tid = static_cast<TypeId>(sem_.types.size());
             std::string cname = "rm_" + name;
+            bool is_c_repr = false;
+            if (n.c_name.len() > 0) {
+                if (n.gen_len > 0) {
+                    diags_.error("E0135", "'@c_name' cannot be used on generic struct '" + name + "'", n.c_name);
+                } else {
+                    std::string_view text = src_.slice(n.c_name);
+                    if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
+                        text = text.substr(1, text.size() - 2);
+                    }
+                    if (text.empty()) {
+                        diags_.error("E0136", "'@c_name' requires a non-empty C type name", n.c_name);
+                    } else {
+                        cname = std::string(text);
+                        is_c_repr = true;
+                    }
+                }
+            }
             sem_.types.push_back({TypeKind::Struct, name, cname, si, kInvalidId, kInvalidId, kInvalidId, {}});
             sem_.type_by_name[name] = tid;
-            sem_.structs.push_back({name, cname, id, tid, {}});
+            sem_.structs.push_back({name, cname, id, tid, is_c_repr, {}});
         } else if (n.kind == NodeKind::EnumDecl) {
             if (sem_.type_by_name.count(name)) {
                 diags_.error("E0202", "duplicate type '" + name + "'", n.name);
@@ -776,6 +800,57 @@ void Resolver::collect_declarations() {
             check_impl_conformance(imp, n.span);
             sem_.impls.push_back(std::move(imp));
         }
+    }
+
+    // Pass 4: validate structs that cross the C ABI (`@c_name` or used by an
+    // `extern "C"` signature). Only scalar and str fields are representable.
+    auto is_c_abi_field_type = [&](TypeId ft) {
+        if (ft >= sem_.types.size()) return false;
+        switch (sem_.types[ft].kind) {
+            case TypeKind::Bool:
+            case TypeKind::Char:
+            case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
+            case TypeKind::I64: case TypeKind::Isize:
+            case TypeKind::U8: case TypeKind::U16: case TypeKind::U32:
+            case TypeKind::U64: case TypeKind::Usize:
+            case TypeKind::F32: case TypeKind::F64:
+            case TypeKind::Str:
+            case TypeKind::CStr:
+                return true;
+            default:
+                return false;
+        }
+    };
+    std::unordered_set<uint32_t> checked_c_structs;
+    auto check_struct_for_c_abi = [&](uint32_t si) {
+        if (si >= sem_.structs.size() || !checked_c_structs.insert(si).second) return;
+        const auto& st = sem_.structs[si];
+        const auto& sn = ast_.nodes[st.decl_node];
+        if (st.fields.empty()) {
+            diags_.error("E0145", "struct '" + st.name + "' has no fields and cannot cross the C ABI", sn.name);
+            return;
+        }
+        for (const auto& f : st.fields) {
+            if (!is_c_abi_field_type(f.type_id)) {
+                diags_.error("E0145",
+                             "struct '" + st.name + "' field '" + f.name + "' has type '" +
+                                 sem_.type_name(f.type_id) + "', which cannot cross the C ABI",
+                             sn.name);
+            }
+        }
+    };
+    for (uint32_t si = 0; si < sem_.structs.size(); ++si) {
+        if (sem_.structs[si].is_c_repr) check_struct_for_c_abi(si);
+    }
+    for (const auto& fn : sem_.functions) {
+        if (!fn.is_extern) continue;
+        auto check_extern_type = [&](TypeId t) {
+            if (t < sem_.types.size() && sem_.types[t].kind == TypeKind::Struct) {
+                check_struct_for_c_abi(sem_.types[t].decl_id);
+            }
+        };
+        check_extern_type(fn.ret_type);
+        for (TypeId pt : fn.param_types) check_extern_type(pt);
     }
 }
 

@@ -122,6 +122,7 @@ public:
         // Forward-declare all user/instantiated aggregate types
         for (TypeId tid = 0; tid < sem_.types.size(); ++tid) {
             const auto& ti = sem_.types[tid];
+            if (ti.kind == TypeKind::Struct && sem_.is_c_repr_struct(tid)) continue;
             if (ti.kind == TypeKind::Struct || ti.kind == TypeKind::Option || ti.kind == TypeKind::Result) {
                 out_ << "typedef struct " << ti.c_name << " " << ti.c_name << ";\n";
             }
@@ -316,6 +317,7 @@ private:
         if (ti.kind == TypeKind::Struct) {
             emitted_types_.insert(tid);
             const auto& st = sem_.structs[ti.decl_id];
+            if (st.is_c_repr) return;
             for (const auto& f : st.fields) emit_type_def(f.type_id);
             out_ << "struct " << st.c_name << " {\n";
             for (const auto& f : st.fields) {
@@ -1152,7 +1154,7 @@ private:
                     }
                     break;
                 }
-                ss << expr_str(n.a) << ".f_" << src_.slice(n.name);
+                ss << expr_str(n.a) << (sem_.is_c_repr_struct(node_type(n.a)) ? "." : ".f_") << src_.slice(n.name);
                 break;
             }
             case NodeKind::StructLit: {
@@ -1162,10 +1164,11 @@ private:
                 ss << "(" << st.c_name << "){";
                 if (n.aux_len == 0) ss << "0";
                 else {
+                    const bool c_repr = sem_.is_c_repr_struct(st_tid);
                     for (uint32_t i = 0; i < n.aux_len; ++i) {
                         if (i > 0) ss << ", ";
                         const auto& fi = ast_.field_inits[n.aux_start + i];
-                        ss << ".f_" << src_.slice(fi.name) << " = " << expr_str(fi.value);
+                        ss << (c_repr ? "." : ".f_") << src_.slice(fi.name) << " = " << expr_str(fi.value);
                     }
                 }
                 ss << "}";

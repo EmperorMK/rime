@@ -309,6 +309,8 @@ NodeId Parser::parse_program() {
 
 NodeId Parser::parse_top_decl() {
     uint8_t contracts = CONTRACT_NONE;
+    Span c_name_span;
+    bool has_c_name = false;
     Span start = peek().span;
     while (match(TokenKind::At)) {
         if (!check(TokenKind::Ident)) {
@@ -331,6 +333,22 @@ NodeId Parser::parse_top_decl() {
             n.name = lit.span;
             n.span = join(start, lit.span);
             return ast_->add_node(n);
+        }
+        if (av == "c_name") {
+            if (has_c_name) {
+                diags_.error("E0134", "duplicate '@c_name' attribute", attr.span);
+            }
+            bool paren = match(TokenKind::LParen);
+            if (!check(TokenKind::StringLit)) {
+                diags_.error("E0134", "expected string literal after '@c_name'", peek().span);
+                has_c_name = false;
+                continue;
+            }
+            Token lit = advance();
+            if (paren) expect(TokenKind::RParen, "')'");
+            c_name_span = lit.span;
+            has_c_name = true;
+            continue;
         }
         if (av == "pure") contracts |= CONTRACT_PURE;
         else if (av == "noalloc") contracts |= CONTRACT_NOALLOC;
@@ -365,11 +383,14 @@ NodeId Parser::parse_top_decl() {
     if (match(TokenKind::KwUnsafe)) is_unsafe = true;
 
     if (check(TokenKind::KwUse)) {
-        if (vis != Visibility::Private || is_comptime || is_unsafe || contracts != CONTRACT_NONE) {
+        if (vis != Visibility::Private || is_comptime || is_unsafe || contracts != CONTRACT_NONE || has_c_name) {
             diags_.error("E0122", "'use' cannot take modifiers or attributes", peek().span);
             return kInvalidId;
         }
         return parse_use_decl(start);
+    }
+    if (has_c_name && !check(TokenKind::KwStruct)) {
+        diags_.error("E0135", "'@c_name' can only be applied to a struct declaration", start);
     }
     if (check(TokenKind::KwExtern)) {
         if (is_comptime || is_unsafe) {
@@ -383,7 +404,11 @@ NodeId Parser::parse_top_decl() {
         diags_.error("E0122", "expected 'fn' after modifier/attribute", peek().span);
         return kInvalidId;
     }
-    if (check(TokenKind::KwStruct)) return parse_struct_decl(vis, start);
+    if (check(TokenKind::KwStruct)) {
+        NodeId sid = parse_struct_decl(vis, start);
+        if (sid != kInvalidId && has_c_name) ast_->nodes[sid].c_name = c_name_span;
+        return sid;
+    }
     if (check(TokenKind::KwEnum)) return parse_enum_decl(vis, start);
     if (check(TokenKind::KwConst)) return parse_const_decl(vis, start);
     if (check(TokenKind::KwTrait)) return parse_trait_decl(vis, start);

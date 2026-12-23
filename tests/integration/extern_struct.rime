@@ -1,0 +1,47 @@
+// Phase 8: structs by layout across the C ABI: a Rime struct matching a C
+// header type (`@c_name`) is returned from `extern "C"`, and a Rime struct is
+// passed by value to `extern "C"`.
+@c_include("stdlib.h")
+
+@c_name("div_t")
+struct Div {
+    quot: i32,
+    rem: i32,
+}
+
+// libc's hsearch takes ENTRY by value; glibc's layout is { char* key; void* data; }.
+// search.h is not included because its hsearch returns ENTRY*; the by-value struct
+// layout and scalar arguments match the ABI.
+struct Entry {
+    key: cstr,
+    data: i64,
+}
+
+extern "C" fn div(numer: i32, denom: i32) -> Div
+extern "C" fn hcreate(nel: usize) -> i32
+extern "C" fn hsearch(item: Entry, action: i32) -> usize
+extern "C" fn hdestroy()
+
+fn sum_parts(d: Div) -> i32 {
+    return d.quot + d.rem
+}
+
+fn lookup(item: Entry) -> bool {
+    return hsearch(item, 1) != 0
+}
+
+pub fn main() -> i32 {
+    let d: Div = div(7, 3)
+    println(d.quot)
+    println(d.rem)
+    println(sum_parts(d))
+    let made: Div = Div { quot: 5, rem: 2 }
+    println(made.quot)
+    println(made.rem)
+
+    println(hcreate(16) != 0)
+    let item: Entry = Entry { key: "rime", data: 0 }
+    println(lookup(item))
+    hdestroy()
+    return 0
+}
