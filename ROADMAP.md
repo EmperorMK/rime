@@ -98,10 +98,10 @@ Implemented in `compiler/tooling/tooling.{hpp,cpp}` and wired into `compiler/dri
 - [x] `tests/run_tests.sh` — **75/75 passing** (12 integration × 2 builds + 15 negative + 13 adversarial memory-safety + 7 adversarial concurrency + 7 CLI/parity + 9 Phase 7 tooling checks).
 - [ ] Deferred beyond Phase 7 foundation: remote package registry/resolver, full semantic LSP completion/rename/semantic-tokens, AST-aware line-wrapping formatter, and debugger/profiler DWARF integration.
 
-## Phase 8: Standard Library & Interoperability — **In Progress**
+## Phase 8: Standard Library & Interoperability — **Done** (2026-12-23)
 Goal: `core`/`alloc`/`std` modules, C ABI + C header import, static/dynamic libraries, cross-compilation, production examples.
 
-Implemented and verified (`make test` → **98 passed, 0 failed**, 2026-12-22):
+Implemented and verified (`make test` → **256 passed, 0 failed**, 2026-12-23):
 - [x] Module system: `use a.b.c` and `use a.b.c.{X, Y}` (`compiler/semantic/modules.{hpp,cpp}`), module resolution relative to the importing file and its ancestors (including `<dir>/stdlib/<path>.rime`), `pub`-only exports, recursive module loading, combined-source parsing so spans stay exact, manifest cache hashes include imported module files.
 - [x] `core`/`alloc`/`std` foundation: `stdlib/core/assert.rime`, `stdlib/alloc/arena.rime`, `stdlib/std/io.rime`, `stdlib/std/math.rime`, `stdlib/std/string.rime` (see `stdlib/README.md`).
 - [x] C ABI: `extern "C" fn name(params) -> Ret` declarations (no body) with raw C linkage names, MIR + legacy C99 emission of `extern` prototypes, call sites pass `str` as `const char*`, `@c_include("header.h")` emits `#include <header.h>`.
@@ -111,7 +111,7 @@ Implemented and verified (`make test` → **98 passed, 0 failed**, 2026-12-22):
 - [x] Tests: `tests/integration/modules_stdlib.rime`, `tests/integration/extern_c.rime`, 6 new negative tests (`E0601`, `E0603` ×2, `E0143`, `E0144`, `E0207`), legacy C99 parity checks, and 5 Phase 8 interop checks (header, static lib, shared lib, legacy lib, exported linkage).
 - [x] Cleanup: removed the unrelated leftover React/Vite/Google AI Studio scaffold (`index.html`, `src/`, `package.json`, `metadata.json`, `tsconfig.json`, `vite.config.ts`, `.env.example`); fixed the stale `tests/README.md`, `stdlib/README.md`, `examples/README.md`, and `compiler/README.md`; reformatted `tests/integration` and `examples` with `rime fmt`.
 - [x] Cross-compilation matrix: an explicit `--cc <compiler>` or `CC` selects the portable C99 backend (the native backend emits x86-64 only); verified with host `gcc` and `clang` and cross `aarch64-linux-gnu-gcc` on `hello`, `vec_index`, `for_loop` and `modules_stdlib` (both `rime build --cc` and `rime --emit-c | <cc> -std=c99 -Wall -Wextra -pedantic -Werror`), with the aarch64 binaries executed under `qemu-aarch64 -L /usr/aarch64-linux-gnu`. Repeatable via `tests/cross_matrix.sh`. There are no target triples in the compiler itself; cross TLS/OpenSSL linking needs an arm64 OpenSSL sysroot.
-- [ ] Remaining Phase 8 work: richer `core`/`std` modules (I/O, collections, testing).
+- [x] Richer `core`/`std` modules and interop: C ABI `cstr` (with `extern "C"` prototypes and marshalling), function pointers (including `extern "C"` callbacks), and structs by layout via `@c_name`; cross-compilation matrix (`tests/cross_matrix.sh`); `pub(pkg)` package visibility; built-in `str` methods `len`, `is_empty`, `rfind`, `contains`; `core.assert` helpers `assert_eq_str`, `assert_ne_i64`, `assert_ne_bool` (`assert_eq_str` uses content comparison via `rime_str_eq`, verified in the C99 and native backends).
 - [x] Known limitations of the current module implementation: flat namespace (two modules cannot export the same name; a module's exported function cannot call a private helper in its own module yet); module diagnostics are rendered against the combined source text.
 
 ## Phase 9: Performance & Production Readiness — **In Progress**
@@ -139,9 +139,9 @@ Remaining:
 
 ---
 
-## Session Handover (2026-12-22)
-- **Current Phase:** Phase 8 (Standard Library & Interoperability) — **In Progress**.
-- **Completed Tasks:** Phases 0–7 complete; Phase 8 foundation implemented (module imports `use` + `pub` visibility, `core`/`alloc`/`std` modules, `extern "C"` + `@c_include`, `--lib`/`--shared`/`--emit-h`/`--cc`/`--link`, working examples, formatter/lint/test support for modules). `build/rime` 994,144 bytes; `make test` → **223 passed, 0 failed** (integration ×2 builds, negative, adversarial memory/concurrency, CLI/parity, tooling, examples, Phase 8 interop).
-- **Remaining Tasks:** Phase 8 leftovers (richer stdlib, `pub(pkg)`, cross-compilation matrix, broader C ABI) and Phase 9 (reproducible benchmarks, binary/memory/security audit, `BENCHMARKS.md`, `SECURITY.md`, `KNOWN_LIMITATIONS.md`).
+## Session Handover (2026-12-23)
+- **Current Phase:** Phase 9 (Performance & Production Readiness) — **In Progress**; Phase 8 (Standard Library & Interoperability) complete.
+- **Completed Tasks:** Phases 0–8 complete; Phase 8 delivered module imports `use` + `pub`/`pub(pkg)` visibility, `core`/`alloc`/`std` modules, `extern "C"` + `@c_include` + `cstr` + function pointers + structs by layout (`@c_name`), `--lib`/`--shared`/`--emit-h`/`--cc`/`--link`, cross-compilation matrix, working examples, formatter/lint/test support for modules, built-in `str` methods (`len`, `is_empty`, `rfind`, `contains`), and `core.assert` helpers (`assert_eq_str`, `assert_ne_i64`, `assert_ne_bool`). `build/rime` 994,144 bytes; `make test` → **256 passed, 0 failed** (integration ×2 builds, negative, adversarial memory/concurrency, CLI/parity, tooling, examples, Phase 8 interop, strict C).
+- **Remaining Tasks:** Phase 9 (reproducible benchmarks, binary/memory/security audit, `BENCHMARKS.md`, `SECURITY.md`, `KNOWN_LIMITATIONS.md`, cross-platform tests).
 - **Known Limitations (Phase 8 scope):** flat namespace for modules; no private module helpers; `rime lsp`/`rime doc` still parse a single file (they do not resolve `use` imports yet); `rime fmt` is token-based; OS-thread `-pthread` concurrency and C99 backend remain current execution targets.
-- **Next Recommended Action:** implement dynamic containers/strings (`Vec`, `Map`, `String`) in `alloc`/`std`, then `pub(pkg)` and cross-compilation; extend C ABI to structs and `cstr`.
+- **Next Recommended Action:** start Phase 9: reproducible benchmark harness and honest baseline measurements, then the binary size and memory audit.
