@@ -69,8 +69,16 @@ Nothing here is claimed as implemented elsewhere.
   fields only). A Rime `struct` can bind to a C header type with
   `@c_name("div_t")`, using that C type directly instead of emitting a typedef.
   Nested structs, unions, bitfields and variadic C functions are not supported.
-- **Cross-compilation** is only possible by overriding the C compiler
-  (`--cc`/`CC`); there are no target triples.
+- **Cross-compilation** works through the C compiler override (`--cc`/`CC`),
+  which selects the portable C99 backend; there are no target triples in the
+  compiler itself. Verified with host `gcc` and `clang`, and cross
+  `aarch64-linux-gnu-gcc` compiling `hello`, `vec_index`, `for_loop` and
+  `modules_stdlib` with `-std=c99 -Wall -Wextra -pedantic -Werror` (and via
+  `rime build --cc`), with the aarch64 binaries executed under
+  `qemu-aarch64 -L /usr/aarch64-linux-gnu`; repeat the matrix with
+  `tests/cross_matrix.sh`. Cross-linking TLS/OpenSSL requires an arm64 OpenSSL
+  sysroot (host `libssl-dev` headers cannot be used by the cross compiler),
+  so TLS remains cross-compile-only until that toolchain is installed.
 - **Concurrency** is OS threads (`pthread`), not the planned M:N scheduler;
   `async`/`await` are specified but not implemented.
 - **Debug backend only:** the C99 bootstrap backend is the only codegen path;

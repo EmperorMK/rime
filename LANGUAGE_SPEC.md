@@ -106,7 +106,7 @@ Implemented in `compiler/semantic/modules.{hpp,cpp}` and wired into `rime run/bu
 - **Direct declaration:** `extern "C" fn puts(s: str) -> i32` declares an external C function with no body.
 - **C header include:** `@c_include("math.h")` emits `#include <math.h>` in the generated C.
 - **String ABI:** a `str` argument to an `extern "C"` function is passed as a NUL-terminated `const char*` (its `.ptr` field); all other scalar types use the C99 types in `TypeInfo::c_name` (`i32`→`int32_t`, `f64`→`double`, etc.).
-- **Linker flags:** `rime build/run ... --link <lib>` appends `-l<lib>`; `--cc <compiler>` (or `CC` env) selects the C compiler.
+- **Linker flags:** `rime build/run ... --link <lib>` appends `-l<lib>`; `--cc <compiler>` (or `CC` env) selects the C compiler and the portable C99 backend (unless `--native` is given).
 - **Libraries:** `rime build file.rime --lib -o libfoo.a` builds a static archive (via `cc -c` + `ar rcs`), `--shared` builds a shared library (`-fPIC -shared`). In library mode `pub` functions keep external linkage and the C `main` wrapper is omitted.
 - **Header generation:** `rime --emit-h file.rime -o foo.h` writes a C header with `rime_str` and prototypes of all `pub` functions (`rm_fn_<name>`).
 - Diagnostics: `E0142` missing ABI string / `fn`, `E0143` unsupported ABI, `E0144` extern function with a body, `E0207` generic extern function.
