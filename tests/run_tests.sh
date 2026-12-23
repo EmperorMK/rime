@@ -79,6 +79,7 @@ run_integration "file_io"            tests/integration/file_io.rime             
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME"
+run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n0\ntrue' "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -100,6 +101,7 @@ run_integration "file_io"            tests/integration/file_io.rime             
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
+run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n0\ntrue' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -656,7 +658,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io string_dynamic; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io string_dynamic vec_core; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -991,7 +993,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic vec_dynamic vec_stdlib; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic vec_dynamic vec_stdlib vec_core; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

@@ -13,8 +13,10 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `stdlib/` are resolved; there is no remote dependency resolution.
 - **Dynamic containers are partial:** `Vec<T>` exists as a handle (`vec<T>(cap)`,
   `.len()`, `.capacity()`, `.is_empty()`, `.push(val)`, `.clear()`), implemented on
-  the C99 backend only; the native x86-64 backend declines it and `rime build`/`run`
-  fall back to C99 (use the C path for Vec programs). Element destructors are not
+  the C99 backend; the native x86-64 backend supports the core operations
+  (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.clear`) for
+  scalar element types and declines `.get`/`.pop`/`.set`/slices, where `rime build`/
+  `run` fall back to C99. Element destructors are not
   run when a Vec is freed or cleared, so storing managing handles (`String`,
   `File`, nested `Vec`) leaks. Slices (`v.as_slice()`, `v.slice(a, b)`) are
   non-owning views and are invalidated by any Vec growth; there is no borrow

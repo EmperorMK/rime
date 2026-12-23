@@ -1,0 +1,16 @@
+// Vec core operations that the native x86-64 backend supports.
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    println(v.len())
+    println(v.capacity())
+    println(v.is_empty())
+    v.push(5)
+    v.push(6)
+    v.push(7)
+    println(v.len())
+    println(v.capacity() >= 3)
+    v.clear()
+    println(v.len())
+    println(v.is_empty())
+    return 0
+}

@@ -49,7 +49,8 @@ uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; 
 bool is_pointer_local_kind(TypeKind k) {
     return k == TypeKind::RegionRef || k == TypeKind::Error ||
            k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task ||
-           k == TypeKind::Args || k == TypeKind::File || k == TypeKind::String;
+           k == TypeKind::Args || k == TypeKind::File || k == TypeKind::String ||
+           k == TypeKind::Vec || k == TypeKind::Slice;
 }
 
 bool is_aggregate_type_kind(TypeKind k) {
@@ -803,7 +804,7 @@ private:
             TypeKind k = kind(loc.type_id);
             if (k == TypeKind::RegionRef || k == TypeKind::Task || k == TypeKind::Channel ||
                 k == TypeKind::AtomicI64 || k == TypeKind::Args || k == TypeKind::File ||
-                k == TypeKind::String ||
+                k == TypeKind::String || k == TypeKind::Vec || k == TypeKind::Slice ||
                 (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
                 // Region reference / arena handle / concurrency handle: a pointer
                 // (or a rime_scope value for concurrent scopes).
@@ -1395,6 +1396,28 @@ private:
                 text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
                 text_ << "    call .Lrime_string_free\n";
                 return true;
+            case MirStmtKind::VecPush: {
+                const TypeKind vk = kind(st.rhs.b.type_id);
+                if (is_aggregate_kind(vk))
+                    return fail("native backend: aggregate vec values are not supported yet");
+                if (!eval_operand(st.rhs.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(st.rhs.b)) return false;
+                store_value_at(scratch_ + 8, false, vk);
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
+                text_ << "    call .Lrime_vec_push\n";
+                return true;
+            }
+            case MirStmtKind::VecClear:
+                if (!eval_operand(st.op)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_vec_clear\n";
+                return true;
+            case MirStmtKind::VecFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_vec_free\n";
+                return true;
             default:
                 return fail("native backend: unsupported statement");
         }
@@ -1612,6 +1635,27 @@ private:
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, %rdi\n";
                 text_ << "    call .Lrime_string_as_str\n";
+                return true;
+            case MirRvalueKind::VecNew:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq $" << layouts_.of(rv.elem_type).size << ", %rdi\n";
+                text_ << "    call .Lrime_vec_new\n";
+                return true;
+            case MirRvalueKind::VecLen:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_vec_len\n";
+                return true;
+            case MirRvalueKind::VecCapacity:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_vec_capacity\n";
+                return true;
+            case MirRvalueKind::VecIsEmpty:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_vec_is_empty\n";
                 return true;
             case MirRvalueKind::AtomicAdd:
                 if (!eval_operand(rv.a)) return false;
@@ -3279,9 +3323,189 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    popq %rbp\n";
     text << "    ret\n";
 
+    // vec_new(elem_size, cap) -> rime_vec*
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_new:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    jne .Lvn_es_ok\n";
+    text << "    movq $1, %rbx\n";
+    text << ".Lvn_es_ok:\n";
+    text << "    movl $32, %edi\n";
+    text << "    call malloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lvn_v_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lvn_v_ok:\n";
+    text << "    movq %rax, %r13\n";
+    text << "    movq $0, 0(%r13)\n";
+    text << "    movq $0, 8(%r13)\n";
+    text << "    movq %r12, 16(%r13)\n";
+    text << "    movq %rbx, 24(%r13)\n";
+    text << "    testq %r12, %r12\n";
+    text << "    je .Lvn_done\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    imulq %rbx, %rdi\n";
+    text << "    call malloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lvn_data_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lvn_data_ok:\n";
+    text << "    movq %rax, 0(%r13)\n";
+    text << ".Lvn_done:\n";
+    text << "    movq %r13, %rax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // vec_reserve(v, need)
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_reserve:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lvr_done\n";
+    text << "    movq 16(%rbx), %rax\n";
+    text << "    cmpq %r12, %rax\n";
+    text << "    jge .Lvr_done\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lvr_have\n";
+    text << "    movq $4, %rax\n";
+    text << ".Lvr_have:\n";
+    text << "    cmpq %r12, %rax\n";
+    text << "    jge .Lvr_loop_done\n";
+    text << "    shlq $1, %rax\n";
+    text << "    jmp .Lvr_have\n";
+    text << ".Lvr_loop_done:\n";
+    text << "    movq %rax, %r13\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    movq %r13, %rsi\n";
+    text << "    imulq 24(%rbx), %rsi\n";
+    text << "    call realloc@PLT\n";
+    text << "    testq %rax, %rax\n";
+    text << "    jne .Lvr_ok\n";
+    text << "    call abort@PLT\n";
+    text << ".Lvr_ok:\n";
+    text << "    movq %rax, 0(%rbx)\n";
+    text << "    movq %r13, 16(%rbx)\n";
+    text << ".Lvr_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    // vec_push(v, const void* val)
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_push:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lvp_done\n";
+    text << "    movq 8(%rbx), %rsi\n";
+    text << "    incq %rsi\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call .Lrime_vec_reserve\n";
+    text << "    movq 8(%rbx), %rax\n";
+    text << "    imulq 24(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
+    text << "    movq %rax, %rdi\n";
+    text << "    movq %r12, %rsi\n";
+    text << "    movq 24(%rbx), %rdx\n";
+    text << "    call memcpy@PLT\n";
+    text << "    incq 8(%rbx)\n";
+    text << ".Lvp_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_len:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lvl_zero\n";
+    text << "    movq 8(%rdi), %rax\n";
+    text << "    ret\n";
+    text << ".Lvl_zero:\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_capacity:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lvc_zero\n";
+    text << "    movq 16(%rdi), %rax\n";
+    text << "    ret\n";
+    text << ".Lvc_zero:\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_is_empty:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lve_true\n";
+    text << "    cmpq $0, 8(%rdi)\n";
+    text << "    sete %al\n";
+    text << "    movzbl %al, %eax\n";
+    text << "    ret\n";
+    text << ".Lve_true:\n";
+    text << "    movl $1, %eax\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_clear:\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lvcl_done\n";
+    text << "    movq $0, 8(%rdi)\n";
+    text << ".Lvcl_done:\n";
+    text << "    ret\n";
+
+    text << "    .p2align 4\n";
+    text << ".Lrime_vec_free:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lvf_done\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq 0(%rbx), %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call free@PLT\n";
+    text << ".Lvf_done:\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+
     text << "    .section .rodata\n";
-    text << ".Lrime_empty: .string \"\"\n";
-    text << ".Lfmt_i64: .string \"%lld\"\n";
+    text << ".Lrime_empty: .string \"\"\n";    text << ".Lfmt_i64: .string \"%lld\"\n";
     text << ".Lfmt_i64_nl: .string \"%lld\\n\"\n";
     text << ".Lfmt_u64: .string \"%llu\"\n";
     text << ".Lfmt_u64_nl: .string \"%llu\\n\"\n";
