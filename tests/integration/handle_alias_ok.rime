@@ -1,0 +1,16 @@
+pub fn take(v: Vec<i64>) -> i64 {
+    return v.len()
+}
+
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(7)
+    println(take(v))
+    {
+        let inner = vec<i64>(1)
+        let same = inner
+        same.push(3)
+        println(same.len())
+    }
+    return 0
+}

@@ -1,0 +1,9 @@
+pub fn main() -> i32 {
+    var a = vec<i64>(1)
+    if true {
+        let v = vec<i64>(1)
+        a = v
+    }
+    let n = a.len()
+    return n as i32
+}

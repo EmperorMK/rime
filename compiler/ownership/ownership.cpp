@@ -277,6 +277,41 @@ private:
                               b.param_mode == ParamMode::Inout);
     }
 
+    // Heap handles are Copy in the front end: assigning one to another only aliases
+    // the underlying allocation, it does not transfer ownership. An alias that
+    // outlives the source binding's cleanup scope therefore dangles.
+    static bool is_heap_handle(TypeId t, const SemanticInfo& sem) {
+        if (t == 0 || t >= sem.types.size()) return false;
+        switch (sem.types[t].kind) {
+            case TypeKind::Vec:
+            case TypeKind::String:
+            case TypeKind::Map:
+            case TypeKind::Slice:
+            case TypeKind::File:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Reject `dest = src` (or `var dest = src`) when src is a bare local whose
+    // declaration scope is inner to dest's, so dest outlives src's cleanup.
+    void check_alias_outlives(const std::string& dest_name, TypeId dest_t, int dest_scope,
+                              const PlacePath& srcp, Span sp) {
+        if (!is_heap_handle(dest_t, sem_)) return;
+        if (!srcp.valid() || !srcp.fields.empty()) return;
+        if (srcp.root == dest_name) return;
+        const Binding* sb = lookup(srcp.root);
+        if (!sb) return;
+        if (sb->scope_idx <= dest_scope) return;
+        diags_.error("E0406",
+                     "alias '" + dest_name + "' outlives its source '" + sb->name +
+                         "', leaving a dangling handle",
+                     sp,
+                     "keep '" + dest_name + "' in the same or an inner scope as '" + sb->name +
+                         "', or move the value instead of aliasing it");
+    }
+
     void check_field_conflict_read(const Binding& b, const PlacePath& p, Span use_span) {
         std::string suf = field_suffix(p);
         if (p.fields.empty()) {
@@ -523,6 +558,11 @@ private:
             case NodeKind::VarStmt: {
                 TypeId t = node_type(id);
                 analyze_expr(n.a, /*is_move_ctx=*/true);
+                // `var a = v` where v is a bare local handle: a aliases v, so v's
+                // cleanup at the end of its scope would leave a dangling.
+                check_alias_outlives(std::string(src_.slice(n.name)), t,
+                                     static_cast<int>(scopes_.size()) - 1,
+                                     extract_place(n.a), n.name);
                 Binding b;
                 b.name = std::string(src_.slice(n.name));
                 b.type_id = t;
@@ -737,6 +777,8 @@ private:
                                 }
                                 check_region_store_escape(node_type(n.b), lb->decl_region_depth, dest_rn,
                                                           n.b != kInvalidId ? ast_.nodes[n.b].span : n.span);
+                                check_alias_outlives(lb->name, lb->type_id, lb->scope_idx,
+                                                     extract_place(n.b), n.span);
                             }
                         }
                         access_reinit(lp, id, is_plain_assign);

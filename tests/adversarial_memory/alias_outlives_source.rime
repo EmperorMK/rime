@@ -1,0 +1,9 @@
+pub fn main() -> i32 {
+    var a = vec<i64>(1)
+    {
+        var v = vec<i64>(1)
+        a = v
+    }
+    a.push(1)
+    return 0
+}
