@@ -46,6 +46,76 @@ struct Layout {
 
 uint32_t align_up(uint32_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; }
 
+// Parses "movq %reg, off(%rbp)" (store) or "movq off(%rbp), %reg" (load).
+bool parse_movq_slot(const std::string& line, bool& is_store, std::string& reg, long& off) {
+    size_t i = line.find_first_not_of(" \t");
+    if (i == std::string::npos) return false;
+    std::string t = line.substr(i);
+    auto parse_off = [](const std::string& s, long& o) {
+        size_t j = 0;
+        bool neg = false;
+        if (j < s.size() && (s[j] == '-' || s[j] == '+')) { neg = s[j] == '-'; j++; }
+        long v = 0;
+        bool any = false;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') { v = v * 10 + (s[j] - '0'); j++; any = true; }
+        if (!any) return false;
+        o = neg ? -v : v;
+        return true;
+    };
+    if (t.compare(0, 6, "movq %") == 0) {
+        size_t comma = t.find(", ");
+        if (comma == std::string::npos) return false;
+        std::string tail = t.substr(comma + 2);
+        if (tail.size() < 7 || tail.compare(tail.size() - 6, 6, "(%rbp)") != 0) return false;
+        if (!parse_off(tail.substr(0, tail.size() - 6), off)) return false;
+        is_store = true;
+        reg = t.substr(6, comma - 6);
+        return true;
+    }
+    if (t.compare(0, 5, "movq ") == 0) {
+        size_t comma = t.find(", %");
+        if (comma == std::string::npos) return false;
+        std::string offstr = t.substr(5, comma - 5);
+        if (offstr.size() < 7 || offstr.compare(offstr.size() - 6, 6, "(%rbp)") != 0) return false;
+        if (!parse_off(offstr.substr(0, offstr.size() - 6), off)) return false;
+        is_store = false;
+        reg = t.substr(comma + 3);
+        return true;
+    }
+    return false;
+}
+
+// Drops a reload that immediately follows a store of the same register to the
+// same stack slot: the value is still in the register. Adjacent lines only, so
+// no branch can target the removed instruction.
+std::string peephole_text(const std::string& in) {
+    std::string out;
+    std::string prev;
+    bool has_prev = false;
+    size_t start = 0;
+    while (start < in.size()) {
+        size_t nl = in.find('\n', start);
+        bool has_nl = nl != std::string::npos;
+        std::string line = in.substr(start, has_nl ? nl - start : std::string::npos);
+        start = has_nl ? nl + 1 : in.size();
+        if (has_prev) {
+            bool p_store = false, c_store = false;
+            std::string p_reg, c_reg;
+            long p_off = 0, c_off = 0;
+            if (parse_movq_slot(prev, p_store, p_reg, p_off) &&
+                parse_movq_slot(line, c_store, c_reg, c_off) &&
+                p_store && !c_store && p_reg == c_reg && p_off == c_off) {
+                continue;
+            }
+        }
+        out += line;
+        if (has_nl) out += '\n';
+        prev = line;
+        has_prev = true;
+    }
+    return out;
+}
+
 bool is_pointer_local_kind(TypeKind k) {
     return k == TypeKind::RegionRef || k == TypeKind::Error ||
            k == TypeKind::Channel || k == TypeKind::AtomicI64 || k == TypeKind::Task ||
@@ -3640,7 +3710,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    .section .note.GNU-stack,\"\",@progbits\n";
 
     out.ok = true;
-    out.source = text.str();
+    out.source = peephole_text(text.str());
     return out;
 }
 
