@@ -176,6 +176,7 @@ enum class MirRvalueKind : uint8_t {
     MapGet,        // m.get(k) -> V?
     MapContains,   // m.contains(k) -> bool
     MapRemove,     // m.remove(k) -> bool
+    MapKeys,       // m.keys() -> Vec<K>
     SliceLen,      // s.len() -> i64
     SliceIsEmpty,  // s.is_empty() -> bool
     SliceGet,      // s.get(i) -> T?

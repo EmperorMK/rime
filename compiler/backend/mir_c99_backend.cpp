@@ -732,6 +732,13 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_map_is_empty(rime_map* m) { return !m || m->len == 0; }\n";
         out_ << "static inline RIME_UNUSED void rime_map_clear(rime_map* m) { if (!m) return; if (m->used) memset(m->used, 0, (size_t)m->cap); m->len = 0; }\n";
         out_ << "static inline RIME_UNUSED void rime_map_free(rime_map* m) { if (!m) return; free(m->keys); free(m->vals); free(m->used); free(m); }\n";
+        out_ << "static inline RIME_UNUSED rime_vec* rime_map_keys(rime_map* m) {\n";
+        out_ << "    rime_vec* out = rime_vec_new(m ? m->key_size : 1, m ? m->len : 0);\n";
+        out_ << "    if (!m) return out;\n";
+        out_ << "    for (int64_t i = 0; i < m->cap; i++)\n";
+        out_ << "        if (m->used[i] == 1) rime_vec_push(out, m->keys + i * m->key_size);\n";
+        out_ << "    return out;\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -1741,6 +1748,9 @@ private:
                              << "; " << lhs_s << " = rime_map_remove(" << fmt_op(rv.a) << ", &_mk); }\n";
                         break;
                     }
+                    case MirRvalueKind::MapKeys:
+                        out_ << "    " << lhs_s << " = rime_map_keys(" << fmt_op(rv.a) << ");\n";
+                        break;
                 }
                 break;
             }

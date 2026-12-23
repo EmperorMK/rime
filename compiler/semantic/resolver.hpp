@@ -180,6 +180,7 @@ enum class CallKind : uint8_t {
     MapContains,     // m.contains(k) -> bool
     MapRemove,       // m.remove(k) -> bool
     MapClear,        // m.clear() -> ()
+    MapKeys,         // m.keys() -> Vec<K>
     TcpConnect,      // tcp_connect(host, port) -> TcpStream?
     TcpSend,         // s.send(data) -> i64 (bytes sent, -1 on error)
     TcpRecv,         // s.recv(max) -> str?

@@ -93,6 +93,7 @@ run_integration "vec_index"          tests/integration/vec_index.rime           
 run_integration "for_loop"           tests/integration/for_loop.rime            $'60\n10\n3600\n10\n0\n3\n9\n8\n3\n0\n63\n6\n14\n13\n3\n4\n22' "$RIME"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
+run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME"
 
 # TCP echo test: starts a local echo server on a fixed loopback port.
@@ -252,6 +253,7 @@ run_integration "vec_index"          tests/integration/vec_index.rime           
 run_integration "for_loop"           tests/integration/for_loop.rime            $'60\n10\n3600\n10\n0\n3\n9\n8\n3\n0\n63\n6\n14\n13\n3\n4\n22' "$RIME_SAN"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME_SAN"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME_SAN"
+run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME_SAN"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="

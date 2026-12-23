@@ -1742,7 +1742,13 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.unit_type();
                 return sem_.unit_type();
             }
-            diags_.error("E0506", "Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', and '.clear()'", callee.name);
+            if (member == "keys" && raw_args.empty()) {
+                TypeId vec_t = get_or_create_vec(key_t);
+                cur_meta().calls[id] = {CallKind::MapKeys, kInvalidId, 0, vec_t};
+                cur_meta().node_types[id] = vec_t;
+                return vec_t;
+            }
+            diags_.error("E0506", "Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', '.clear()', and '.keys()'", callee.name);
             return 0;
         }
         return check_method_call(id, callee.a, member, raw_args, n.span);
