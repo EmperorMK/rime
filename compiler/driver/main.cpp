@@ -303,6 +303,7 @@ int main(int argc, char** argv) {
     bool library_shared = false;
     const char* env_cc = std::getenv("CC");
     std::string cc = (env_cc && *env_cc) ? env_cc : "gcc";
+    bool cc_explicit = (env_cc && *env_cc);
     std::vector<std::string> link_libs;
 
     int arg_start = 2;
@@ -350,6 +351,7 @@ int main(int argc, char** argv) {
             library_shared = true;
         } else if (a == "--cc" && i + 1 < argc) {
             cc = argv[++i];
+            cc_explicit = true;
         } else if (a == "--link" && i + 1 < argc) {
             link_libs.push_back(argv[++i]);
         } else {
@@ -415,10 +417,13 @@ int main(int argc, char** argv) {
     }
 
     // Debug builds use the native backend by default; it falls back to C99
-    // automatically for constructs it does not support yet. --legacy-c99
-    // forces the C99 backend, and release builds keep C99 unless --native.
+    // automatically for constructs it does not support yet. An explicit
+    // --cc/CC selects the portable C99 path (the native backend emits x86-64
+    // assembly only), --legacy-c99 forces C99, and release builds keep C99
+    // unless --native.
     if (!native_backend && !no_native && !legacy_c99 && !library_static && !library_shared &&
-        profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
+        !cc_explicit && profile != rime::OptProfile::Release &&
+        (cmd == "build" || cmd == "run")) {
         native_backend = true;
     }
 
