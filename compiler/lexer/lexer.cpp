@@ -23,6 +23,8 @@ const char* token_kind_name(TokenKind k) {
         case TokenKind::KwIf: return "if";
         case TokenKind::KwElse: return "else";
         case TokenKind::KwWhile: return "while";
+        case TokenKind::KwFor: return "for";
+        case TokenKind::KwIn: return "in";
         case TokenKind::KwLoop: return "loop";
         case TokenKind::KwBreak: return "break";
         case TokenKind::KwContinue: return "continue";
@@ -106,6 +108,8 @@ TokenKind lookup_keyword(std::string_view s) {
     if (s == "if") return TokenKind::KwIf;
     if (s == "else") return TokenKind::KwElse;
     if (s == "while") return TokenKind::KwWhile;
+    if (s == "for") return TokenKind::KwFor;
+    if (s == "in") return TokenKind::KwIn;
     if (s == "loop") return TokenKind::KwLoop;
     if (s == "break") return TokenKind::KwBreak;
     if (s == "continue") return TokenKind::KwContinue;

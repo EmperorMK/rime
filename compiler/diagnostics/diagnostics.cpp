@@ -15,7 +15,20 @@ SourceFile::SourceFile(std::string p, std::string t)
     }
 }
 
+Span SourceFile::add_synthetic(std::string_view s) const {
+    if (!synthetic.empty()) synthetic.push_back(' ');
+    const uint32_t start = kSyntheticBase + static_cast<uint32_t>(synthetic.size());
+    synthetic.append(s.data(), s.size());
+    return Span{start, start + static_cast<uint32_t>(s.size())};
+}
+
 std::string_view SourceFile::slice(Span s) const {
+    if (s.start >= kSyntheticBase) {
+        const size_t off = s.start - kSyntheticBase;
+        if (off >= synthetic.size()) return {};
+        const size_t len = std::min<size_t>(s.len(), synthetic.size() - off);
+        return std::string_view(synthetic).substr(off, len);
+    }
     const size_t n = text.size();
     const size_t a = std::min<size_t>(s.start, n);
     const size_t b = std::min<size_t>(s.end, n);
