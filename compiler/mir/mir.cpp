@@ -288,6 +288,28 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::TcpListen:
+            os << "tcp_listen(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpAccept:
+            os << "tcp_accept(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpListenerPort:
+            os << "tcp_listener_port(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TcpListenerIsOpen:
+            os << "tcp_listener_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::StringNew:
             os << "string_new()";
             break;
@@ -538,6 +560,14 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::TcpFree:
                         os << "tcp_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::TcpListenerClose:
+                        os << "tcp_listener_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::TcpListenerFree:
+                        os << "tcp_listener_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::StringPush:
                         os << "string_push(";

@@ -36,6 +36,7 @@ enum class TypeKind : uint8_t {
     Slice,     // contiguous view handle Slice<T>
     Map,       // heap hash map handle Map<K, V>
     TcpStream, // connected TCP socket handle
+    TcpListener, // bound and listening TCP socket handle
     TypeParam,
 };
 
@@ -175,6 +176,11 @@ enum class CallKind : uint8_t {
     TcpRecv,         // s.recv(max) -> str?
     TcpClose,        // s.close() -> ()
     TcpIsOpen,       // s.is_open() -> bool
+    TcpListen,       // tcp_listen(host, port) -> TcpListener
+    TcpAccept,       // l.accept() -> TcpStream
+    TcpListenerPort, // l.port() -> i64
+    TcpListenerIsOpen, // l.is_open() -> bool
+    TcpListenerClose,  // l.close() -> ()
 };
 
 struct ResolvedCall {
@@ -297,6 +303,7 @@ struct SemanticInfo {
     TypeId file_type() const { return 19; }
     TypeId string_type() const { return 20; }
     TypeId tcp_stream_type() const { return 21; }
+    TypeId tcp_listener_type() const { return 22; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

@@ -82,6 +82,7 @@ run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
+run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME"
 
 # TCP echo test: starts a local echo server on a fixed loopback port.
 if command -v python3 >/dev/null 2>&1; then
@@ -136,6 +137,7 @@ run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME_SAN"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME_SAN"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME_SAN"
+run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"

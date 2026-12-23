@@ -138,6 +138,10 @@ enum class MirRvalueKind : uint8_t {
     TcpIsOpen,
     TcpSend,
     TcpRecv,
+    TcpListen,
+    TcpAccept,
+    TcpListenerPort,
+    TcpListenerIsOpen,
     StringNew,
     StringFrom,
     StringLen,
@@ -205,6 +209,8 @@ enum class MirStmtKind : uint8_t {
     FileFree,       // rime_file_free(local)
     TcpClose,       // s.close()
     TcpFree,        // rime_tcp_free(local)
+    TcpListenerClose, // l.close()
+    TcpListenerFree,  // rime_tcp_listener_free(local)
     StringPush,    // s.push(data)
     StringPushChar,// s.push_char(c)
     StringClear,   // s.clear()

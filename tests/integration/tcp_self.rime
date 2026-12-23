@@ -1,0 +1,25 @@
+pub fn main() -> i32 {
+    let l = tcp_listen("127.0.0.1", 0)
+    println(l.is_open())
+    let port = l.port()
+    println(port > 0)
+    let c = tcp_connect("127.0.0.1", port)
+    println(c.is_open())
+    let s = l.accept()
+    println(s.is_open())
+    println(c.send("ping"))
+    match s.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    s.send("pong")
+    match c.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    s.close()
+    c.close()
+    l.close()
+    println(l.is_open())
+    return 0
+}
