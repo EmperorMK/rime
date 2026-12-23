@@ -163,6 +163,7 @@ enum class CallKind : uint8_t {
     VecPush,         // v.push(val) -> ()
     VecPop,          // v.pop() -> T?
     VecGet,          // v.get(i) -> T?
+    VecIndex,        // v[i] -> T (bounds-checked, aborts)
     VecSet,          // v.set(i, val) -> bool
     VecClear,        // v.clear() -> ()
     VecAsSlice,      // v.as_slice() -> Slice<T>

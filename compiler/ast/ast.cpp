@@ -269,6 +269,11 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
                 dump_node(ast, src, ast.node_ids[n.list_start + i], indent + 1, out);
             }
             break;
+        case NodeKind::Index:
+            out << "Index\n";
+            dump_node(ast, src, n.a, indent + 1, out);
+            dump_node(ast, src, n.b, indent + 1, out);
+            break;
         case NodeKind::FieldAccess:
             out << "Field(." << src.slice(n.name) << ")\n";
             dump_node(ast, src, n.a, indent + 1, out);

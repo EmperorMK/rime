@@ -140,6 +140,7 @@ enum class NodeKind : uint8_t {
     Binary,
     Unary,
     Call,
+    Index,        // expr[i]
     FieldAccess,
     StructLit,
     Cast,

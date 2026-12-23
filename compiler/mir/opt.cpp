@@ -84,6 +84,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::TlsSend ||
            k == MirRvalueKind::TlsRecv ||
            k == MirRvalueKind::VecGet ||
+           k == MirRvalueKind::VecIndex ||
            k == MirRvalueKind::VecSet ||
            k == MirRvalueKind::VecSlice ||
            k == MirRvalueKind::StrSlice ||

@@ -14,7 +14,9 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), implemented on the C99
-  backend. The native x86-64 backend supports Vec core plus `.get`/`.pop` for
+  backend, plus postfix indexing `v[i]` for `Vec<T>` (i64 index, bounds-checked
+  and aborts with `panic: index out of bounds` on OOB). The native x86-64
+  backend supports Vec core plus `.get`/`.pop` for
   scalar element types; it declines `.set` and Slice operations, where
   `rime build`/`run` fall back to C99. `Map<K, V>` exists as a handle
   (`map<K, V>(cap)`, `.len()`, `.is_empty()`, `.insert(k, v)`, `.get(k)`,

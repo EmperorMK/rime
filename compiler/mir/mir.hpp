@@ -164,6 +164,7 @@ enum class MirRvalueKind : uint8_t {
     VecCapacity,   // v.capacity() -> i64
     VecIsEmpty,    // v.is_empty() -> bool
     VecGet,        // v.get(i) -> T?
+    VecIndex,      // v[i] -> T (bounds-checked, aborts)
     VecPop,        // v.pop() -> T?
     VecSet,        // v.set(i, val) -> bool
     VecAsSlice,    // v.as_slice() -> Slice<T>
