@@ -1,0 +1,61 @@
+// JSON string unescaping: escape decoding, \u ASCII and documented raw passthrough.
+use std.json
+
+fn unescape(raw: str) -> String {
+    return json_unescape(raw)
+}
+
+fn find_at(s: str, needle: str, at: i64) -> bool {
+    match s.find(needle) {
+        Some(p) => { return p == at }
+        None => { return false }
+    }
+}
+
+pub fn main() -> i32 {
+    // a\"b -> a"b: 3 bytes with the quote at index 1
+    let q = unescape("a\\\"b")
+    println(q.len() == 3 && find_at(q.as_str(), "\"", 1))
+
+    // line\nbreak -> 10 bytes with a newline at index 4
+    let nl = unescape("line\\nbreak")
+    println(nl.len() == 10 && find_at(nl.as_str(), "\n", 4))
+
+    // \u0041 -> "A": one byte starting with A
+    let a = unescape("\\u0041")
+    println(a.len() == 1 && a.as_str().starts_with("A"))
+
+    // tab\there -> 8 bytes with a tab at index 3
+    let tab = unescape("tab\\there")
+    println(tab.len() == 8 && find_at(tab.as_str(), "\t", 3))
+
+    // \\ -> one backslash
+    let bs = unescape("\\\\")
+    println(bs.len() == 1 && find_at(bs.as_str(), "\\", 0))
+
+    // \u00e9: non-ASCII stays raw (documented limitation): 6 bytes, 'u' at 1
+    let e = unescape("\\u00e9")
+    println(e.len() == 6 && find_at(e.as_str(), "u", 1))
+
+    // json_string decodes a Str ...
+    let parsed = match json_parse("\"hi\\nthere\"") {
+        Some(v) => v
+        None => Json { kind: JsonKind.Null, text: "", flag: false, num: 0 }
+    }
+    let hs = match json_string(parsed) {
+        Some(v) => v
+        None => string_new()
+    }
+    println(hs.len() == 8)
+
+    // ... and returns None for a non-Str
+    let num = match json_parse("42") {
+        Some(v) => v
+        None => Json { kind: JsonKind.Null, text: "", flag: false, num: 0 }
+    }
+    match json_string(num) {
+        Some(_) => println(false)
+        None => println(true)
+    }
+    return 0
+}

@@ -374,3 +374,121 @@ pub fn json_valid(s: str) -> bool {
         None => { return false }
     }
 }
+
+// Printable ASCII (0x20..0x7E) indexed by code point - 0x20. Used to decode
+// \uXXXX without ever writing a \u escape in Rime source.
+pub fn json_ascii_printable() -> str {
+    return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+}
+
+// Value of one hex digit, or -1 when `c` is not a hex digit.
+pub fn json_hex_value(c: str) -> i64 {
+    match "0123456789".find(c) {
+        Some(v) => { return v }
+        None => {}
+    }
+    match "abcdef".find(c) {
+        Some(v) => { return v + 10 }
+        None => {}
+    }
+    match "ABCDEF".find(c) {
+        Some(v) => { return v + 10 }
+        None => {}
+    }
+    return -1
+}
+
+// The decoded string for an ASCII control code reachable via \u, or "".
+pub fn json_ascii_control(cp: i64) -> str {
+    if cp == 8 { return "\b" }
+    if cp == 9 { return "\t" }
+    if cp == 10 { return "\n" }
+    if cp == 12 { return "\f" }
+    if cp == 13 { return "\r" }
+    return ""
+}
+
+// Decodes the escapes in a JSON string's raw inner text (the bytes between the
+// quotes, as kept in `Json.text` for a Str). The input is not re-validated:
+// \\ \" \/ \b \f \n \r \t are decoded, and \uXXXX is decoded when the code
+// point is printable ASCII (0x20..0x7E) or a known control (8, 9, 10, 12, 13).
+// Other \u code points and unknown escapes are copied through unchanged: this
+// module has no UTF-8 encoder, so a non-ASCII code point stays as the literal
+// `\uXXXX` text rather than becoming a multi-byte character.
+pub fn json_unescape(s: str) -> String {
+    let out = string_new()
+    var i: i64 = 0
+    loop {
+        let c = json_at(s, i)
+        if c == "" {
+            return out
+        }
+        if c != "\\" {
+            out.push(c)
+            i = i + 1
+            continue
+        }
+        let e = json_at(s, i + 1)
+        if e == "\"" {
+            out.push("\"")
+            i = i + 2
+        } else if e == "\\" {
+            out.push("\\")
+            i = i + 2
+        } else if e == "/" {
+            out.push("/")
+            i = i + 2
+        } else if e == "b" {
+            out.push("\b")
+            i = i + 2
+        } else if e == "f" {
+            out.push("\f")
+            i = i + 2
+        } else if e == "n" {
+            out.push("\n")
+            i = i + 2
+        } else if e == "r" {
+            out.push("\r")
+            i = i + 2
+        } else if e == "t" {
+            out.push("\t")
+            i = i + 2
+        } else if e == "u" {
+            let h0 = json_hex_value(json_at(s, i + 2))
+            let h1 = json_hex_value(json_at(s, i + 3))
+            let h2 = json_hex_value(json_at(s, i + 4))
+            let h3 = json_hex_value(json_at(s, i + 5))
+            if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+                out.push(c)
+                i = i + 1
+            } else {
+                let cp = h0 * 4096 + h1 * 256 + h2 * 16 + h3
+                if cp >= 32 && cp <= 126 {
+                    out.push(json_ascii_printable().slice(cp - 32, cp - 31))
+                } else if cp == 8 || cp == 9 || cp == 10 || cp == 12 || cp == 13 {
+                    out.push(json_ascii_control(cp))
+                } else {
+                    out.push(s.slice(i, i + 6))
+                }
+                i = i + 6
+            }
+        } else if e == "" {
+            out.push(c)
+            i = i + 1
+        } else {
+            // Unknown escape: copy the backslash and the following byte.
+            out.push(c)
+            out.push(e)
+            i = i + 2
+        }
+    }
+    return out
+}
+
+// Decoded string value of `j` when it is a Str, else None.
+pub fn json_string(j: Json) -> String? {
+    if json_kind_tag(j.kind) == 3 {
+        return Some(json_unescape(j.text))
+    }
+    return None
+}

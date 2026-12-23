@@ -84,6 +84,7 @@ run_integration "str_prefix"         tests/integration/str_prefix.rime         $
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME"
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME"
+run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME"
@@ -206,6 +207,7 @@ run_integration "str_prefix"         tests/integration/str_prefix.rime         $
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME_SAN"
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME_SAN"
+run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME_SAN"
@@ -1105,7 +1107,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_prefix str_trim_parse http_parse json_parse vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_prefix str_trim_parse http_parse json_parse json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \
