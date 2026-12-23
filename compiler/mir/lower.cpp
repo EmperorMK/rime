@@ -1719,6 +1719,24 @@ private:
             return make_unit_const();
         }
 
+        if (rc.kind == CallKind::MapKeys) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::MapKeys;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Vec, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
         // Direct call terminator
         const auto& sig = sem_.functions[rc.target_id];
         std::vector<MirOperand> args;

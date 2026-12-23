@@ -1,0 +1,49 @@
+// Map iteration: `for k in m.keys()` reuses the existing Vec for-desugaring
+// (the parser desugars any `for x in v` into an index + while over Vec<T>),
+// so there is no parser change for Map iteration.
+use std.string
+
+pub fn main() -> i32 {
+    let m = map<i64, i64>(4)
+    m.insert(1, 10)
+    m.insert(2, 20)
+    m.insert(3, 30)
+
+    var n: i64 = 0
+    var sum_k: i64 = 0
+    var sum_v: i64 = 0
+    for k in m.keys() {
+        n += 1
+        sum_k += k
+        match m.get(k) {
+            Some(v) => sum_v += v
+            None => sum_v -= 1000
+        }
+    }
+    println(n)     // 3
+    println(sum_k) // 6
+    println(sum_v) // 60
+
+    let ks = m.keys()
+    println(ks.len()) // 3
+    m.remove(2)
+    println(m.keys().len()) // 2
+
+    let em = map<i64, i64>(2)
+    println(em.keys().len()) // 0
+
+    // str keys: keys() copies the str handle shallowly (same convention as
+    // get()), so the map still owns the bytes and the keys stay valid.
+    let sm = map<str, i64>(2)
+    sm.insert("alpha", 1)
+    sm.insert("beta", 2)
+    var chars: i64 = 0
+    var hits: i64 = 0
+    for k in sm.keys() {
+        chars += length(k)
+        if sm.contains(k) { hits += 1 }
+    }
+    println(chars) // 9
+    println(hits)  // 2
+    return 0
+}
