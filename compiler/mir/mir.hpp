@@ -3,6 +3,7 @@
 #include "compiler/ast/ast.hpp"
 #include "compiler/semantic/resolver.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -241,6 +242,9 @@ struct MirStmt {
     LocalId spawn_dest = kInvalidMirId;
     std::vector<MirOperand> spawn_args;
     TypeId spawn_ret_type = 0;
+
+    // Source location (byte-offset span into the .rime source); empty for synthetic stmts.
+    Span span;
 };
 
 enum class MirTermKind : uint8_t {
@@ -318,6 +322,17 @@ struct MirProgram {
     uint32_t entry_fn_idx = kInvalidMirId; // SemanticInfo::functions index of `main`
     bool uses_concurrency = false;
     bool uses_sockets = false;
+
+    // Source map for `#line` emission: path plus byte offsets of each line start.
+    std::string source_path;
+    std::vector<uint32_t> line_starts;
+
+    uint32_t line_of(uint32_t offset) const {
+        if (line_starts.empty()) return 1;
+        auto it = std::upper_bound(line_starts.begin(), line_starts.end(), offset);
+        if (it != line_starts.begin()) --it;
+        return static_cast<uint32_t>(it - line_starts.begin()) + 1;
+    }
 };
 
 struct MirOptStats {

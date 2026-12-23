@@ -90,6 +90,7 @@ private:
     uint32_t fn_idx_;
     MirFn fn_;
     BlockId cur_bb_ = 0;
+    Span cur_span_; // span of the statement currently being lowered
 
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
@@ -124,6 +125,7 @@ private:
 
     void emit_stmt(MirStmt st) {
         if (is_terminated(cur_bb_)) return;
+        st.span = cur_span_;
         fn_.blocks[cur_bb_].stmts.push_back(std::move(st));
     }
 
@@ -294,6 +296,8 @@ private:
     void lower_stmt(NodeId id) {
         if (id == kInvalidId || is_terminated(cur_bb_)) return;
         const auto& n = ast_.nodes[id];
+        Span saved_span = cur_span_;
+        cur_span_ = n.span;
         switch (n.kind) {
             case NodeKind::Block:
                 ++block_depth_;
@@ -491,6 +495,7 @@ private:
             default:
                 break;
         }
+        cur_span_ = saved_span;
     }
 
     MirOperand make_unit_const() const {
@@ -1981,6 +1986,8 @@ MirProgram lower_to_mir(const SourceFile& src,
     MirProgram prog;
     prog.uses_concurrency = sem.uses_concurrency;
     prog.uses_sockets = sem.uses_sockets;
+    prog.source_path = src.path;
+    prog.line_starts = src.line_starts;
 
     // Compute reachable concrete functions from `main` (including implicit Drop::drop impls).
     std::unordered_set<uint32_t> reachable;

@@ -40,7 +40,12 @@ const char* binop_c(BinOp op) {
 class MirC99Emitter {
 public:
     MirC99Emitter(const MirProgram& mir, const SemanticInfo& sem, bool library_mode)
-        : mir_(mir), sem_(sem), library_(library_mode) {}
+        : mir_(mir), sem_(sem), library_(library_mode) {
+        for (char c : mir.source_path) {
+            if (c == '\\' || c == '"') escaped_source_path_.push_back('\\');
+            escaped_source_path_.push_back(c);
+        }
+    }
 
     // Split (incremental) emission: every function has external linkage so
     // per-function translation units can call each other at link time.
@@ -684,6 +689,7 @@ private:
     const MirProgram& mir_;
     const SemanticInfo& sem_;
     bool library_ = false;
+    std::string escaped_source_path_;
     std::ostringstream out_;
     std::unordered_set<TypeId> emitted_types_;
     std::vector<const MirStmt*> spawn_sites_;
@@ -1155,12 +1161,20 @@ private:
         }
 
         // Actually emit entry block first, then remaining live blocks in order
+        uint32_t last_line = 0;
         auto emit_bb = [&](BlockId bid) {
             const auto& bb = fn.blocks[bid];
             if (!bb.alive) return;
             if (labels.count(bid)) out_ << "L_bb" << bid << ":\n";
             for (const auto& st : bb.stmts) {
                 if (st.kind == MirStmtKind::Nop) continue;
+                if (st.span.end > st.span.start && !escaped_source_path_.empty()) {
+                    uint32_t line = mir_.line_of(st.span.start);
+                    if (line != last_line) {
+                        out_ << "#line " << line << " \"" << escaped_source_path_ << "\"\n";
+                        last_line = line;
+                    }
+                }
                 emit_stmt(fn, st, read_locals);
             }
             emit_term(bb.term);
@@ -1171,6 +1185,7 @@ private:
             if (bb.id != fn.entry) emit_bb(bb.id);
         }
         out_ << "}\n";
+        if (last_line != 0) out_ << "#line 1 \"rime_runtime\"\n";
     }
 
     void emit_stmt(const MirFn& fn, const MirStmt& st, const std::unordered_set<LocalId>& read_locals) {
