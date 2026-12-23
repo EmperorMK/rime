@@ -858,8 +858,29 @@ NodeId Parser::parse_while() {
 // text after the real source; `$` is not a valid Rime identifier character, so
 // user code cannot collide with them, and N makes nested loops distinct.
 // `break`/`continue` inside BODY bind to the generated `while` structurally.
-// Scope: only Vec<T> iteration. Map/Args/ranges fail type checking later
-// (Vec indexing reports "only Vec<T>"), and this round copies the element.
+//
+// The exclusive range form reuses the same machinery:
+//
+//   for i in lo..hi { BODY }        // Rust-like: hi is not yielded
+//   =>
+//   {
+//       let $rng_lo_N: i64 = lo    // bounds evaluated once, before the loop
+//       let $rng_hi_N: i64 = hi
+//       var $rng_i_N: i64 = $rng_lo_N
+//       while $rng_i_N < $rng_hi_N {
+//           let i = $rng_i_N
+//           $rng_i_N = $rng_i_N + 1 // before BODY so `continue` still advances
+//           BODY
+//       }
+//   }
+//
+// The counter is hidden and `i` is a per-iteration `let`, not a mutable `var`:
+// incrementing a user-visible `i` before BODY would make the body observe the
+// next value. `..` is not a lexer token; only a `for` header makes the postfix
+// `.` stop before a second `.`, so the expression grammar is unchanged.
+//
+// Scope: Vec<T> or an i64 range. Map/Args fail type checking later (Vec
+// indexing reports "only Vec<T>"), and this round copies the element.
 NodeId Parser::parse_for() {
     Token kw = advance(); // for
     if (!check(TokenKind::Ident)) {
@@ -868,8 +889,39 @@ NodeId Parser::parse_for() {
     }
     Token var_tok = advance();
     if (!expect(TokenKind::KwIn, "'in'")) return kInvalidId;
-    NodeId iterable = parse_expr();
-    if (iterable == kInvalidId) return kInvalidId;
+
+    // `..` is only meaningful in a for header, so detect it locally instead of
+    // adding a range operator to the expression grammar.
+    if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot) {
+        diags_.error("E0111", "expected range start expression before '..'", peek().span);
+        advance();
+        advance();
+        return kInvalidId;
+    }
+    range_header_ = true;
+    NodeId first = parse_expr();
+    range_header_ = false;
+    if (first == kInvalidId) return kInvalidId;
+
+    if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot) {
+        advance(); // .
+        advance(); // .
+        if (check(TokenKind::LBrace) || check(TokenKind::Eof)) {
+            diags_.error("E0111", "expected range end expression after '..'", peek().span);
+            return kInvalidId;
+        }
+        NodeId hi = parse_expr();
+        if (hi == kInvalidId) return kInvalidId;
+        if (check(TokenKind::Dot) && peek(1).kind == TokenKind::Dot) {
+            diags_.error("E0111", "chained ranges are not supported", peek().span);
+            return kInvalidId;
+        }
+        NodeId body = parse_block();
+        if (body == kInvalidId) return kInvalidId;
+        return desugar_for_range(kw, var_tok, first, hi, body);
+    }
+
+    NodeId iterable = first;
     NodeId body = parse_block();
     if (body == kInvalidId) return kInvalidId;
 
@@ -980,6 +1032,113 @@ NodeId Parser::parse_for() {
     const NodeId wh_id = ast_->add_node(wh);
 
     const std::vector<NodeId> outer{alias_id, init_id, wh_id};
+    Node block;
+    block.kind = NodeKind::Block;
+    block.list_start = ast_->push_node_ids(outer);
+    block.list_len = static_cast<uint32_t>(outer.size());
+    block.span = join(kw.span, end_span);
+    return ast_->add_node(block);
+}
+
+// Range form `for i in lo..hi`: see the design comment in parse_for.
+NodeId Parser::desugar_for_range(Token kw, Token var_tok, NodeId lo, NodeId hi, NodeId body) {
+    const std::string suffix = std::to_string(synth_counter_++);
+    const Span lo_name = src_.add_synthetic("$rng_lo_" + suffix);
+    const Span hi_name = src_.add_synthetic("$rng_hi_" + suffix);
+    const Span idx_name = src_.add_synthetic("$rng_i_" + suffix);
+    const Span one_span = src_.add_synthetic("1");
+    const Span i64_span = src_.add_synthetic("i64");
+
+    auto ident = [&](Span name) {
+        Node n;
+        n.kind = NodeKind::Ident;
+        n.name = name;
+        n.span = kw.span;
+        return ast_->add_node(n);
+    };
+    auto int_lit = [&](Span span) {
+        Node n;
+        n.kind = NodeKind::IntLit;
+        n.span = span;
+        return ast_->add_node(n);
+    };
+    auto binary = [&](BinOp op, NodeId lhs, NodeId rhs) {
+        Node n;
+        n.kind = NodeKind::Binary;
+        n.bin_op = op;
+        n.a = lhs;
+        n.b = rhs;
+        n.span = kw.span;
+        return ast_->add_node(n);
+    };
+
+    TypeRef i64_ref;
+    i64_ref.kind = TypeRefKind::Named;
+    i64_ref.name = i64_span;
+    i64_ref.span = i64_span;
+    const TypeRefId i64_tid = ast_->add_type(i64_ref);
+
+    const Span end_span = ast_->nodes[body].span;
+
+    Node lo_let;
+    lo_let.kind = NodeKind::LetStmt;
+    lo_let.name = lo_name;
+    lo_let.type_ref = i64_tid;
+    lo_let.a = lo;
+    lo_let.span = join(kw.span, ast_->nodes[lo].span);
+    const NodeId lo_let_id = ast_->add_node(lo_let);
+
+    Node hi_let;
+    hi_let.kind = NodeKind::LetStmt;
+    hi_let.name = hi_name;
+    hi_let.type_ref = i64_tid;
+    hi_let.a = hi;
+    hi_let.span = join(kw.span, ast_->nodes[hi].span);
+    const NodeId hi_let_id = ast_->add_node(hi_let);
+
+    Node init;
+    init.kind = NodeKind::VarStmt;
+    init.name = idx_name;
+    init.type_ref = i64_tid;
+    init.a = ident(lo_name);
+    init.span = var_tok.span;
+    const NodeId init_id = ast_->add_node(init);
+
+    const NodeId cond = binary(BinOp::Lt, ident(idx_name), ident(hi_name));
+
+    // `let i = $rng_i`: the loop variable is a per-iteration binding.
+    Node elem;
+    elem.kind = NodeKind::LetStmt;
+    elem.name = var_tok.span;
+    elem.a = ident(idx_name);
+    elem.span = var_tok.span;
+    const NodeId elem_id = ast_->add_node(elem);
+
+    // Increment before BODY so `continue` still advances the counter.
+    const NodeId inc_rhs = binary(BinOp::Add, ident(idx_name), int_lit(one_span));
+    const NodeId inc = binary(BinOp::Assign, ident(idx_name), inc_rhs);
+    Node inc_stmt;
+    inc_stmt.kind = NodeKind::ExprStmt;
+    inc_stmt.a = inc;
+    inc_stmt.span = var_tok.span;
+    const NodeId inc_stmt_id = ast_->add_node(inc_stmt);
+
+    const std::vector<NodeId> while_stmts{elem_id, inc_stmt_id, body};
+    Node wbody;
+    wbody.kind = NodeKind::Block;
+    wbody.list_start = ast_->push_node_ids(while_stmts);
+    wbody.list_len = static_cast<uint32_t>(while_stmts.size());
+    wbody.span = join(var_tok.span, end_span);
+    const NodeId wbody_id = ast_->add_node(wbody);
+
+    Node wh;
+    wh.kind = NodeKind::WhileStmt;
+    wh.a = cond;
+    wh.b = wbody_id;
+    wh.span = join(kw.span, end_span);
+    const NodeId wh_id = ast_->add_node(wh);
+
+    const std::vector<NodeId> outer{lo_let_id, hi_let_id, init_id, wh_id};
     Node block;
     block.kind = NodeKind::Block;
     block.list_start = ast_->push_node_ids(outer);
@@ -1474,6 +1633,8 @@ NodeId Parser::parse_expr(int min_bp) {
 
         // Postfix field / method / variant `.`
         if (op.kind == TokenKind::Dot) {
+            // A second dot in a `for` header is the range separator, not field access.
+            if (range_header_ && peek(1).kind == TokenKind::Dot) break;
             advance();
             if (!check(TokenKind::Ident) && !check(TokenKind::KwRead)) {
                 diags_.error("E0114", "expected field, method, or variant name after '.'", peek().span);

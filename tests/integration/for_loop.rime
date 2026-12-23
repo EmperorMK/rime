@@ -44,5 +44,49 @@ pub fn main() -> i32 {
         seen += 1 + e
     }
     println(seen) // 0
+    var r: i64 = 0
+    for i in 0..3 {
+        r += i
+    }
+    println(r) // 3
+
+    let a: i64 = 2
+    let b: i64 = 5
+    var rs: i64 = 0
+    for i in a..b {
+        rs += i
+    }
+    println(rs) // 9
+
+    var rc: i64 = 0
+    for i in 0..5 {
+        if i == 2 { continue }
+        rc += i
+    }
+    println(rc) // 8
+
+    var rb: i64 = 0
+    for i in 0..10 {
+        if i == 3 { break }
+        rb += i
+    }
+    println(rb) // 3
+
+    var rz: i64 = 0
+    for i in 4..4 {
+        rz += i
+    }
+    for i in 6..2 {
+        rz += i
+    }
+    println(rz) // 0
+
+    var rn: i64 = 0
+    for i in 0..3 {
+        for j in 0..2 {
+            rn += i * 10 + j
+        }
+    }
+    println(rn) // 63
     return 0
 }
