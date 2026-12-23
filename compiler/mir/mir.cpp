@@ -342,6 +342,13 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.c, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StrFind:
+            os << "str_find(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::VecNew:
             os << "vec_new(";
             write_op(os, rv.a, fn, sem);

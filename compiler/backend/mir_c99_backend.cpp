@@ -117,6 +117,14 @@ public:
         out_ << "    if (end > start) { r.ptr = s.ptr + start; r.len = (size_t)(end - start); }\n";
         out_ << "    return r;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_find(rime_str s, rime_str needle, int64_t* found) {\n";
+        out_ << "    if (needle.len == 0) { *found = 0; return true; }\n";
+        out_ << "    if (needle.len > s.len) return false;\n";
+        out_ << "    for (size_t i = 0; i + needle.len <= s.len; ++i) {\n";
+        out_ << "        if (memcmp(s.ptr + i, needle.ptr, needle.len) == 0) { *found = (int64_t)i; return true; }\n";
+        out_ << "    }\n";
+        out_ << "    return false;\n";
+        out_ << "}\n";
         out_ << "typedef struct { int64_t argc; char** argv; } rime_args;\n";
         out_ << "static inline RIME_UNUSED int64_t rime_args_len(rime_args* a) { return a ? a->argc : 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_args_get(rime_args* a, int64_t i, rime_str* out) {\n";
@@ -1443,6 +1451,10 @@ private:
                     case MirRvalueKind::StrSlice:
                         out_ << "    " << lhs_s << " = rime_str_slice(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ");\n";
+                        break;
+                    case MirRvalueKind::StrFind:
+                        out_ << "    " << lhs_s << ".is_some = rime_str_find(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", &" << lhs_s << ".value);\n";
                         break;
                     case MirRvalueKind::VecNew:
                         out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";

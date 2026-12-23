@@ -1,0 +1,24 @@
+// str.find(needle): byte index of the first occurrence, or none; empty needle -> Some(0).
+pub fn main() -> i32 {
+    match "hello".find("ll") {
+        Some(x) => println(x == 2)
+        None => println(false)
+    }
+    match "hello".find("z") {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "hello".find("") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "abc".find("abc") {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "abc".find("abcd") {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    return 0
+}

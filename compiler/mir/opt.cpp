@@ -83,6 +83,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::VecSet ||
            k == MirRvalueKind::VecSlice ||
            k == MirRvalueKind::StrSlice ||
+           k == MirRvalueKind::StrFind ||
            k == MirRvalueKind::SliceGet ||
            k == MirRvalueKind::MapGet ||
            k == MirRvalueKind::MapContains ||

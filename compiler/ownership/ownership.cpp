@@ -1137,6 +1137,13 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::StrFind) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
         if (rc.kind == CallKind::MapNew) {
             direct_effects_ |= EFF_ALLOC;
             for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);

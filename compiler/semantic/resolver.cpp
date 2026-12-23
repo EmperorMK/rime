@@ -1509,7 +1509,14 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.str_type();
                 return sem_.str_type();
             }
-            diags_.error("E0506", "str supports '.slice(start, end)'", callee.name);
+            if (member == "find" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                TypeId opt_t = get_or_create_option(sem_.i64_type());
+                cur_meta().calls[id] = {CallKind::StrFind, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            diags_.error("E0506", "str supports '.slice(start, end)' and '.find(needle)'", callee.name);
             return 0;
         }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`
