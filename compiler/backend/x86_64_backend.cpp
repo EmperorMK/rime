@@ -732,29 +732,65 @@ public:
 
     void emit() {
         if (fn_.is_extern) return;
-        allocate_slots();
-        if (!ok_) return;
-        emit_prologue();
-        if (!ok_) return;
-        for (const MirBasicBlock& bb : fn_.blocks) {
-            if (!bb.alive) continue;
-            text_ << bb_label(bb.id) << ":\n";
-            for (const MirStmt& st : bb.stmts) {
-                emit_stmt(st);
+        select_promotions();
+        for (int attempt = 0;; ++attempt) {
+            promo_conflict_local_ = -1;
+            const size_t text_mark = static_cast<size_t>(text_.tellp());
+            const size_t rodata_mark = static_cast<size_t>(rodata_.tellp());
+            const std::map<std::string, std::string> labels_mark = str_labels_;
+            const size_t str_mark = str_counter_;
+            const size_t label_mark = local_label_;
+            allocate_slots();
+            if (!ok_) return;
+            emit_prologue();
+            if (!ok_) return;
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (!bb.alive) continue;
+                text_ << bb_label(bb.id) << ":\n";
+                for (const MirStmt& st : bb.stmts) {
+                    emit_stmt(st);
+                    if (!ok_) return;
+                }
+                emit_term(bb.term);
                 if (!ok_) return;
             }
-            emit_term(bb.term);
-            if (!ok_) return;
+            text_ << ret_label() << ":\n";
+            for (size_t i = 0; i < promoted_.size(); ++i)
+                text_ << "    movq " << mem(save_slot_[i]) << ", " << kPromRegs[i] << "\n";
+            text_ << "    leave\n";
+            text_ << "    ret\n";
+            if (promo_conflict_local_ < 0 || attempt >= kMaxPromoted) return;
+            // A raw slot use hit a promoted local: roll the output back and
+            // retry with that local demoted.
+            std::string t = text_.str();
+            t.resize(text_mark);
+            text_.str(t);
+            text_.seekp(0, std::ios::end);
+            std::string r = rodata_.str();
+            r.resize(rodata_mark);
+            rodata_.str(r);
+            rodata_.seekp(0, std::ios::end);
+            str_labels_ = labels_mark;
+            str_counter_ = str_mark;
+            local_label_ = label_mark;
+            demote(promo_conflict_local_);
         }
-        text_ << ret_label() << ":\n";
-        text_ << "    leave\n";
-        text_ << "    ret\n";
     }
 
 private:
     TypeKind kind(TypeId t) const { return sem_.types[t].kind; }
     const std::string& type_name_of(TypeId t) const { return sem_.types[t].name; }
-    std::string mem(int off) const { return std::to_string(off) + "(%rbp)"; }
+    std::string mem(int off) const {
+        note_conflict(off);
+        return std::to_string(off) + "(%rbp)";
+    }
+    // Records that a promoted local was reached through a raw stack-slot use;
+    // the function is then re-emitted with that local demoted.
+    void note_conflict(int off) const {
+        auto it = promoted_slot_.find(off);
+        if (it != promoted_slot_.end() && promo_conflict_local_ < 0)
+            promo_conflict_local_ = it->second;
+    }
     std::string bb_label(BlockId id) const {
         return ".L" + std::to_string(fn_.fn_idx) + "_" + std::to_string(id);
     }
@@ -867,6 +903,73 @@ private:
         }
     }
 
+    // Chooses the most-referenced promotable locals. Anything that later turns
+    // out to be reachable through its stack slot is demoted and re-emitted.
+    void select_promotions() {
+        local_reg_.assign(fn_.locals.size(), -1);
+        promoted_.clear();
+        std::vector<int> cnt(fn_.locals.size(), 0);
+        auto note_place = [&](const MirPlace& p) {
+            if (p.local < cnt.size()) ++cnt[p.local];
+        };
+        auto note_op = [&](const MirOperand& op) {
+            if (op.kind != MirOperandKind::Const && op.type_id != 0) note_place(op.place);
+        };
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive) continue;
+            for (const MirStmt& st : bb.stmts) {
+                switch (st.kind) {
+                    case MirStmtKind::Assign:
+                    case MirStmtKind::CompoundAssign:
+                    case MirStmtKind::RegionWrite:
+                        note_place(st.lhs);
+                        break;
+                    default:
+                        break;
+                }
+                note_op(st.rhs.a);
+                note_op(st.rhs.b);
+                note_op(st.rhs.c);
+                for (const MirFieldInit& fi : st.rhs.fields) note_op(fi.value);
+                note_op(st.op);
+                if (st.local != kInvalidMirId && st.local < cnt.size()) ++cnt[st.local];
+                if (st.spawn_scope_local != kInvalidMirId && st.spawn_scope_local < cnt.size())
+                    ++cnt[st.spawn_scope_local];
+                if (st.spawn_dest != kInvalidMirId && st.spawn_dest < cnt.size())
+                    ++cnt[st.spawn_dest];
+                for (const MirOperand& a : st.spawn_args) note_op(a);
+            }
+            note_op(bb.term.cond);
+            note_op(bb.term.ret_val);
+            for (const MirOperand& a : bb.term.args) note_op(a);
+            if (bb.term.has_call_dest) note_place(bb.term.call_dest);
+        }
+        for (int pick = 0; pick < kMaxPromoted; ++pick) {
+            LocalId best = kInvalidMirId;
+            for (const MirLocal& loc : fn_.locals) {
+                if (local_reg_[loc.id] != -1) continue;
+                if (loc.is_param || loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                TypeKind k = kind(loc.type_id);
+                if (k != TypeKind::I64 && k != TypeKind::U64 &&
+                    k != TypeKind::Isize && k != TypeKind::Usize) continue;
+                if (cnt[loc.id] < 4) continue;
+                if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
+            }
+            if (best == kInvalidMirId) break;
+            local_reg_[best] = pick;
+            promoted_.push_back(best);
+        }
+    }
+
+    void demote(LocalId lid) {
+        std::vector<LocalId> keep;
+        for (LocalId p : promoted_) if (p != lid) keep.push_back(p);
+        promoted_ = keep;
+        local_reg_[lid] = -1;
+        for (size_t i = 0; i < promoted_.size(); ++i)
+            local_reg_[promoted_[i]] = static_cast<int>(i);
+    }
+
     void allocate_slots() {
         slot_.assign(fn_.locals.size(), 0);
         int off = 0;
@@ -897,6 +1000,8 @@ private:
             off -= sz;
             slot_[loc.id] = off;
         }
+        promoted_slot_.clear();
+        for (LocalId lid : promoted_) promoted_slot_[slot_[lid]] = lid;
         if (is_memory_aggregate(fn_.ret_type)) {
             off -= 8;
             sret_slot_ = off;
@@ -918,6 +1023,13 @@ private:
         }
         scratch_ = off - static_cast<int>(max_arg_slots * 8);
         off = scratch_;
+        // Saved promotion registers live below every local and the call
+        // scratch, so they can never alias a local slot.
+        save_slot_.assign(promoted_.size(), 0);
+        for (size_t i = 0; i < promoted_.size(); ++i) {
+            off -= 8;
+            save_slot_[i] = off;
+        }
         frame_ = ((-off) + 15) / 16 * 16;
     }
 
@@ -927,6 +1039,8 @@ private:
         text_ << "    pushq %rbp\n";
         text_ << "    movq %rsp, %rbp\n";
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
+        for (size_t i = 0; i < promoted_.size(); ++i)
+            text_ << "    movq " << kPromRegs[i] << ", " << mem(save_slot_[i]) << "\n";
         const bool sret = is_memory_aggregate(fn_.ret_type);
         size_t reg = 0;
         if (sret) {
@@ -1876,10 +1990,10 @@ private:
         TypeId t = fn_.locals[p.local].type_id;
         size_t i = 0;
         if (!p.proj.empty() && p.proj[0].kind == MirProjection::Kind::Deref) {
-            text_ << "    movq " << mem_at(off, false) << ", " << reg << "\n";
+            text_ << "    movq " << mem(off) << ", " << reg << "\n";
             i = 1;
         } else {
-            text_ << "    leaq " << mem_at(off, false) << ", " << reg << "\n";
+            text_ << "    leaq " << mem(off) << ", " << reg << "\n";
         }
         int add = 0;
         for (; i < p.proj.size(); ++i) {
@@ -1969,6 +2083,10 @@ private:
     }
 
     std::string mem_at(int off, bool via_ptr) const {
+        if (!via_ptr) {
+            auto it = promoted_slot_.find(off);
+            if (it != promoted_slot_.end()) return kPromRegs[local_reg_[it->second]];
+        }
         return std::to_string(off) + (via_ptr ? "(%r11)" : "(%rbp)");
     }
 
@@ -2754,6 +2872,15 @@ private:
     size_t& local_label_;
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
     std::vector<int> slot_;
+    // Register promotion: hot 8-byte integer locals live in callee-saved
+    // registers, saved in frame slots below all locals.
+    static constexpr int kMaxPromoted = 5;
+    static constexpr const char* kPromRegs[kMaxPromoted] = {"%rbx", "%r12", "%r13", "%r14", "%r15"};
+    std::vector<int> local_reg_;            // local -> promotion index or -1
+    std::vector<LocalId> promoted_;         // promotion index -> local
+    std::map<int, LocalId> promoted_slot_;  // slot offset -> local
+    std::vector<int> save_slot_;            // promotion index -> save slot
+    mutable int promo_conflict_local_ = -1; // local hit by a raw slot use
     int scratch_ = 0;
     int frame_ = 0;
     int sret_slot_ = 0;
