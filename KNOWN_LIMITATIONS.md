@@ -1,6 +1,6 @@
 # Known Limitations
 
-Honest list of what Rime does not do yet, as of 2026-12-23 (Phase 8 in progress).
+Honest list of what Rime does not do yet, as of 2026-12-23 (Phase 8 complete, Phase 9 in progress).
 Nothing here is claimed as implemented elsewhere.
 
 ## Language and compiler

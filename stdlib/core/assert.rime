@@ -33,3 +33,24 @@ pub fn assert_eq_bool(actual: bool, expected: bool) {
         exit(1)
     }
 }
+
+pub fn assert_eq_str(actual: str, expected: str) {
+    if actual != expected {
+        println("assertion failed: string values differ")
+        exit(1)
+    }
+}
+
+pub fn assert_ne_i64(a: i64, b: i64) {
+    if a == b {
+        println("assertion failed: integer values are equal")
+        exit(1)
+    }
+}
+
+pub fn assert_ne_bool(a: bool, b: bool) {
+    if a == b {
+        println("assertion failed: boolean values are equal")
+        exit(1)
+    }
+}
