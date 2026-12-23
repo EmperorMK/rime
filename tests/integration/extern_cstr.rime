@@ -1,0 +1,19 @@
+// Phase 8: `cstr` C ABI type: NUL-terminated `const char*`, string literals,
+// `to_cstr` / `cstr_to_str`, and calling real libc functions via `extern "C"`.
+@c_include("string.h")
+@c_include("stdlib.h")
+
+extern "C" fn strlen(s: cstr) -> u64
+extern "C" fn getenv(name: cstr) -> cstr
+
+pub fn main() -> i32 {
+    println(strlen("rime"))
+    let literal: cstr = "hello"
+    println(strlen(literal))
+    let env_ptr: cstr = getenv("RIME_CSTR_TEST")
+    println(cstr_to_str(env_ptr))
+    let name: str = "RIME_CSTR_TEST"
+    let copied: cstr = to_cstr(name)
+    println(cstr_to_str(getenv(copied)))
+    return 0
+}

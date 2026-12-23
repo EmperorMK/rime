@@ -529,8 +529,9 @@ private:
             }
             case NodeKind::StringLit: {
                 MirConst c;
-                c.kind = MirConstKind::Str;
-                c.type_id = sem_.str_type();
+                bool as_cstr = (t == sem_.cstr_type());
+                c.kind = as_cstr ? MirConstKind::CStr : MirConstKind::Str;
+                c.type_id = as_cstr ? sem_.cstr_type() : sem_.str_type();
                 c.text = std::string(src_.slice(n.span));
                 return MirOperand::cval(std::move(c));
             }
@@ -1498,6 +1499,15 @@ private:
                                                           : MirRvalueKind::StrEndsWith;
             rv.a = lower_expr(fa.a);
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::StrToCStr || rc.kind == CallKind::CStrToStr) {
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::StrToCStr) ? MirRvalueKind::StrToCStr
+                                                       : MirRvalueKind::CStrToStr;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
             rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
         }

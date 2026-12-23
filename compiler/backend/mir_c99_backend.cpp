@@ -106,6 +106,22 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
         out_ << "}\n";
+        // `cstr` is a non-owning `const char*` view. `rime_cstr_from_str` makes a
+        // NUL-terminated heap copy for use at a C ABI boundary; that copy is
+        // intentionally process-lifetime (leaked) because `cstr` carries no
+        // ownership. `rime_str_from_cstr` is a view valid while the C string lives.
+        out_ << "static inline RIME_UNUSED const char* rime_cstr_from_str(rime_str s) {\n";
+        out_ << "    char* copy = (char*)malloc(s.len + 1);\n";
+        out_ << "    if (!copy) abort();\n";
+        out_ << "    if (s.len > 0) memcpy(copy, s.ptr, s.len);\n";
+        out_ << "    copy[s.len] = '\\0';\n";
+        out_ << "    return copy;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_from_cstr(const char* s) {\n";
+        out_ << "    if (!s) { rime_str r = {\"\", 0}; return r; }\n";
+        out_ << "    rime_str r = {s, strlen(s)};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
         out_ << "static inline RIME_UNUSED rime_str rime_str_slice(rime_str s, int64_t start, int64_t end) {\n";
         out_ << "    int64_t len = (int64_t)s.len;\n";
         out_ << "    if (start < 0) start = 0;\n";
@@ -1126,7 +1142,10 @@ private:
     void emit_fn_sig(const MirFn& fn) {
         bool exported = library_ && fn.fn_idx < sem_.functions.size() && sem_.functions[fn.fn_idx].is_pub;
         const bool external = fn.is_extern || exported || split_units;
-        out_ << (external ? "extern " : "static ") << c_type(fn.ret_type) << " " << fn.c_name << "(";
+        const bool cstr_ret = fn.is_extern && sem_.types[fn.ret_type].kind == TypeKind::CStr;
+        // libc functions return `char*` (getenv, strdup, ...), so an extern `cstr`
+        // return must match that or redeclaring them conflicts with the header.
+        out_ << (external ? "extern " : "static ") << (cstr_ret ? "char*" : c_type(fn.ret_type)) << " " << fn.c_name << "(";
         if (fn.param_locals.empty()) {
             out_ << "void";
         } else {
@@ -1202,6 +1221,8 @@ private:
                 return "(uint32_t)" + c.text;
             case MirConstKind::Str:
                 return "rime_str_lit(" + c.text + ", sizeof(" + c.text + ") - 1)";
+            case MirConstKind::CStr:
+                return c.text;
             case MirConstKind::GlobalConst:
                 return "RM_CONST_" + c.text;
             case MirConstKind::EnumUnitTag: {
@@ -1651,6 +1672,12 @@ private:
                         out_ << "    " << lhs_s << ".is_some = rime_str_parse_i64(" << fmt_op(rv.a) << ", &"
                              << lhs_s << ".value);\n";
                         break;
+                    case MirRvalueKind::StrToCStr:
+                        out_ << "    " << lhs_s << " = rime_cstr_from_str(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::CStrToStr:
+                        out_ << "    " << lhs_s << " = rime_str_from_cstr(" << fmt_op(rv.a) << ");\n";
+                        break;
                     case MirRvalueKind::VecNew:
                         out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";
                         break;
@@ -1775,6 +1802,9 @@ private:
                         out_ << "    { rime_str _s = " << val << "; fwrite(_s.ptr, 1, _s.len, stdout);";
                         if (st.newline) out_ << " putchar('\\n');";
                         out_ << " }\n";
+                        break;
+                    case TypeKind::CStr:
+                        out_ << "    { const char* _s = " << val << "; printf(\"%s" << nl << "\", _s ? _s : \"(null)\"); }\n";
                         break;
                     case TypeKind::Bool:
                         out_ << "    printf(\"%s" << nl << "\", (" << val << ") ? \"true\" : \"false\");\n";

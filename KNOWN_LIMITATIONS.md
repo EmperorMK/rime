@@ -61,9 +61,11 @@ Nothing here is claimed as implemented elsewhere.
   and falls back to C99, and there is no TLS server side.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
-- **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`
-  (passed as `const char*`). Struct layout interop, function pointers, and a
-  dedicated `cstr` type are not implemented.
+- **C ABI is scalar-only:** `extern "C"` supports scalar types, `str`
+  (passed as `const char*`) and `cstr` (a non-owning `const char*` view;
+  parameters are `const char*` and extern returns are `char*`; `to_cstr` makes
+  a NUL-terminated heap copy and `cstr_to_str` views one as `str`). Struct
+  layout interop and function pointers are not implemented.
 - **Cross-compilation** is only possible by overriding the C compiler
   (`--cc`/`CC`); there are no target triples.
 - **Concurrency** is OS threads (`pthread`), not the planned M:N scheduler;
