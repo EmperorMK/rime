@@ -169,6 +169,11 @@ public:
         out_ << "    out->len = strlen(s);\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_args_index(rime_args* a, int64_t i) {\n";
+        out_ << "    if (!a || i < 0 || i >= a->argc) { fprintf(stderr, \"panic: index out of bounds\\n\"); abort(); }\n";
+        out_ << "    rime_str r; r.ptr = a->argv[i]; r.len = strlen(r.ptr);\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_stdin_read_line(rime_str* out) {\n";
         out_ << "    static char* buf = NULL;\n";
         out_ << "    static size_t cap = 0;\n";
@@ -871,6 +876,7 @@ private:
                k == MirRvalueKind::ChanSend ||
                k == MirRvalueKind::AtomicAdd ||
                k == MirRvalueKind::ArgsGet ||
+               k == MirRvalueKind::ArgsIndex ||
                k == MirRvalueKind::FileOpen ||
                k == MirRvalueKind::FileWrite ||
                k == MirRvalueKind::TcpConnect ||
@@ -1509,6 +1515,10 @@ private:
                              << ti.c_name << "){.is_some = false}; } }\n";
                         break;
                     }
+                    case MirRvalueKind::ArgsIndex:
+                        out_ << "    " << lhs_s << " = rime_args_index(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
                     case MirRvalueKind::StdinReadLine: {
                         const auto& ti = sem_.types[rv.type_id];
                         out_ << "    { rime_str _rv; if (rime_stdin_read_line(&_rv)) { " << lhs_s

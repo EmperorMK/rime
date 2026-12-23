@@ -133,6 +133,7 @@ enum class CallKind : uint8_t {
     AtomicAdd,        // a.add(delta) -> i64
     ArgsLen,          // args.len() -> i64
     ArgsGet,          // args.get(i) -> str?
+    ArgsIndex,        // args[i] -> str (bounds-checked, aborts)
     BuiltinReadLine, // read_line() -> str?
     BuiltinReadAll,  // read_all() -> str
     FileOpen,         // file_open(path, mode) -> File

@@ -940,7 +940,7 @@ fi
 echo "=== Strict C portability checks ==="
 echo "=== CLI argv and stdin tests ==="
 ARGS_OUT="$($RIME run tests/integration/cli_args.rime -- alpha beta)"
-if [ "$ARGS_OUT" = $'3\nalpha\nnone\nnone' ]; then
+if [ "$ARGS_OUT" = $'3\nalpha\nnone\nnone\nalpha\nbeta' ]; then
     pass "run forwards program arguments after --"
 else
     fail "run forwards program arguments after -- (got [$ARGS_OUT])"

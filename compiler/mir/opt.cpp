@@ -73,6 +73,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::ChanSend ||
            k == MirRvalueKind::AtomicAdd ||
            k == MirRvalueKind::ArgsGet ||
+           k == MirRvalueKind::ArgsIndex ||
            k == MirRvalueKind::FileOpen ||
            k == MirRvalueKind::FileWrite ||
            k == MirRvalueKind::TcpConnect ||
