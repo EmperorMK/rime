@@ -1164,6 +1164,13 @@ std::string generate_docs_markdown(const std::vector<std::string>& files) {
 }
 
 int cmd_doc(const std::vector<std::string>& targets, const std::string& out_path) {
+    for (const auto& t : targets) {
+        std::error_code ec;
+        if (!fs::exists(t, ec)) {
+            std::cerr << "error: no such file or directory: '" << t << "'\n";
+            return 1;
+        }
+    }
     auto files = collect_rime_files(targets);
     if (files.empty()) {
         std::cerr << "error: no .rime files found\n";
@@ -1468,6 +1475,11 @@ int cmd_lsp() {
             lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) + ",\"result\":null}");
         } else if (method == "exit") {
             break;
+        } else if (!id.empty()) {
+            // Unhandled request: answer so the client does not hang.
+            lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                     ",\"error\":{\"code\":-32601,\"message\":\"Method not found: " +
+                     json_escape(method) + "\"}}");
         }
     }
     return 0;

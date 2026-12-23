@@ -22,3 +22,4 @@ Layout:
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
 Current status: `make test` → 175 passed, 0 failed.
+- `lsp_smoke.py` — standalone LSP smoke test: `python3 tests/lsp_smoke.py ./build/rime` (framed JSON-RPC; checks initialize capabilities, didOpen diagnostics, documentSymbol, shutdown/exit).
