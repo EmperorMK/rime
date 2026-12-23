@@ -23,6 +23,7 @@ private:
     AstArena owned_;
     AstArena* ast_ = nullptr;
     size_t pos_ = 0;
+    uint32_t synth_counter_ = 0;
 
     // Recursion guard: deeply nested input must produce a diagnostic, not a stack overflow.
     static constexpr int kMaxNesting = 512;
@@ -69,6 +70,7 @@ private:
     NodeId parse_return();
     NodeId parse_if();
     NodeId parse_while();
+    NodeId parse_for();
     NodeId parse_loop();
     NodeId parse_match();
     NodeId parse_comptime_expr();

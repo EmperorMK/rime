@@ -122,6 +122,7 @@ void Parser::synchronize_stmt() {
             case TokenKind::KwVar:
             case TokenKind::KwIf:
             case TokenKind::KwWhile:
+            case TokenKind::KwFor:
             case TokenKind::KwLoop:
             case TokenKind::KwReturn:
             case TokenKind::KwBreak:
@@ -625,7 +626,7 @@ NodeId Parser::parse_impl_block(Span start_span) {
         return kInvalidId;
     }
     Token trait_tok = advance();
-    if (!check(TokenKind::Ident) || src_.slice(peek().span) != "for") {
+    if (!check(TokenKind::KwFor)) {
         diags_.error("E0126", "expected 'for' in impl block ('impl Trait for Type')", peek().span);
         return kInvalidId;
     }
@@ -733,6 +734,7 @@ NodeId Parser::parse_block() {
 
 NodeId Parser::parse_stmt() {
     if (check(TokenKind::KwLet)) return parse_let_or_var(false);
+    if (check(TokenKind::KwFor)) return parse_for();
     if (check(TokenKind::KwVar)) return parse_let_or_var(true);
     if (check(TokenKind::KwReturn)) return parse_return();
     if (check(TokenKind::KwIf)) return parse_if();
@@ -835,6 +837,155 @@ NodeId Parser::parse_while() {
     n.b = body;
     n.span = join(kw.span, end);
     return ast_->add_node(n);
+}
+
+// DESIGN: `for` is desugared entirely in the parser into existing nodes, so the
+// resolver, ownership pass, MIR and both backends need no `for`-specific code.
+//
+//   for x in v { BODY }
+//   =>
+//   {
+//       let $for_v_N = v              // Vec is a Copy heap handle: a safe alias
+//       var $for_i_N: i64 = 0
+//       while $for_i_N < $for_v_N.len() {
+//           let x = $for_v_N[$for_i_N]
+//           $for_i_N = $for_i_N + 1   // before BODY so `continue` still advances
+//           BODY
+//       }
+//   }
+//
+// Hidden names come from SourceFile::add_synthetic, which appends parser-only
+// text after the real source; `$` is not a valid Rime identifier character, so
+// user code cannot collide with them, and N makes nested loops distinct.
+// `break`/`continue` inside BODY bind to the generated `while` structurally.
+// Scope: only Vec<T> iteration. Map/Args/ranges fail type checking later
+// (Vec indexing reports "only Vec<T>"), and this round copies the element.
+NodeId Parser::parse_for() {
+    Token kw = advance(); // for
+    if (!check(TokenKind::Ident)) {
+        diags_.error("E0111", "expected loop variable name", peek().span);
+        return kInvalidId;
+    }
+    Token var_tok = advance();
+    if (!expect(TokenKind::KwIn, "'in'")) return kInvalidId;
+    NodeId iterable = parse_expr();
+    if (iterable == kInvalidId) return kInvalidId;
+    NodeId body = parse_block();
+    if (body == kInvalidId) return kInvalidId;
+
+    const std::string suffix = std::to_string(synth_counter_++);
+    const Span vec_name = src_.add_synthetic("$for_v_" + suffix);
+    const Span idx_name = src_.add_synthetic("$for_i_" + suffix);
+    const Span zero_span = src_.add_synthetic("0");
+    const Span one_span = src_.add_synthetic("1");
+    const Span i64_span = src_.add_synthetic("i64");
+    const Span len_span = src_.add_synthetic("len");
+
+    auto ident = [&](Span name) {
+        Node n;
+        n.kind = NodeKind::Ident;
+        n.name = name;
+        n.span = kw.span;
+        return ast_->add_node(n);
+    };
+    auto int_lit = [&](Span span) {
+        Node n;
+        n.kind = NodeKind::IntLit;
+        n.span = span;
+        return ast_->add_node(n);
+    };
+    auto binary = [&](BinOp op, NodeId lhs, NodeId rhs) {
+        Node n;
+        n.kind = NodeKind::Binary;
+        n.bin_op = op;
+        n.a = lhs;
+        n.b = rhs;
+        n.span = kw.span;
+        return ast_->add_node(n);
+    };
+
+    TypeRef i64_ref;
+    i64_ref.kind = TypeRefKind::Named;
+    i64_ref.name = i64_span;
+    i64_ref.span = i64_span;
+    const TypeRefId i64_tid = ast_->add_type(i64_ref);
+
+    const Span end_span = ast_->nodes[body].span;
+
+    Node alias;
+    alias.kind = NodeKind::LetStmt;
+    alias.name = vec_name;
+    alias.a = iterable;
+    alias.span = join(kw.span, ast_->nodes[iterable].span);
+    const NodeId alias_id = ast_->add_node(alias);
+
+    Node init;
+    init.kind = NodeKind::VarStmt;
+    init.name = idx_name;
+    init.type_ref = i64_tid;
+    init.a = int_lit(zero_span);
+    init.span = var_tok.span;
+    const NodeId init_id = ast_->add_node(init);
+
+    Node len_field;
+    len_field.kind = NodeKind::FieldAccess;
+    len_field.a = ident(vec_name);
+    len_field.name = len_span;
+    len_field.span = kw.span;
+    const NodeId len_field_id = ast_->add_node(len_field);
+
+    Node len_call;
+    len_call.kind = NodeKind::Call;
+    len_call.a = len_field_id;
+    len_call.span = kw.span;
+    const NodeId len_call_id = ast_->add_node(len_call);
+
+    const NodeId cond = binary(BinOp::Lt, ident(idx_name), len_call_id);
+
+    Node ix;
+    ix.kind = NodeKind::Index;
+    ix.a = ident(vec_name);
+    ix.b = ident(idx_name);
+    ix.span = var_tok.span;
+    const NodeId ix_id = ast_->add_node(ix);
+
+    Node elem;
+    elem.kind = NodeKind::LetStmt;
+    elem.name = var_tok.span;
+    elem.a = ix_id;
+    elem.span = var_tok.span;
+    const NodeId elem_id = ast_->add_node(elem);
+
+    const NodeId inc_rhs = binary(BinOp::Add, ident(idx_name), int_lit(one_span));
+    const NodeId inc = binary(BinOp::Assign, ident(idx_name), inc_rhs);
+    Node inc_stmt;
+    inc_stmt.kind = NodeKind::ExprStmt;
+    inc_stmt.a = inc;
+    inc_stmt.span = var_tok.span;
+    const NodeId inc_stmt_id = ast_->add_node(inc_stmt);
+
+    const std::vector<NodeId> while_stmts{elem_id, inc_stmt_id, body};
+    Node wbody;
+    wbody.kind = NodeKind::Block;
+    wbody.list_start = ast_->push_node_ids(while_stmts);
+    wbody.list_len = static_cast<uint32_t>(while_stmts.size());
+    wbody.span = join(var_tok.span, end_span);
+    const NodeId wbody_id = ast_->add_node(wbody);
+
+    Node wh;
+    wh.kind = NodeKind::WhileStmt;
+    wh.a = cond;
+    wh.b = wbody_id;
+    wh.span = join(kw.span, end_span);
+    const NodeId wh_id = ast_->add_node(wh);
+
+    const std::vector<NodeId> outer{alias_id, init_id, wh_id};
+    Node block;
+    block.kind = NodeKind::Block;
+    block.list_start = ast_->push_node_ids(outer);
+    block.list_len = static_cast<uint32_t>(outer.size());
+    block.span = join(kw.span, end_span);
+    return ast_->add_node(block);
 }
 
 NodeId Parser::parse_loop() {

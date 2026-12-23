@@ -30,6 +30,8 @@ enum class TokenKind : uint8_t {
     KwIf,
     KwElse,
     KwWhile,
+    KwFor,
+    KwIn,
     KwLoop,
     KwBreak,
     KwContinue,

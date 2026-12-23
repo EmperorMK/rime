@@ -1,0 +1,48 @@
+// `for x in v` desugars in the parser to a hidden index + while loop over Vec<T>.
+use std.string
+
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(10)
+    v.push(20)
+    v.push(30)
+
+    var sum: i64 = 0
+    for x in v {
+        sum += x
+    }
+    println(sum) // 60
+
+    let words = vec<str>(1)
+    words.push("hello")
+    words.push("world")
+    var chars: i64 = 0
+    for w in words {
+        chars += length(w)
+    }
+    println(chars) // 10
+
+    var nested: i64 = 0
+    for a in v {
+        for b in v {
+            nested += a * b
+        }
+    }
+    println(nested) // 3600
+
+    var control: i64 = 0
+    for a in v {
+        if a == 20 { continue }
+        if a == 30 { break }
+        control += a
+    }
+    println(control) // 10
+
+    let empty = vec<i64>(0)
+    var seen: i64 = 0
+    for e in empty {
+        seen += 1 + e
+    }
+    println(seen) // 0
+    return 0
+}

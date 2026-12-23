@@ -23,11 +23,17 @@ struct SourceFile {
     std::string path;
     std::string text;
     std::vector<uint32_t> line_starts;
+    // Parser-generated text (hidden `for` bindings, literal fragments). Spans at
+    // or above kSyntheticBase address this pool instead of `text`.
+    mutable std::string synthetic;
+    static constexpr uint32_t kSyntheticBase = 0x80000000u;
 
     SourceFile() = default;
     SourceFile(std::string p, std::string t);
 
     std::string_view slice(Span s) const;
+    // Appends parser-only text and returns a span addressing it.
+    Span add_synthetic(std::string_view s) const;
     LineCol locate(uint32_t offset) const;
     std::string_view line_text(uint32_t line_1based) const;
 };
