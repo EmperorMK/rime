@@ -74,7 +74,13 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::AtomicAdd ||
            k == MirRvalueKind::ArgsGet ||
            k == MirRvalueKind::FileOpen ||
-           k == MirRvalueKind::FileWrite;
+           k == MirRvalueKind::FileWrite ||
+           k == MirRvalueKind::VecGet ||
+           k == MirRvalueKind::VecSet;
+}
+
+bool rvalue_uses_c(MirRvalueKind k) {
+    return k == MirRvalueKind::VecSet;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {
@@ -91,6 +97,9 @@ void mark_rvalue_reads(const MirRvalue& rv, std::unordered_set<LocalId>& used) {
     }
     if (rvalue_uses_b(rv.kind)) {
         mark_operand_reads(rv.b, used);
+    }
+    if (rvalue_uses_c(rv.kind)) {
+        mark_operand_reads(rv.c, used);
     }
     if ((rv.kind == MirRvalueKind::RegionAlloc || rv.kind == MirRvalueKind::ScopeIsCancelled) &&
         rv.arena_local != kInvalidMirId) {
@@ -111,6 +120,7 @@ std::unordered_set<LocalId> find_addr_taken(const MirFn& fn) {
             if (st.kind == MirStmtKind::Assign) {
                 if (rvalue_uses_a(st.rhs.kind)) check_op(st.rhs.a);
                 if (rvalue_uses_b(st.rhs.kind)) check_op(st.rhs.b);
+                if (rvalue_uses_c(st.rhs.kind)) check_op(st.rhs.c);
                 for (const auto& fi : st.rhs.fields) check_op(fi.value);
             } else if (st.kind == MirStmtKind::CompoundAssign || st.kind == MirStmtKind::Print ||
                        st.kind == MirStmtKind::ChanClose) {
@@ -270,6 +280,7 @@ bool optimize_fn_local(MirFn& fn, const SemanticInfo& sem, bool do_copy_prop, Mi
                 if (do_copy_prop) {
                     if (rvalue_uses_a(st.rhs.kind)) rewrite_operand(st.rhs.a, const_env, copy_env, stats, changed);
                     if (rvalue_uses_b(st.rhs.kind)) rewrite_operand(st.rhs.b, const_env, copy_env, stats, changed);
+                    if (rvalue_uses_c(st.rhs.kind)) rewrite_operand(st.rhs.c, const_env, copy_env, stats, changed);
                     for (auto& fi : st.rhs.fields) rewrite_operand(fi.value, const_env, copy_env, stats, changed);
                 }
                 if (fold_rvalue(st.rhs, sem, stats)) changed = true;

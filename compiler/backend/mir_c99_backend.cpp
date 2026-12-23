@@ -327,6 +327,22 @@ public:
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED void rime_vec_clear(rime_vec* v) { if (v) v->len = 0; }\n";
         out_ << "static inline RIME_UNUSED void rime_vec_free(rime_vec* v) { if (!v) return; free(v->data); free(v); }\n";
+        out_ << "static inline RIME_UNUSED bool rime_vec_get(rime_vec* v, int64_t i, void* out) {\n";
+        out_ << "    if (!v || i < 0 || i >= v->len) return false;\n";
+        out_ << "    if (out) memcpy(out, v->data + (size_t)(i * v->elem_size), (size_t)v->elem_size);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_vec_pop(rime_vec* v, void* out) {\n";
+        out_ << "    if (!v || v->len == 0) return false;\n";
+        out_ << "    v->len--;\n";
+        out_ << "    if (out) memcpy(out, v->data + (size_t)(v->len * v->elem_size), (size_t)v->elem_size);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_vec_set(rime_vec* v, int64_t i, const void* val) {\n";
+        out_ << "    if (!v || i < 0 || i >= v->len) return false;\n";
+        out_ << "    memcpy(v->data + (size_t)(i * v->elem_size), val, (size_t)v->elem_size);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -1148,6 +1164,24 @@ private:
                         break;
                     case MirRvalueKind::VecIsEmpty:
                         out_ << "    " << lhs_s << " = rime_vec_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::VecGet:
+                    case MirRvalueKind::VecPop: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    " << lhs_s << ".is_some = "
+                             << (rv.kind == MirRvalueKind::VecGet ? "rime_vec_get(" : "rime_vec_pop(")
+                             << fmt_op(rv.a);
+                        if (rv.kind == MirRvalueKind::VecGet) out_ << ", " << fmt_op(rv.b);
+                        out_ << ", ";
+                        if (ti.elem_type != sem_.unit_type()) out_ << "&" << lhs_s << ".value";
+                        else out_ << "NULL";
+                        out_ << ");\n";
+                        break;
+                    }
+                    case MirRvalueKind::VecSet:
+                        out_ << "    { " << c_type(rv.elem_type) << " _sv = " << fmt_op(rv.c)
+                             << "; " << lhs_s << " = rime_vec_set(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", &_sv); }\n";
                         break;
                 }
                 break;

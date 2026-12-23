@@ -143,6 +143,9 @@ enum class MirRvalueKind : uint8_t {
     VecLen,        // v.len() -> i64
     VecCapacity,   // v.capacity() -> i64
     VecIsEmpty,    // v.is_empty() -> bool
+    VecGet,        // v.get(i) -> T?
+    VecPop,        // v.pop() -> T?
+    VecSet,        // v.set(i, val) -> bool
 };
 
 struct MirFieldInit {
@@ -158,6 +161,7 @@ struct MirRvalue {
 
     MirOperand a;
     MirOperand b;
+    MirOperand c;
 
     // Aggregate / enum metadata
     uint32_t target_id = kInvalidMirId; // enum_idx or region local id

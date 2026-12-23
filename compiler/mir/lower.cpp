@@ -1349,6 +1349,29 @@ private:
             return make_unit_const();
         }
 
+        if (rc.kind == CallKind::VecGet || rc.kind == CallKind::VecPop) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::VecGet) ? MirRvalueKind::VecGet : MirRvalueKind::VecPop;
+            rv.elem_type = rc.target_id;
+            rv.a = lower_expr(fa.a);
+            if (rc.kind == CallKind::VecGet) rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::VecSet) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::VecSet;
+            rv.elem_type = rc.target_id;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            rv.type_id = sem_.bool_type();
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
         // Direct call terminator
         const auto& sig = sem_.functions[rc.target_id];
         std::vector<MirOperand> args;

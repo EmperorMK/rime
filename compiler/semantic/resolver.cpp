@@ -352,6 +352,10 @@ TypeId Resolver::resolve_type_ref(TypeRefId tid) {
                 diags_.error("E0300", "Vec<T> expects exactly 1 type argument", tr.span);
                 return 0;
             }
+            if (args[0] == sem_.unit_type()) {
+                diags_.error("E0300", "Vec element type cannot be '()'", tr.span);
+                return 0;
+            }
             return get_or_create_vec(args[0]);
         }
         if (name == "Slice") {
@@ -1458,7 +1462,27 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.unit_type();
                 return sem_.unit_type();
             }
-            diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', and '.clear()'", callee.name);
+            if (member == "get" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(elem_t);
+                cur_meta().calls[id] = {CallKind::VecGet, elem_t, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "pop" && raw_args.empty()) {
+                TypeId opt_t = get_or_create_option(elem_t);
+                cur_meta().calls[id] = {CallKind::VecPop, elem_t, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "set" && raw_args.size() == 2) {
+                check_expr(raw_args[0], sem_.i64_type());
+                check_expr(raw_args[1], elem_t);
+                cur_meta().calls[id] = {CallKind::VecSet, elem_t, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', and '.clear()'", callee.name);
             return 0;
         }
         return check_method_call(id, callee.a, member, raw_args, n.span);
@@ -1594,6 +1618,10 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             return 0;
         }
         check_expr(raw_args[0], sem_.i64_type());
+        if (elem_t == sem_.unit_type()) {
+            diags_.error("E0508", "Vec element type cannot be '()'", n.span);
+            return 0;
+        }
         TypeId vt = get_or_create_vec(elem_t);
         cur_meta().calls[id] = {CallKind::VecNew, elem_t, 0, vt};
         cur_meta().node_types[id] = vt;

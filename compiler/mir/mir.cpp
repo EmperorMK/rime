@@ -307,6 +307,27 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::VecGet:
+            os << "vec_get(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::VecPop:
+            os << "vec_pop(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::VecSet:
+            os << "vec_set(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ")";
+            break;
     }
 }
 

@@ -77,7 +77,7 @@ run_integration "extern_c"           tests/integration/extern_c.rime           $
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME"
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME"
-run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\ntrue' "$RIME"
+run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n0\ntrue' "$RIME"
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
@@ -97,7 +97,7 @@ run_integration "extern_c"           tests/integration/extern_c.rime           $
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME_SAN"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME_SAN"
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME_SAN"
-run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\ntrue' "$RIME_SAN"
+run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n0\ntrue' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"

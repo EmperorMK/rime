@@ -21,6 +21,27 @@ pub fn main() -> i32 {
     names.push("beta")
     println(names.len())
 
+    // Element access, mutation and removal
+    match v.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    match v.get(99) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(v.set(0, 100))
+    match v.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(v.set(99, 1))
+    match v.pop() {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(v.len())
+
     v.clear()
     println(v.len())
     println(v.is_empty())
