@@ -58,6 +58,121 @@ pub fn http_request(host: str, port: i64, method: str, path: str, headers: str, 
     return resp
 }
 
+// HTTPS GET over a verified TLS stream (system trust store).
+// Same shape and semantics as `http_get`, but the connection is encrypted
+// with `tls_connect`, which verifies the server certificate.
+pub fn https_get(host: str, port: i64, path: str) -> String {
+    let resp = string_new()
+    let s = tls_connect(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push("GET ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\nConnection: close\r\n\r\n")
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}
+
+// HTTPS request with an arbitrary method, extra header block and body,
+// over a verified TLS stream (system trust store).
+// `headers` is raw header lines (e.g. "Cookie: a=b\r\nContent-Length: 5\r\n");
+// include Content-Length yourself when sending a body.
+pub fn https_request(host: str, port: i64, method: str, path: str, headers: str, body: str) -> String {
+    let resp = string_new()
+    let s = tls_connect(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push(method)
+    req.push(" ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\n")
+    req.push(headers)
+    req.push("Connection: close\r\n\r\n")
+    req.push(body)
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}
+
+// UNSAFE: HTTPS GET with certificate verification disabled.
+// Only for tests against self-signed servers; never use in production.
+pub fn https_get_insecure(host: str, port: i64, path: str) -> String {
+    let resp = string_new()
+    let s = tls_connect_insecure(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push("GET ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\nConnection: close\r\n\r\n")
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}
+
+// UNSAFE: HTTPS request with certificate verification disabled.
+// Only for tests against self-signed servers; never use in production.
+pub fn https_request_insecure(host: str, port: i64, method: str, path: str, headers: str, body: str) -> String {
+    let resp = string_new()
+    let s = tls_connect_insecure(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push(method)
+    req.push(" ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\n")
+    req.push(headers)
+    req.push("Connection: close\r\n\r\n")
+    req.push(body)
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}
+
 // Parsed view over a raw HTTP/1.1 response.
 //
 // `HttpResponse` borrows the response text: the `str` passed to `http_parse`

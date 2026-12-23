@@ -154,6 +154,39 @@ else
     echo "  SKIP: tls self (openssl not available)"
 fi
 
+# HTTPS test: OpenSSL s_server on a fixed loopback port, driven through the
+# std.http HTTPS wrappers (insecure variant, self-signed cert).
+if command -v openssl >/dev/null 2>&1; then
+    HTTPS_DIR="$(mktemp -d /tmp/rime_https_XXXXXX)"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$HTTPS_DIR/k.pem" \
+        -out "$HTTPS_DIR/c.pem" -days 1 -subj /CN=localhost >/dev/null 2>&1
+    openssl s_server -quiet -accept 43124 -cert "$HTTPS_DIR/c.pem" -key "$HTTPS_DIR/k.pem" \
+        -www >/dev/null 2>&1 &
+    HTTPS_SERVER_PID=$!
+    HTTPS_READY=0
+    for _ in $(seq 1 50); do
+        if (exec 3<>/dev/tcp/127.0.0.1/43124) 2>/dev/null; then HTTPS_READY=1; break; fi
+        sleep 0.1
+    done
+    if [ "$HTTPS_READY" = 1 ]; then
+        HTTPS_OUT=$("$RIME" run tests/integration/https_self.rime 2>&1) || true
+        kill "$HTTPS_SERVER_PID" 2>/dev/null || true
+        wait "$HTTPS_SERVER_PID" 2>/dev/null || true
+        if [ "$HTTPS_OUT" = "$(printf 'true\ntrue\ntrue\ntrue')" ]; then
+            pass "https self"
+        else
+            fail "https self got [$HTTPS_OUT]"
+        fi
+    else
+        kill "$HTTPS_SERVER_PID" 2>/dev/null || true
+        wait "$HTTPS_SERVER_PID" 2>/dev/null || true
+        fail "https self (server did not start)"
+    fi
+    rm -rf "$HTTPS_DIR"
+else
+    echo "  SKIP: https self (openssl not available)"
+fi
+
 # HTTP GET test: starts a one-shot server with a fixed response.
 if command -v python3 >/dev/null 2>&1; then
     python3 -u -c '

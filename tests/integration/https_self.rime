@@ -1,0 +1,16 @@
+use std.http
+
+// HTTPS client against a self-signed OpenSSL s_server (port 43124).
+// The raw response String must outlive the borrowed HttpResponse view.
+pub fn main() -> i32 {
+    let raw = https_get_insecure("127.0.0.1", 43124, "/")
+    println(raw.as_str() != "")
+    println(raw.as_str().starts_with("HTTP/"))
+    let resp = http_parse(raw.as_str())
+    match resp.status_code() {
+        Some(code) => println(code == 200),
+        None => println(false)
+    }
+    println(resp.body() != "")
+    return 0
+}
