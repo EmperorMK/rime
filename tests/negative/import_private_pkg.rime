@@ -1,0 +1,6 @@
+// The importing file is outside pkg_vis, so `pub(pkg)` must not be importable.
+use pkg_vis.a.{pkg_helper}
+
+pub fn main() -> i32 {
+    return 0
+}

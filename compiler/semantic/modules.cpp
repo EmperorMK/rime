@@ -103,6 +103,20 @@ struct ModuleEntry {
     uint32_t text_start = 0; // offset where the module's own text begins in combined
 };
 
+// A package is the directory that holds a group of modules. `use a.b` resolves
+// to <root>/a/b.rime, so modules `a.b` and `a.c` (both in <root>/a) are in the
+// same package, while `a.b` and `d.e` are not. The main file counts as a module
+// of its own directory. This matches the existing layout: stdlib/std/*.rime is
+// one package, stdlib/alloc/*.rime another. Two modules are in the same package
+// iff the directories of their resolved source files are equal.
+std::string package_dir(const std::string& file) {
+    std::error_code ec;
+    fs::path parent = fs::path(file).parent_path();
+    if (parent.empty()) parent = ".";
+    fs::path canon = fs::weakly_canonical(parent, ec);
+    return ec ? parent.string() : canon.string();
+}
+
 } // namespace
 
 std::string resolve_module_file(const std::string& from_file, std::string_view module_path) {
@@ -245,6 +259,7 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
     struct Selection {
         bool all = false;
         std::vector<std::string> names;
+        std::set<std::string> importers; // canonical path of each module issuing the `use`
         Span span;
         bool has_span = false;
     };
@@ -254,6 +269,15 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         if (n.kind != NodeKind::UseDecl) continue;
         std::string mod_name(main_src.slice(n.name));
         Selection& sel = sels[mod_name];
+        // Record who imports this module: package visibility is decided per importer.
+        std::string importer = main_canon;
+        for (size_t m = 0; m < mods.size(); ++m) {
+            if (n.span.start >= mods[m].start && n.span.start < mods[m].end) {
+                importer = mods[m].path;
+                break;
+            }
+        }
+        sel.importers.insert(importer);
         if (!sel.has_span) {
             sel.span = n.name;
             sel.has_span = true;
@@ -276,8 +300,13 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
     }
 
     // Build the merged item list: exported module items first, then main items.
-    // Only `pub` items cross a module boundary; impl blocks and extern "C"
-    // declarations are always kept because they attach to other items.
+    // `pub` items cross a module boundary; `pub(pkg)` items cross it only when at
+    // least one importer of the module is in the same package as the defining
+    // module. Impl blocks and extern "C" declarations are always kept because
+    // they attach to other items. The namespace is still flat, so once a
+    // `pub(pkg)` item is merged for one same-package importer it is visible to
+    // every file in the program; the check below only decides whether it is
+    // merged at all.
     std::vector<NodeId> merged;
     for (size_t m = 0; m < mods.size(); ++m) {
         const Selection* sel = nullptr;
@@ -286,6 +315,13 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         bool all = sel && sel->all;
         std::set<std::string> want;
         if (sel) want.insert(sel->names.begin(), sel->names.end());
+        bool same_pkg = false;
+        if (sel) {
+            const std::string def_pkg = package_dir(mods[m].path);
+            for (const std::string& imp : sel->importers) {
+                if (package_dir(imp) == def_pkg) { same_pkg = true; break; }
+            }
+        }
         std::set<std::string> pub_names;
         for (NodeId id : mod_items[m]) {
             const Node& n = ast.nodes[id];
@@ -294,7 +330,8 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
                 merged.push_back(id);
                 continue;
             }
-            if (!n.is_pub) continue;
+            if (n.visibility == Visibility::Private) continue;
+            if (n.visibility == Visibility::Package && !same_pkg) continue;
             std::string iname(main_src.slice(n.name));
             pub_names.insert(iname);
             if (all || want.count(iname)) merged.push_back(id);

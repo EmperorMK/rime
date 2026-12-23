@@ -1,0 +1,8 @@
+// Only `pub(pkg)` is a valid restricted visibility.
+pub(crate) fn helper() -> i32 {
+    return 1
+}
+
+pub fn main() -> i32 {
+    return 0
+}

@@ -1,0 +1,7 @@
+// Phase 8: `pub(pkg)` is importable from another module of the same package.
+use pkg_vis.b.{call_pkg_helper}
+
+pub fn main() -> i32 {
+    println(call_pkg_helper(4))
+    return 0
+}

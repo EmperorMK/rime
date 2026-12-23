@@ -118,6 +118,14 @@ void dump_generics(const AstArena& ast, const SourceFile& src, uint32_t start, u
     out << ">";
 }
 
+static const char* vis_prefix(const Node& n) {
+    switch (n.visibility) {
+        case Visibility::Public: return "pub ";
+        case Visibility::Package: return "pub(pkg) ";
+        default: return "";
+    }
+}
+
 void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent, std::ostringstream& out) {
     if (id == kInvalidId || id >= ast.nodes.size()) return;
     const auto& n = ast.nodes[id];
@@ -130,7 +138,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             }
             break;
         case NodeKind::FnDecl:
-            out << (n.is_pub ? "pub " : "") << (n.is_extern ? "extern \"C\" " : "")
+            out << vis_prefix(n) << (n.is_extern ? "extern \"C\" " : "")
                 << (n.is_comptime ? "comptime " : "") << "fn " << src.slice(n.name);
             dump_generics(ast, src, n.gen_start, n.gen_len, out);
             out << "(";
@@ -165,7 +173,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             out << "@c_include(" << src.slice(n.name) << ")\n";
             break;
         case NodeKind::StructDecl:
-            out << (n.is_pub ? "pub struct " : "struct ") << src.slice(n.name);
+            out << vis_prefix(n) << "struct " << src.slice(n.name);
             dump_generics(ast, src, n.gen_start, n.gen_len, out);
             out << "\n";
             for (uint32_t i = 0; i < n.aux_len; ++i) {
@@ -177,7 +185,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             }
             break;
         case NodeKind::EnumDecl:
-            out << (n.is_pub ? "pub enum " : "enum ") << src.slice(n.name) << "\n";
+            out << vis_prefix(n) << "enum " << src.slice(n.name) << "\n";
             for (uint32_t i = 0; i < n.aux_len; ++i) {
                 const auto& v = ast.variants[n.aux_start + i];
                 for (int j = 0; j < indent + 1; ++j) out << "  ";
@@ -191,7 +199,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             }
             break;
         case NodeKind::TraitDecl:
-            out << (n.is_pub ? "pub trait " : "trait ") << src.slice(n.name) << "\n";
+            out << vis_prefix(n) << "trait " << src.slice(n.name) << "\n";
             for (uint32_t i = 0; i < n.list_len; ++i) {
                 dump_node(ast, src, ast.node_ids[n.list_start + i], indent + 1, out);
             }
@@ -203,7 +211,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             }
             break;
         case NodeKind::ConstDecl:
-            out << (n.is_pub ? "pub const " : "const ") << src.slice(n.name) << ": ";
+            out << vis_prefix(n) << "const " << src.slice(n.name) << ": ";
             dump_type(ast, src, n.type_ref, out);
             out << "\n";
             dump_node(ast, src, n.a, indent + 1, out);
