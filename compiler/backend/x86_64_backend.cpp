@@ -85,14 +85,37 @@ bool parse_movq_slot(const std::string& line, bool& is_store, std::string& reg, 
     return false;
 }
 
+// Parses "movq %reg, %reg" (register-to-register move only).
+bool parse_movq_reg(const std::string& line, std::string& dst, std::string& src) {
+    const std::string prefix = "    movq %";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", %", prefix.size());
+    if (comma == std::string::npos) return false;
+    src = "%" + line.substr(prefix.size(), comma - prefix.size());
+    dst = "%" + line.substr(comma + 3);
+    auto is_reg = [](const std::string& r) {
+        if (r.size() < 2 || r[0] != '%') return false;
+        for (size_t i = 1; i < r.size(); ++i)
+            if (!((r[i] >= 'a' && r[i] <= 'z') || (r[i] >= '0' && r[i] <= '9'))) return false;
+        return true;
+    };
+    return is_reg(src) && is_reg(dst);
+}
+
 // Drops a reload that immediately follows a store of the same register to the
-// same stack slot: the value is still in the register. Adjacent lines only, so
-// no branch can target the removed instruction.
+// same stack slot, and redundant adjacent register moves. Adjacent lines only,
+// so no branch can target a removed instruction.
 std::string peephole_text(const std::string& in) {
     std::string out;
     std::string prev;
     bool has_prev = false;
+    bool prev_nl = false;
     size_t start = 0;
+    auto flush_prev = [&]() {
+        out += prev;
+        if (prev_nl) out += '\n';
+        has_prev = false;
+    };
     while (start < in.size()) {
         size_t nl = in.find('\n', start);
         bool has_nl = nl != std::string::npos;
@@ -107,12 +130,27 @@ std::string peephole_text(const std::string& in) {
                 p_store && !c_store && p_reg == c_reg && p_off == c_off) {
                 continue;
             }
+            std::string d1, s1, d2, s2;
+            if (parse_movq_reg(prev, d1, s1) && parse_movq_reg(line, d2, s2)) {
+                // mov X,X, or mov A,B; mov B,A: the second move is redundant.
+                if (d2 == s2 || (d2 == s1 && s2 == d1)) {
+                    flush_prev();
+                    continue;
+                }
+                // mov A,B; mov C,B (C != B): the first move is dead.
+                if (d2 == d1 && s2 != d2) {
+                    prev = line;
+                    prev_nl = has_nl;
+                    continue;
+                }
+            }
+            flush_prev();
         }
-        out += line;
-        if (has_nl) out += '\n';
         prev = line;
+        prev_nl = has_nl;
         has_prev = true;
     }
+    if (has_prev) flush_prev();
     return out;
 }
 
@@ -952,7 +990,10 @@ private:
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::I64 && k != TypeKind::U64 &&
                     k != TypeKind::Isize && k != TypeKind::Usize) continue;
-                if (cnt[loc.id] < 4) continue;
+                // Short-lived temps are promoted too (count >= 2); the
+                // poison-and-demote pass re-emits with any local demoted whose
+                // slot is reached in a way promotion does not understand.
+                if (cnt[loc.id] < 2) continue;
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
