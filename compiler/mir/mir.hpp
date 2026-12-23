@@ -146,6 +146,11 @@ enum class MirRvalueKind : uint8_t {
     VecGet,        // v.get(i) -> T?
     VecPop,        // v.pop() -> T?
     VecSet,        // v.set(i, val) -> bool
+    VecAsSlice,    // v.as_slice() -> Slice<T>
+    VecSlice,      // v.slice(start, end) -> Slice<T>
+    SliceLen,      // s.len() -> i64
+    SliceIsEmpty,  // s.is_empty() -> bool
+    SliceGet,      // s.get(i) -> T?
 };
 
 struct MirFieldInit {
@@ -195,6 +200,7 @@ enum class MirStmtKind : uint8_t {
     VecPush,       // v.push(val)
     VecClear,      // v.clear()
     VecFree,       // rime_vec_free(local)
+    SliceFree,     // rime_slice_free(local)
     Nop,
 };
 

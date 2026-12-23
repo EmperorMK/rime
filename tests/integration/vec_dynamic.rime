@@ -42,6 +42,28 @@ pub fn main() -> i32 {
     }
     println(v.len())
 
+    // Slices are views over the Vec's data
+    let all = v.as_slice()
+    println(all.len())
+    println(all.is_empty())
+    match all.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    let mid = v.slice(1, 3)
+    println(mid.len())
+    match mid.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    let empty_sl = v.slice(5, 2)
+    println(empty_sl.len())
+    println(empty_sl.is_empty())
+    match empty_sl.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+
     v.clear()
     println(v.len())
     println(v.is_empty())

@@ -94,7 +94,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String, Vec };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String, Vec, Slice };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -219,6 +219,7 @@ private:
             case CleanupKind::File: st.kind = MirStmtKind::FileFree; break;
             case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
             case CleanupKind::Vec: st.kind = MirStmtKind::VecFree; break;
+            case CleanupKind::Slice: st.kind = MirStmtKind::SliceFree; break;
         }
         emit_stmt(std::move(st));
     }
@@ -1369,6 +1370,51 @@ private:
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
             rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
             rv.type_id = sem_.bool_type();
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::VecAsSlice || rc.kind == CallKind::VecSlice) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::VecAsSlice) ? MirRvalueKind::VecAsSlice
+                                                       : MirRvalueKind::VecSlice;
+            rv.elem_type = rc.target_id;
+            rv.a = lower_expr(fa.a);
+            if (rc.kind == CallKind::VecSlice) {
+                rv.b = lower_expr(ast_.node_ids[n.list_start]);
+                rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            }
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Slice, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::SliceLen || rc.kind == CallKind::SliceIsEmpty) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::SliceLen) ? MirRvalueKind::SliceLen
+                                                     : MirRvalueKind::SliceIsEmpty;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::SliceGet) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::SliceGet;
+            rv.elem_type = rc.target_id;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
         }
 

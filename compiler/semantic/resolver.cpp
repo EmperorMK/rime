@@ -1482,7 +1482,44 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.bool_type();
                 return sem_.bool_type();
             }
-            diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', and '.clear()'", callee.name);
+            if (member == "as_slice" && raw_args.empty()) {
+                TypeId sl_t = get_or_create_slice(elem_t);
+                cur_meta().calls[id] = {CallKind::VecAsSlice, elem_t, 0, sl_t};
+                cur_meta().node_types[id] = sl_t;
+                return sl_t;
+            }
+            if (member == "slice" && raw_args.size() == 2) {
+                check_expr(raw_args[0], sem_.i64_type());
+                check_expr(raw_args[1], sem_.i64_type());
+                TypeId sl_t = get_or_create_slice(elem_t);
+                cur_meta().calls[id] = {CallKind::VecSlice, elem_t, 0, sl_t};
+                cur_meta().node_types[id] = sl_t;
+                return sl_t;
+            }
+            diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'", callee.name);
+            return 0;
+        }
+        // Check Slice<T> `.len()`, `.is_empty()`, `.get(index)`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Slice) {
+            TypeId elem_t = sem_.types[obj_t].elem_type;
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::SliceLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "is_empty" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::SliceIsEmpty, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "get" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(elem_t);
+                cur_meta().calls[id] = {CallKind::SliceGet, elem_t, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            diags_.error("E0506", "Slice supports '.len()', '.is_empty()', and '.get(index)'", callee.name);
             return 0;
         }
         return check_method_call(id, callee.a, member, raw_args, n.span);

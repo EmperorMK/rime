@@ -76,11 +76,13 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::FileOpen ||
            k == MirRvalueKind::FileWrite ||
            k == MirRvalueKind::VecGet ||
-           k == MirRvalueKind::VecSet;
+           k == MirRvalueKind::VecSet ||
+           k == MirRvalueKind::VecSlice ||
+           k == MirRvalueKind::SliceGet;
 }
 
 bool rvalue_uses_c(MirRvalueKind k) {
-    return k == MirRvalueKind::VecSet;
+    return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {
@@ -444,7 +446,7 @@ bool eliminate_dead_temps(MirFn& fn, MirOptStats& stats) {
                        st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                        st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
-                       st.kind == MirStmtKind::VecFree) {
+                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree) {
                 used.insert(st.local);
             } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
                        st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose ||
@@ -529,7 +531,7 @@ bool verify_mir(const MirProgram& prog, const SemanticInfo& sem, std::string& er
                     st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                     st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
                     st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
-                    st.kind == MirStmtKind::VecFree) {
+                    st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree) {
                     if (st.local >= fn.locals.size()) {
                         error = "MIR verify failed in '" + fn.name + "': drop/free local out of range";
                         return false;

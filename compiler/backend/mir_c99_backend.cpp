@@ -343,6 +343,32 @@ public:
         out_ << "    memcpy(v->data + (size_t)(i * v->elem_size), val, (size_t)v->elem_size);\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "typedef struct rime_slice { unsigned char* data; int64_t len; int64_t elem_size; } rime_slice;\n";
+        out_ << "static inline RIME_UNUSED rime_slice* rime_slice_new(unsigned char* data, int64_t len, int64_t elem_size) {\n";
+        out_ << "    rime_slice* s = (rime_slice*)malloc(sizeof(rime_slice));\n";
+        out_ << "    if (!s) abort();\n";
+        out_ << "    s->data = data; s->len = len; s->elem_size = elem_size > 0 ? elem_size : 1;\n";
+        out_ << "    return s;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_slice* rime_slice_from_vec(rime_vec* v) {\n";
+        out_ << "    if (!v) return rime_slice_new(NULL, 0, 1);\n";
+        out_ << "    return rime_slice_new(v->data, v->len, v->elem_size);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_slice* rime_slice_sub(rime_vec* v, int64_t start, int64_t end) {\n";
+        out_ << "    if (!v) return rime_slice_new(NULL, 0, 1);\n";
+        out_ << "    if (start < 0) start = 0;\n";
+        out_ << "    if (end > v->len) end = v->len;\n";
+        out_ << "    if (start > end) start = end;\n";
+        out_ << "    return rime_slice_new(v->data + (size_t)(start * v->elem_size), end - start, v->elem_size);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_slice_len(rime_slice* s) { return s ? s->len : 0; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_slice_is_empty(rime_slice* s) { return !s || s->len == 0; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_slice_get(rime_slice* s, int64_t i, void* out) {\n";
+        out_ << "    if (!s || i < 0 || i >= s->len) return false;\n";
+        out_ << "    if (out) memcpy(out, s->data + (size_t)(i * s->elem_size), (size_t)s->elem_size);\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_slice_free(rime_slice* s) { free(s); }\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -1183,6 +1209,28 @@ private:
                              << "; " << lhs_s << " = rime_vec_set(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", &_sv); }\n";
                         break;
+                    case MirRvalueKind::VecAsSlice:
+                        out_ << "    " << lhs_s << " = rime_slice_from_vec(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::VecSlice:
+                        out_ << "    " << lhs_s << " = rime_slice_sub(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ");\n";
+                        break;
+                    case MirRvalueKind::SliceLen:
+                        out_ << "    " << lhs_s << " = rime_slice_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::SliceIsEmpty:
+                        out_ << "    " << lhs_s << " = rime_slice_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::SliceGet: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    " << lhs_s << ".is_some = rime_slice_get(" << fmt_op(rv.a)
+                             << ", " << fmt_op(rv.b) << ", ";
+                        if (ti.elem_type != sem_.unit_type()) out_ << "&" << lhs_s << ".value";
+                        else out_ << "NULL";
+                        out_ << ");\n";
+                        break;
+                    }
                 }
                 break;
             }
@@ -1295,6 +1343,9 @@ private:
                 break;
             case MirStmtKind::VecFree:
                 out_ << "    rime_vec_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::SliceFree:
+                out_ << "    rime_slice_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::Nop:
                 break;

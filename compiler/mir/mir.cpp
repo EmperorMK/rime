@@ -328,6 +328,37 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.c, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::VecAsSlice:
+            os << "vec_as_slice(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::VecSlice:
+            os << "vec_slice(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::SliceLen:
+            os << "slice_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::SliceIsEmpty:
+            os << "slice_is_empty(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::SliceGet:
+            os << "slice_get(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
     }
 }
 
@@ -470,6 +501,9 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::VecFree:
                         os << "vec_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::SliceFree:
+                        os << "slice_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::Nop:
                         break;
