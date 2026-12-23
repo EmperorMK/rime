@@ -47,7 +47,15 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
   and `.close()`. Handles are auto-closed at scope exit. Implemented on the C99
   backend only; the native backend declines it and falls back to C99. There is
-  no UDP, and no HTTP or TLS yet.
+  no UDP, and no HTTP yet.
+- **TLS client is C99 only and minimal:** `tls_connect(host, port)` and
+  `tls_connect_insecure(host, port)` return a `TlsStream` handle with
+  `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
+  valid until the next receive), and `.close()`. Certificate verification is
+  ON by default (`SSL_VERIFY_PEER` plus hostname checking against the system
+  trust store); `tls_connect_insecure` disables it for self-signed test
+  servers only and is unsafe for production. The native backend declines TLS
+  and falls back to C99, and there is no TLS server side.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI is scalar-only:** `extern "C"` supports scalar types and `str`

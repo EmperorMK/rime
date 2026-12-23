@@ -1,0 +1,12 @@
+pub fn main() -> i32 {
+    let c = tls_connect_insecure("127.0.0.1", 43123)
+    println(c.is_open())
+    println(c.send("GET / HTTP/1.0\r\n\r\n") > 0)
+    match c.recv(4096) {
+        Some(x) => println(x.starts_with("HTTP/")),
+        None => println("none")
+    }
+    c.close()
+    println(c.is_open())
+    return 0
+}

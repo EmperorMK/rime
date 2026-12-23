@@ -143,6 +143,11 @@ enum class MirRvalueKind : uint8_t {
     TcpAccept,
     TcpListenerPort,
     TcpListenerIsOpen,
+    TlsConnect,       // tls_connect(host, port)
+    TlsConnectInsecure, // tls_connect_insecure(host, port)
+    TlsIsOpen,        // t.is_open()
+    TlsSend,          // t.send(data)
+    TlsRecv,          // t.recv(max)
     StringNew,
     StringFrom,
     StringLen,
@@ -218,6 +223,8 @@ enum class MirStmtKind : uint8_t {
     TcpFree,        // rime_tcp_free(local)
     TcpListenerClose, // l.close()
     TcpListenerFree,  // rime_tcp_listener_free(local)
+    TlsClose,      // t.close()
+    TlsFree,       // rime_tls_free(local)
     StringPush,    // s.push(data)
     StringPushChar,// s.push_char(c)
     StringClear,   // s.clear()
@@ -328,6 +335,7 @@ struct MirProgram {
     uint32_t entry_fn_idx = kInvalidMirId; // SemanticInfo::functions index of `main`
     bool uses_concurrency = false;
     bool uses_sockets = false;
+    bool uses_tls = false;
 
     // Source map for `#line` emission: path plus byte offsets of each line start.
     std::string source_path;

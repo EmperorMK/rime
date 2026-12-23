@@ -310,6 +310,39 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::TlsConnect:
+            os << "tls_connect(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsConnectInsecure:
+            os << "tls_connect_insecure(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsIsOpen:
+            os << "tls_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsSend:
+            os << "tls_send(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsRecv:
+            os << "tls_recv(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::StringNew:
             os << "string_new()";
             break;
@@ -608,6 +641,14 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::TcpListenerFree:
                         os << "tcp_listener_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::TlsClose:
+                        os << "tls_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::TlsFree:
+                        os << "tls_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::StringPush:
                         os << "string_push(";

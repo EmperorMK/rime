@@ -137,6 +137,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::Map:
         case TypeKind::TcpStream:
         case TypeKind::TcpListener:
+        case TypeKind::TlsStream:
             return true;
         case TypeKind::Task:
             return false;
@@ -191,6 +192,7 @@ void Resolver::register_builtins() {
     add(TypeKind::String, "String", "rime_string*");           // 20
     add(TypeKind::TcpStream, "TcpStream", "rime_tcp_stream*"); // 21
     add(TypeKind::TcpListener, "TcpListener", "rime_tcp_listener*"); // 22
+    add(TypeKind::TlsStream, "TlsStream", "rime_tls*"); // 23
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1500,6 +1502,33 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'", callee.name);
             return 0;
         }
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::TlsStream) {
+            if (member == "is_open" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::TlsIsOpen, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "send" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::TlsSend, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "recv" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(sem_.str_type());
+                cur_meta().calls[id] = {CallKind::TlsRecv, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "close" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::TlsClose, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "TlsStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'", callee.name);
+            return 0;
+        }
         // Check str `.slice(start, end)`
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Str) {
             if (member == "slice" && raw_args.size() == 2) {
@@ -1796,6 +1825,20 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::TcpListen, kInvalidId, 0, sem_.tcp_listener_type()};
         cur_meta().node_types[id] = sem_.tcp_listener_type();
         return sem_.tcp_listener_type();
+    }
+
+    if (fname == "tls_connect" || fname == "tls_connect_insecure") {
+        if (raw_args.size() != 2) {
+            diags_.error("E0231", "'" + fname + "' expects 2 arguments (host, port)", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        check_expr(raw_args[1], sem_.i64_type());
+        sem_.uses_tls = true;
+        cur_meta().calls[id] = {(fname == "tls_connect") ? CallKind::TlsConnect : CallKind::TlsConnectInsecure,
+                                kInvalidId, 0, sem_.tls_stream_type()};
+        cur_meta().node_types[id] = sem_.tls_stream_type();
+        return sem_.tls_stream_type();
     }
 
     // Built-in dynamic string constructors

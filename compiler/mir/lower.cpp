@@ -95,7 +95,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, Tcp, TcpListener, String, Vec, Slice, Map };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, Tcp, TcpListener, Tls, String, Vec, Slice, Map };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -221,6 +221,7 @@ private:
             case CleanupKind::File: st.kind = MirStmtKind::FileFree; break;
             case CleanupKind::Tcp: st.kind = MirStmtKind::TcpFree; break;
             case CleanupKind::TcpListener: st.kind = MirStmtKind::TcpListenerFree; break;
+            case CleanupKind::Tls: st.kind = MirStmtKind::TlsFree; break;
             case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
             case CleanupKind::Vec: st.kind = MirStmtKind::VecFree; break;
             case CleanupKind::Slice: st.kind = MirStmtKind::SliceFree; break;
@@ -1367,6 +1368,63 @@ private:
             return make_unit_const();
         }
 
+        if (rc.kind == CallKind::TlsConnect || rc.kind == CallKind::TlsConnectInsecure) {
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::TlsConnect) ? MirRvalueKind::TlsConnect
+                                                        : MirRvalueKind::TlsConnectInsecure;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            rv.b = lower_expr(ast_.node_ids[n.list_start + 1]);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Tls, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::TlsIsOpen) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TlsIsOpen;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = sem_.bool_type();
+            return assign_to_temp(std::move(rv), sem_.bool_type());
+        }
+
+        if (rc.kind == CallKind::TlsSend) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TlsSend;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = sem_.i64_type();
+            return assign_to_temp(std::move(rv), sem_.i64_type());
+        }
+
+        if (rc.kind == CallKind::TlsRecv) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TlsRecv;
+            rv.a = lower_expr(fa.a);
+            rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::TlsClose) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::TlsClose;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
         if (rc.kind == CallKind::StringNew || rc.kind == CallKind::StringFrom) {
             MirRvalue rv;
             rv.kind = (rc.kind == CallKind::StringNew) ? MirRvalueKind::StringNew
@@ -2028,6 +2086,7 @@ MirProgram lower_to_mir(const SourceFile& src,
     MirProgram prog;
     prog.uses_concurrency = sem.uses_concurrency;
     prog.uses_sockets = sem.uses_sockets;
+    prog.uses_tls = sem.uses_tls;
     prog.source_path = src.path;
     prog.line_starts = src.line_starts;
 

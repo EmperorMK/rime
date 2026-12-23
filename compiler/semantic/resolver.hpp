@@ -37,6 +37,7 @@ enum class TypeKind : uint8_t {
     Map,       // heap hash map handle Map<K, V>
     TcpStream, // connected TCP socket handle
     TcpListener, // bound and listening TCP socket handle
+    TlsStream, // connected TLS client stream handle
     TypeParam,
 };
 
@@ -187,6 +188,12 @@ enum class CallKind : uint8_t {
     TcpListenerPort, // l.port() -> i64
     TcpListenerIsOpen, // l.is_open() -> bool
     TcpListenerClose,  // l.close() -> ()
+    TlsConnect,        // tls_connect(host, port) -> TlsStream
+    TlsConnectInsecure, // tls_connect_insecure(host, port) -> TlsStream (skips cert verification)
+    TlsSend,           // s.send(data) -> i64 (bytes sent, -1 on error)
+    TlsRecv,           // s.recv(max) -> str?
+    TlsClose,          // s.close() -> ()
+    TlsIsOpen,         // s.is_open() -> bool
 };
 
 struct ResolvedCall {
@@ -297,6 +304,7 @@ struct SemanticInfo {
     std::vector<std::string> c_includes; // `@c_include("header.h")` directives
     bool uses_concurrency = false;
     bool uses_sockets = false;
+    bool uses_tls = false;
 
     TypeId unit_type() const { return 1; }
     TypeId bool_type() const { return 2; }
@@ -310,6 +318,7 @@ struct SemanticInfo {
     TypeId string_type() const { return 20; }
     TypeId tcp_stream_type() const { return 21; }
     TypeId tcp_listener_type() const { return 22; }
+    TypeId tls_stream_type() const { return 23; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

@@ -121,6 +121,38 @@ else
     echo "  SKIP: tcp echo (python3 not available for the echo server)"
 fi
 
+# TLS test: starts an OpenSSL s_server on a fixed loopback port.
+if command -v openssl >/dev/null 2>&1; then
+    TLS_DIR="$(mktemp -d /tmp/rime_tls_XXXXXX)"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TLS_DIR/k.pem" \
+        -out "$TLS_DIR/c.pem" -days 1 -subj /CN=localhost >/dev/null 2>&1
+    openssl s_server -quiet -accept 43123 -cert "$TLS_DIR/c.pem" -key "$TLS_DIR/k.pem" \
+        -www >/dev/null 2>&1 &
+    TLS_SERVER_PID=$!
+    TLS_READY=0
+    for _ in $(seq 1 50); do
+        if (exec 3<>/dev/tcp/127.0.0.1/43123) 2>/dev/null; then TLS_READY=1; break; fi
+        sleep 0.1
+    done
+    if [ "$TLS_READY" = 1 ]; then
+        TLS_OUT=$("$RIME" run tests/integration/tls_self.rime 2>&1) || true
+        kill "$TLS_SERVER_PID" 2>/dev/null || true
+        wait "$TLS_SERVER_PID" 2>/dev/null || true
+        if [ "$TLS_OUT" = "$(printf 'true\ntrue\ntrue\nfalse')" ]; then
+            pass "tls self"
+        else
+            fail "tls self got [$TLS_OUT]"
+        fi
+    else
+        kill "$TLS_SERVER_PID" 2>/dev/null || true
+        wait "$TLS_SERVER_PID" 2>/dev/null || true
+        fail "tls self (server did not start)"
+    fi
+    rm -rf "$TLS_DIR"
+else
+    echo "  SKIP: tls self (openssl not available)"
+fi
+
 # HTTP GET test: starts a one-shot server with a fixed response.
 if command -v python3 >/dev/null 2>&1; then
     python3 -u -c '

@@ -699,6 +699,7 @@ int main(int argc, char** argv) {
     std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
     std::string link_flags;
     for (const auto& lib : link_libs) link_flags += " -l" + shell_quote(lib);
+    if (sem.uses_tls) link_flags += " -lssl -lcrypto";
 
     int rc = 0;
     if (library_static) {
