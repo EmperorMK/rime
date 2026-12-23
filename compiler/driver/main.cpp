@@ -703,7 +703,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     if (library_static) {
         fs::path obj_path = work_dir / "out.o";
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
                              " -fPIC -c " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(obj_path.string());
         rc = std::system(cc_cmd.c_str());
@@ -714,7 +714,7 @@ int main(int argc, char** argv) {
         }
         fs::remove(obj_path);
     } else if (library_shared) {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
                              " -fPIC -shared " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
@@ -741,7 +741,7 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
-            std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag +
+            std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
                                   " -c " + shell_quote(unit_c.string()) + " -o " +
                                   shell_quote(obj_path.string());
             rc = std::system(cc_cmd.c_str());
@@ -773,7 +773,7 @@ int main(int argc, char** argv) {
                               shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
     } else {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -Wall -Wextra " + opt_flag + " " +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + " " +
                              shell_quote(c_path.string()) + " -o " + shell_quote(bin_path.string()) +
                              pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
