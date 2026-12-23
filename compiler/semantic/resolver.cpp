@@ -134,6 +134,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::String:
         case TypeKind::Vec:
         case TypeKind::Slice:
+        case TypeKind::Map:
             return true;
         case TypeKind::Task:
             return false;
@@ -304,6 +305,20 @@ TypeId Resolver::get_or_create_slice(TypeId elem) {
     return id;
 }
 
+TypeId Resolver::get_or_create_map(TypeId key, TypeId value) {
+    if (key == 0 || key >= sem_.types.size()) return 0;
+    if (value == 0 || value >= sem_.types.size()) return 0;
+    std::string k = std::to_string(key) + "_" + std::to_string(value);
+    auto it = sem_.map_cache.find(k);
+    if (it != sem_.map_cache.end()) return it->second;
+
+    TypeId id = static_cast<TypeId>(sem_.types.size());
+    std::string disp = "Map<" + sem_.type_name(key) + ", " + sem_.type_name(value) + ">";
+    sem_.types.push_back({TypeKind::Map, disp, "rime_map*", kInvalidId, value, kInvalidId, key});
+    sem_.map_cache[k] = id;
+    return id;
+}
+
 NodeId Resolver::lookup_conc_scope(const std::string& name) const {
     for (auto it = conc_scopes_.rbegin(); it != conc_scopes_.rend(); ++it) {
         if (it->first == name) return it->second;
@@ -364,6 +379,13 @@ TypeId Resolver::resolve_type_ref(TypeRefId tid) {
                 return 0;
             }
             return get_or_create_slice(args[0]);
+        }
+        if (name == "Map") {
+            if (args.size() != 2) {
+                diags_.error("E0300", "Map<K, V> expects exactly 2 type arguments", tr.span);
+                return 0;
+            }
+            return get_or_create_map(args[0], args[1]);
         }
         auto git = sem_.gen_struct_by_name.find(name);
         if (git != sem_.gen_struct_by_name.end()) {
@@ -1543,6 +1565,54 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "Slice supports '.len()', '.is_empty()', and '.get(index)'", callee.name);
             return 0;
         }
+        // Check Map<K, V> container methods
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Map) {
+            TypeId key_t = sem_.types[obj_t].key_type;
+            TypeId val_t = sem_.types[obj_t].elem_type;
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::MapLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "is_empty" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::MapIsEmpty, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "insert" && raw_args.size() == 2) {
+                check_expr(raw_args[0], key_t);
+                check_expr(raw_args[1], val_t);
+                cur_meta().calls[id] = {CallKind::MapInsert, key_t, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "get" && raw_args.size() == 1) {
+                check_expr(raw_args[0], key_t);
+                TypeId opt_t = get_or_create_option(val_t);
+                cur_meta().calls[id] = {CallKind::MapGet, key_t, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "contains" && raw_args.size() == 1) {
+                check_expr(raw_args[0], key_t);
+                cur_meta().calls[id] = {CallKind::MapContains, key_t, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "remove" && raw_args.size() == 1) {
+                check_expr(raw_args[0], key_t);
+                cur_meta().calls[id] = {CallKind::MapRemove, key_t, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "clear" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::MapClear, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', and '.clear()'", callee.name);
+            return 0;
+        }
         return check_method_call(id, callee.a, member, raw_args, n.span);
     }
 
@@ -1684,6 +1754,29 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::VecNew, elem_t, 0, vt};
         cur_meta().node_types[id] = vt;
         return vt;
+    }
+
+    // Built-in container constructor: map<K, V>(cap)
+    if (fname == "map") {
+        TypeId key_t = 0;
+        TypeId val_t = 0;
+        if (n.type_ref != kInvalidId && ast_.types[n.type_ref].args_len == 2) {
+            key_t = resolve_type_ref(ast_.type_ids[ast_.types[n.type_ref].args_start]);
+            val_t = resolve_type_ref(ast_.type_ids[ast_.types[n.type_ref].args_start + 1]);
+        } else {
+            diags_.error("E0508", "cannot infer key/value types for 'map'", n.span,
+                         "specify them explicitly as `map<K, V>(capacity)`");
+            return 0;
+        }
+        if (raw_args.size() != 1) {
+            diags_.error("E0508", "'map<K, V>(cap)' expects exactly 1 capacity argument", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.i64_type());
+        TypeId mt = get_or_create_map(key_t, val_t);
+        cur_meta().calls[id] = {CallKind::MapNew, kInvalidId, 0, mt};
+        cur_meta().node_types[id] = mt;
+        return mt;
     }
 
     // Built-in concurrency constructors: channel<T>(cap), atomic_i64(init)

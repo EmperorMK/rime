@@ -34,6 +34,7 @@ enum class TypeKind : uint8_t {
     String,    // growable heap string handle
     Vec,       // growable heap vector handle Vec<T>
     Slice,     // contiguous view handle Slice<T>
+    Map,       // heap hash map handle Map<K, V>
     TypeParam,
 };
 
@@ -44,6 +45,7 @@ struct TypeInfo {
     uint32_t decl_id = kInvalidId; // index into structs/enums OR RegionExpr NodeId for RegionRef
     TypeId elem_type = kInvalidId; // Option<elem>, Result<elem, err>, RegionRef<r, elem>
     TypeId err_type = kInvalidId;  // Result<elem, err>
+    TypeId key_type = kInvalidId;  // Map<key, elem>
 };
 
 struct StructInfo {
@@ -159,6 +161,14 @@ enum class CallKind : uint8_t {
     SliceLen,        // s.len() -> i64
     SliceIsEmpty,    // s.is_empty() -> bool
     SliceGet,        // s.get(i) -> T?
+    MapNew,          // map<K, V>(cap) -> Map<K, V>
+    MapLen,          // m.len() -> i64
+    MapIsEmpty,      // m.is_empty() -> bool
+    MapInsert,       // m.insert(k, v) -> bool (true if the key was new)
+    MapGet,          // m.get(k) -> V?
+    MapContains,     // m.contains(k) -> bool
+    MapRemove,       // m.remove(k) -> bool
+    MapClear,        // m.clear() -> ()
 };
 
 struct ResolvedCall {
@@ -260,6 +270,7 @@ struct SemanticInfo {
     std::unordered_map<std::string, TypeId> channel_cache;
     std::unordered_map<std::string, TypeId> vec_cache;
     std::unordered_map<std::string, TypeId> slice_cache;
+    std::unordered_map<std::string, TypeId> map_cache;
     std::unordered_map<std::string, TypeId> struct_inst_cache;
     std::unordered_map<std::string, uint32_t> fn_inst_cache;
     // Maps RegionExpr NodeId -> region name, ScopeExpr NodeId -> scope name
@@ -325,6 +336,7 @@ private:
     TypeId get_or_create_channel(TypeId elem);
     TypeId get_or_create_vec(TypeId elem);
     TypeId get_or_create_slice(TypeId elem);
+    TypeId get_or_create_map(TypeId key, TypeId value);
     NodeId lookup_region(const std::string& name) const;
     NodeId lookup_conc_scope(const std::string& name) const;
     TypeId resolve_type_ref(TypeRefId tid);
