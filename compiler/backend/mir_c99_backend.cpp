@@ -603,6 +603,10 @@ public:
         out_ << "    if (out) memcpy(out, v->data + (size_t)(i * v->elem_size), (size_t)v->elem_size);\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void* rime_vec_index(rime_vec* v, int64_t i) {\n";
+        out_ << "    if (!v || i < 0 || i >= v->len) { fprintf(stderr, \"panic: index out of bounds\\n\"); abort(); }\n";
+        out_ << "    return v->data + (size_t)(i * v->elem_size);\n";
+        out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_vec_pop(rime_vec* v, void* out) {\n";
         out_ << "    if (!v || v->len == 0) return false;\n";
         out_ << "    v->len--;\n";
@@ -1653,6 +1657,15 @@ private:
                         if (ti.elem_type != sem_.unit_type()) out_ << "&" << lhs_s << ".value";
                         else out_ << "NULL";
                         out_ << ");\n";
+                        break;
+                    }
+                    case MirRvalueKind::VecIndex: {
+                        if (rv.elem_type != sem_.unit_type()) {
+                            out_ << "    { void* _ip = rime_vec_index(" << fmt_op(rv.a) << ", " << fmt_op(rv.b)
+                                 << "); memcpy(&" << lhs_s << ", _ip, sizeof(" << c_type(rv.elem_type) << ")); }\n";
+                        } else {
+                            out_ << "    (void)rime_vec_index(" << fmt_op(rv.a) << ", " << fmt_op(rv.b) << ");\n";
+                        }
                         break;
                     }
                     case MirRvalueKind::VecSet:

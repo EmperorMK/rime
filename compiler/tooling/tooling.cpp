@@ -508,6 +508,10 @@ private:
                 }
                 check_expr(n.a);
                 break;
+            case NodeKind::Index:
+                check_expr(n.a);
+                check_expr(n.b);
+                break;
             case NodeKind::Binary:
                 if (n.bin_op == BinOp::Assign || n.bin_op == BinOp::AddAssign ||
                     n.bin_op == BinOp::SubAssign || n.bin_op == BinOp::MulAssign ||

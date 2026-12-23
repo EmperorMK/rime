@@ -1120,6 +1120,13 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::VecIndex) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            analyze_expr(n.b, false);
+            return;
+        }
+
         if (rc.kind == CallKind::VecPush || rc.kind == CallKind::VecClear ||
             rc.kind == CallKind::VecSet) {
             direct_effects_ |= EFF_ALLOC;

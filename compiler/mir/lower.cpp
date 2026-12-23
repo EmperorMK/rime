@@ -807,6 +807,9 @@ private:
             case NodeKind::Call:
                 return lower_call(id);
 
+            case NodeKind::Index:
+                return lower_call(id);
+
             case NodeKind::MatchExpr:
                 return lower_match(id, t);
 
@@ -1576,6 +1579,16 @@ private:
             rv.elem_type = rc.target_id;
             rv.a = lower_expr(fa.a);
             if (rc.kind == CallKind::VecGet) rv.b = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::VecIndex) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::VecIndex;
+            rv.elem_type = rc.result_type;
+            rv.a = lower_expr(n.a);
+            rv.b = lower_expr(n.b);
             rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
         }

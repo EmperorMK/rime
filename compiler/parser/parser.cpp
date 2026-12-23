@@ -1305,6 +1305,22 @@ NodeId Parser::parse_expr(int min_bp) {
             continue;
         }
 
+        // Postfix index `expr[i]`
+        if (op.kind == TokenKind::LBracket && !op.newline_before) {
+            advance();
+            NodeId idx = parse_expr();
+            if (idx == kInvalidId) return kInvalidId;
+            Token r = peek();
+            expect(TokenKind::RBracket, "']'");
+            Node ix;
+            ix.kind = NodeKind::Index;
+            ix.a = lhs;
+            ix.b = idx;
+            ix.span = join(ast_->nodes[lhs].span, r.span);
+            lhs = ast_->add_node(ix);
+            continue;
+        }
+
         // Postfix field / method / variant `.`
         if (op.kind == TokenKind::Dot) {
             advance();

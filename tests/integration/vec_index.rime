@@ -1,0 +1,27 @@
+// Postfix indexing `v[i]` for Vec<T>.
+// Out-of-bounds indexing is not tested here: there is no expected-failure
+// support in run_tests.sh, and an OOB access aborts the process with
+// "panic: index out of bounds". Checked manually with `./build/rime run`.
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    println(v[0])
+    let n = v.len()
+    println(v[n - 1])
+
+    let words = vec<str>(1)
+    words.push("hello")
+    words.push("world")
+    println(words[1])
+
+    var sum: i64 = 0
+    var i: i64 = 0
+    while i < v.len() {
+        sum += v[i]
+        i += 1
+    }
+    println(sum)
+    return 0
+}
