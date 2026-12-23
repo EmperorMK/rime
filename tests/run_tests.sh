@@ -114,6 +114,35 @@ else
     echo "  SKIP: tcp echo (python3 not available for the echo server)"
 fi
 
+# HTTP GET test: starts a one-shot server with a fixed response.
+if command -v python3 >/dev/null 2>&1; then
+    python3 -u -c '
+import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 43119))
+s.listen(1)
+c, _ = s.accept()
+c.recv(4096)
+c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+c.close()
+s.close()
+' >/dev/null 2>&1 &
+    HTTP_SERVER_PID=$!
+    sleep 0.5
+    HTTP_OUT=$("$RIME" run tests/integration/http_get.rime 2>&1) || true
+    kill "$HTTP_SERVER_PID" 2>/dev/null || true
+    wait "$HTTP_SERVER_PID" 2>/dev/null || true
+    HTTP_EXPECTED=$'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello'
+    if [ "$HTTP_OUT" = "$HTTP_EXPECTED" ]; then
+        pass "http get"
+    else
+        fail "http get got [$HTTP_OUT]"
+    fi
+else
+    echo "  SKIP: http get (python3 not available for the server)"
+fi
+
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
 run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4'                   "$RIME_SAN"

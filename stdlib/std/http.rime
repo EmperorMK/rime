@@ -1,0 +1,28 @@
+// Minimal HTTP/1.1 client over TcpStream.
+
+// Sends a GET request and returns the raw response (headers and body).
+// The connection uses `Connection: close`, so the read loop ends when the
+// server closes the socket.
+pub fn http_get(host: str, port: i64, path: str) -> String {
+    let resp = string_new()
+    let s = tcp_connect(host, port)
+    if !s.is_open() {
+        return resp
+    }
+    let req = string_new()
+    req.push("GET ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\nConnection: close\r\n\r\n")
+    s.send(req.as_str())
+    var done: bool = false
+    while !done {
+        match s.recv(4096) {
+            Some(chunk) => resp.push(chunk)
+            None => done = true
+        }
+    }
+    s.close()
+    return resp
+}

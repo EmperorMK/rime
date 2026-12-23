@@ -1,0 +1,7 @@
+use std.http
+
+pub fn main() -> i32 {
+    let r = http_get("127.0.0.1", 43119, "/")
+    println(r.as_str())
+    return 0
+}
