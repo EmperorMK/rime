@@ -1190,6 +1190,16 @@ private:
             return assign_to_temp(std::move(rv), rc.result_type);
         }
 
+        if (rc.kind == CallKind::ArgsIndex) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::ArgsIndex;
+            rv.elem_type = rc.result_type;
+            rv.a = lower_expr(n.a);
+            rv.b = lower_expr(n.b);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
         if (rc.kind == CallKind::BuiltinReadLine) {
             MirRvalue rv;
             rv.kind = MirRvalueKind::StdinReadLine;

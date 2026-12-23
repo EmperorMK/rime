@@ -128,6 +128,7 @@ enum class MirRvalueKind : uint8_t {
     AtomicAdd,
     ArgsLen,
     ArgsGet,
+    ArgsIndex,     // args[i] -> str (bounds-checked, aborts)
     StdinReadLine,
     StdinReadAll,
     FileOpen,

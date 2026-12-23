@@ -2483,8 +2483,19 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             TypeId obj_t = check_expr(n.a);
             TypeId idx_t = check_expr(n.b, sem_.i64_type());
             if (obj_t == 0) break;
+            if (sem_.types[obj_t].kind == TypeKind::Args) {
+                if (idx_t != 0 && idx_t != sem_.i64_type()) {
+                    diags_.error("E0258", "index must be i64, got '" + sem_.type_name(idx_t) + "'", n.span);
+                    break;
+                }
+                // args[i] -> str, a non-owning view into argv[i].
+                cur_meta().calls[id] = {CallKind::ArgsIndex, kInvalidId, 0, sem_.str_type()};
+                cur_meta().node_types[id] = sem_.str_type();
+                result = sem_.str_type();
+                break;
+            }
             if (sem_.types[obj_t].kind != TypeKind::Vec) {
-                diags_.error("E0257", "cannot index type '" + sem_.type_name(obj_t) + "' (only Vec<T>)", n.span);
+                diags_.error("E0257", "cannot index type '" + sem_.type_name(obj_t) + "' (only Vec<T> and Args)", n.span);
                 break;
             }
             if (idx_t != 0 && idx_t != sem_.i64_type()) {
