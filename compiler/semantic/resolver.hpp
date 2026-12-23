@@ -40,6 +40,7 @@ enum class TypeKind : uint8_t {
     TcpListener, // bound and listening TCP socket handle
     TlsStream, // connected TLS client stream handle
     TypeParam,
+    Function, // C function pointer type: fn(T1, T2) -> R
 };
 
 struct TypeInfo {
@@ -47,9 +48,10 @@ struct TypeInfo {
     std::string name;     // display name
     std::string c_name;   // C identifier suffix (for structs/enums/option/result/ref)
     uint32_t decl_id = kInvalidId; // index into structs/enums OR RegionExpr NodeId for RegionRef
-    TypeId elem_type = kInvalidId; // Option<elem>, Result<elem, err>, RegionRef<r, elem>
+    TypeId elem_type = kInvalidId; // Option<elem>, Result<elem, err>, RegionRef<r, elem>, Function return
     TypeId err_type = kInvalidId;  // Result<elem, err>
     TypeId key_type = kInvalidId;  // Map<key, elem>
+    std::vector<TypeId> param_types; // Function parameter types
 };
 
 struct StructInfo {
@@ -235,6 +237,7 @@ struct BodyMeta {
     std::unordered_map<NodeId, std::vector<std::string>> drops_before_return;
     std::unordered_map<NodeId, std::vector<std::string>> drops_before_jump;
     std::unordered_map<NodeId, std::string> drop_before_assign;
+    std::vector<uint32_t> fn_refs; // top-level functions referenced as values
 };
 
 struct FnSig {
@@ -302,6 +305,7 @@ struct SemanticInfo {
     std::unordered_map<std::string, TypeId> vec_cache;
     std::unordered_map<std::string, TypeId> slice_cache;
     std::unordered_map<std::string, TypeId> map_cache;
+    std::unordered_map<std::string, TypeId> fn_type_cache;
     std::unordered_map<std::string, TypeId> struct_inst_cache;
     std::unordered_map<std::string, uint32_t> fn_inst_cache;
     // Maps RegionExpr NodeId -> region name, ScopeExpr NodeId -> scope name
@@ -374,6 +378,7 @@ private:
     TypeId get_or_create_vec(TypeId elem);
     TypeId get_or_create_slice(TypeId elem);
     TypeId get_or_create_map(TypeId key, TypeId value);
+    TypeId get_or_create_fn_type(const std::vector<TypeId>& params, TypeId ret);
     NodeId lookup_region(const std::string& name) const;
     NodeId lookup_conc_scope(const std::string& name) const;
     TypeId resolve_type_ref(TypeRefId tid);

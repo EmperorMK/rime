@@ -172,6 +172,9 @@ public:
                         if (reachable.insert(rc.target_id).second) work.push_back(rc.target_id);
                     }
                 }
+                for (uint32_t ref : sem_.functions[fi].meta.fn_refs) {
+                    if (ref < sem_.functions.size() && reachable.insert(ref).second) work.push_back(ref);
+                }
                 // Include implicit Drop::drop functions for local droppable bindings & move params.
                 for (const auto& [nid, tid] : sem_.functions[fi].meta.node_types) {
                     auto k = ast_.nodes[nid].kind;
@@ -253,6 +256,24 @@ private:
 
     std::string c_type(TypeId t) const {
         return sem_.c_type_name(t);
+    }
+
+    std::string c_decl(TypeId t, const std::string& name) const {
+        if (t < sem_.types.size() && sem_.types[t].kind == TypeKind::Function) {
+            const auto& ti = sem_.types[t];
+            std::string s = c_type(ti.elem_type) + " (*" + name + ")(";
+            if (ti.param_types.empty()) {
+                s += "void";
+            } else {
+                for (size_t i = 0; i < ti.param_types.size(); ++i) {
+                    if (i > 0) s += ", ";
+                    s += c_type(ti.param_types[i]);
+                }
+            }
+            s += ")";
+            return s;
+        }
+        return c_type(t) + " " + name;
     }
 
     std::string fresh_tmp() {
@@ -354,11 +375,11 @@ private:
         } else {
             for (size_t i = 0; i < sig.param_names.size(); ++i) {
                 if (i > 0) out_ << ", ";
+                std::string pname = "v_" + sig.param_names[i];
                 // A `str` argument crosses the C ABI as a NUL-terminated `const char*`.
-                if (sig.is_extern && sem_.types[sig.param_types[i]].kind == TypeKind::Str) out_ << "const char*";
-                else out_ << c_type(sig.param_types[i]);
-                if (sig.param_modes[i] == ParamMode::Inout) out_ << "*";
-                out_ << " v_" << sig.param_names[i];
+                if (sig.is_extern && sem_.types[sig.param_types[i]].kind == TypeKind::Str) out_ << "const char* " << pname;
+                else if (sig.param_modes[i] == ParamMode::Inout) out_ << c_type(sig.param_types[i]) << "* " << pname;
+                else out_ << c_decl(sig.param_types[i], pname);
             }
         }
         out_ << ")";
@@ -999,6 +1020,10 @@ private:
                     ss << "RM_CONST_" << name;
                 } else if (inout_params_.count(name)) {
                     ss << "(*v_" << name << ")";
+                } else if (lookup_var_type(name) != 0) {
+                    ss << "v_" << name;
+                } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
+                    ss << sem_.functions[fit->second].c_name;
                 } else {
                     ss << "v_" << name;
                 }

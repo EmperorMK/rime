@@ -2020,6 +2020,8 @@ private:
                 text_ << "    movabsq $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
                       << ", %rax\n";
                 return true;
+            case MirConstKind::FnAddr:
+                return fail("native backend: function pointers are not supported");
             default:
                 return fail("native backend: unsupported constant");
         }

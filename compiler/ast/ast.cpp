@@ -70,6 +70,15 @@ void dump_type(const AstArena& ast, const SourceFile& src, TypeRefId tid, std::o
             dump_type(ast, src, ast.type_ids[t.args_start + i], out);
         }
         out << ">";
+    } else if (t.kind == TypeRefKind::Function) {
+        out << "fn(";
+        for (uint32_t i = 0; i + 1 < t.args_len; ++i) {
+            if (i > 0) out << ", ";
+            dump_type(ast, src, ast.type_ids[t.args_start + i], out);
+        }
+        out << ") -> ";
+        if (t.args_len > 0) dump_type(ast, src, ast.type_ids[t.args_start + t.args_len - 1], out);
+        else out << "()";
     } else {
         out << src.slice(t.name);
     }

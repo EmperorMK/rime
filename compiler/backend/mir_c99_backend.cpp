@@ -882,6 +882,24 @@ private:
 
     std::string c_type(TypeId t) const { return sem_.c_type_name(t); }
 
+    std::string c_decl(TypeId t, const std::string& name) const {
+        if (t < sem_.types.size() && sem_.types[t].kind == TypeKind::Function) {
+            const auto& ti = sem_.types[t];
+            std::string s = c_type(ti.elem_type) + " (*" + name + ")(";
+            if (ti.param_types.empty()) {
+                s += "void";
+            } else {
+                for (size_t i = 0; i < ti.param_types.size(); ++i) {
+                    if (i > 0) s += ", ";
+                    s += c_type(ti.param_types[i]);
+                }
+            }
+            s += ")";
+            return s;
+        }
+        return c_type(t) + " " + name;
+    }
+
     std::string local_name(LocalId id) const { return "_l" + std::to_string(id); }
 
     static bool rvalue_uses_a(MirRvalueKind k) {
@@ -1152,11 +1170,11 @@ private:
             for (size_t i = 0; i < fn.param_locals.size(); ++i) {
                 if (i > 0) out_ << ", ";
                 const auto& l = fn.locals[fn.param_locals[i]];
+                std::string pname = local_name(l.id);
                 // A `str` argument crosses the C ABI as a NUL-terminated `const char*`.
-                if (fn.is_extern && sem_.types[l.type_id].kind == TypeKind::Str) out_ << "const char*";
-                else out_ << c_type(l.type_id);
-                if (l.is_inout) out_ << "*";
-                out_ << " " << local_name(l.id);
+                if (fn.is_extern && sem_.types[l.type_id].kind == TypeKind::Str) out_ << "const char* " << pname;
+                else if (l.is_inout) out_ << c_type(l.type_id) << "* " << pname;
+                else out_ << c_decl(l.type_id, pname);
             }
         }
         out_ << ")";
@@ -1231,6 +1249,8 @@ private:
             }
             case MirConstKind::OptionNone:
                 return "(" + c_type(c.type_id) + "){0}";
+            case MirConstKind::FnAddr:
+                return c.text;
         }
         return "0";
     }
@@ -1341,7 +1361,7 @@ private:
                 out_ << "    rime_scope " << local_name(l.id) << " = {0};\n";
             } else if (l.type_id != sem_.unit_type() && l.type_id != 0) {
                 if (sem_.types[l.type_id].kind == TypeKind::Task && !read_locals.count(l.id)) continue;
-                out_ << "    " << c_type(l.type_id) << " " << local_name(l.id) << " = {0};\n";
+                out_ << "    " << c_decl(l.type_id, local_name(l.id)) << " = {0};\n";
             }
         }
         // Write-only locals (their value is never read) get an explicit use so
