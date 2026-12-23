@@ -7,7 +7,8 @@ Nothing here is claimed as implemented elsewhere.
 
 - **Module system:** single flat namespace. Two modules cannot export the same
   name, and an exported module function cannot call a private helper in its own
-  module (non-`pub` items are not merged). `pub(pkg)` is not implemented.
+  module (non-`pub` items are not merged). `pub(pkg)` limits an item to its
+  own package (modules sharing the defining module's source directory).
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.
