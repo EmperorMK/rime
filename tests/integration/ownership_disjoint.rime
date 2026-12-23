@@ -27,8 +27,8 @@ fn noalloc_print(v: i32) {
 fn noio_region_sum(n: i32) -> i32 {
     return region r {
         let p = r.alloc(n)
-        p.write(p.read () * 2)
-        p.read ()
+        p.write(p.read() * 2)
+        p.read()
     }
 }
 

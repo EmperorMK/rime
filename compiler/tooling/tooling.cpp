@@ -157,18 +157,21 @@ struct TriviaPiece {
     bool is_comment = false;
     bool same_line_as_prev = false;
     uint32_t blank_lines = 0;
+    uint32_t blank_after = 0; // blank line(s) between the last comment and the next token
 };
 
 TriviaPiece scan_trivia(const std::string& src, uint32_t from, uint32_t to, bool& saw_nl) {
     TriviaPiece out;
     saw_nl = false;
     uint32_t newlines = 0;
+    uint32_t since_comment = 0;
     uint32_t i = from;
     while (i < to) {
         char c = src[i];
         if (c == '\n') {
             saw_nl = true;
             ++newlines;
+            ++since_comment;
             ++i;
             continue;
         }
@@ -191,8 +194,10 @@ TriviaPiece scan_trivia(const std::string& src, uint32_t from, uint32_t to, bool
                 out.text = piece;
             } else {
                 out.text.push_back('\n');
+                if (since_comment > 1) out.text.push_back('\n');
                 out.text += piece;
             }
+            since_comment = 0;
             continue;
         }
         if (c == '/' && i + 1 < to && src[i + 1] == '*') {
@@ -216,13 +221,16 @@ TriviaPiece scan_trivia(const std::string& src, uint32_t from, uint32_t to, bool
                 out.text = piece;
             } else {
                 out.text.push_back('\n');
+                if (since_comment > 1) out.text.push_back('\n');
                 out.text += piece;
             }
+            since_comment = 0;
             continue;
         }
         ++i;
     }
     if (!out.is_comment && newlines > 1) out.blank_lines = 1;
+    if (out.is_comment && since_comment > 1) out.blank_after = 1;
     return out;
 }
 
@@ -869,10 +877,11 @@ std::string format_rime_source(const std::string& source, const std::string& pat
                 std::istringstream css(tr.text);
                 std::string cline;
                 while (std::getline(css, cline)) {
-                    push_indent();
+                    if (!cline.empty()) push_indent();
                     out += cline;
                     out += "\n";
                 }
+                if (tr.blank_after > 0 && tk.kind != TokenKind::RBrace) out += "\n";
             }
             at_line_start = true;
             saw_nl = true;
@@ -910,6 +919,7 @@ std::string format_rime_source(const std::string& source, const std::string& pat
                 need_space = false;
             } else if (tk.kind == TokenKind::LParen &&
                        (prev_kind == TokenKind::Ident || prev_kind == TokenKind::KwSelf ||
+                        prev_kind == TokenKind::KwRead || prev_kind == TokenKind::KwMove ||
                         prev_kind == TokenKind::Gt || prev_kind == TokenKind::RParen ||
                         prev_kind == TokenKind::KwTrue || prev_kind == TokenKind::KwFalse)) {
                 need_space = false;

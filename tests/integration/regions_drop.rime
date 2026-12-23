@@ -27,12 +27,12 @@ fn early_exit() -> i32 {
 pub fn main() -> i32 {
     let rval = region r {
         let p = r.alloc(10)
-        p.write(p.read () + 5)
+        p.write(p.read() + 5)
         let q = r.alloc(Pair { a: 2, b: 3
         })
-        let a = q.read ().a
-        let b = q.read ().b
-        p.read () + a * b
+        let a = q.read().a
+        let b = q.read().b
+        p.read() + a * b
     }
     println(rval)
 
