@@ -492,3 +492,62 @@ pub fn json_string(j: Json) -> String? {
     }
     return None
 }
+
+// Number of elements in an Array's raw text, or 0 when `j` is not an Array.
+pub fn json_array_len(j: Json) -> i64 {
+    if json_kind_tag(j.kind) != 4 {
+        return 0
+    }
+    let inner = j.text
+    var pos: i64 = json_skip_ws(inner, 0)
+    var count: i64 = 0
+    loop {
+        if json_at(inner, pos) == "" {
+            return count
+        }
+        let end = json_scan_value(inner, pos, 0)
+        if end < 0 {
+            return count
+        }
+        count = count + 1
+        pos = json_skip_ws(inner, end)
+        if json_at(inner, pos) != "," {
+            return count
+        }
+        pos = json_skip_ws(inner, pos + 1)
+    }
+    return count
+}
+
+// The i-th element of an Array parsed as Json, or None when `j` is not an
+// Array or `i` is out of range.
+pub fn json_array_at(j: Json, i: i64) -> Json? {
+    if json_kind_tag(j.kind) != 4 {
+        return None
+    }
+    if i < 0 {
+        return None
+    }
+    let inner = j.text
+    var pos: i64 = json_skip_ws(inner, 0)
+    var idx: i64 = 0
+    loop {
+        if json_at(inner, pos) == "" {
+            return None
+        }
+        let end = json_scan_value(inner, pos, 0)
+        if end < 0 {
+            return None
+        }
+        if idx == i {
+            return json_parse(inner.slice(pos, end))
+        }
+        idx = idx + 1
+        pos = json_skip_ws(inner, end)
+        if json_at(inner, pos) != "," {
+            return None
+        }
+        pos = json_skip_ws(inner, pos + 1)
+    }
+    return None
+}
