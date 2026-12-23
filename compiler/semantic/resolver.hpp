@@ -153,6 +153,8 @@ enum class CallKind : uint8_t {
     StrFind,         // s.find(needle) -> i64?
     StrStartsWith,   // s.starts_with(prefix) -> bool
     StrEndsWith,     // s.ends_with(suffix) -> bool
+    StrTrim,         // s.trim() -> str
+    StrParseI64,     // s.parse_i64() -> i64?
     VecNew,          // vec<T>(cap) -> Vec<T>
     VecLen,          // v.len() -> i64
     VecCapacity,     // v.capacity() -> i64

@@ -131,6 +131,35 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_str_ends_with(rime_str s, rime_str suffix) {\n";
         out_ << "    return suffix.len <= s.len && (suffix.len == 0 || memcmp(s.ptr + (s.len - suffix.len), suffix.ptr, suffix.len) == 0);\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_is_space(char c) {\n";
+        out_ << "    return c == ' ' || c == '\\t' || c == '\\n' || c == '\\r' || c == '\\v' || c == '\\f';\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_str_trim(rime_str s) {\n";
+        out_ << "    size_t start = 0;\n";
+        out_ << "    size_t end = s.len;\n";
+        out_ << "    while (start < end && rime_str_is_space(s.ptr[start])) ++start;\n";
+        out_ << "    while (end > start && rime_str_is_space(s.ptr[end - 1])) --end;\n";
+        out_ << "    rime_str r = {s.ptr + start, end - start};\n";
+        out_ << "    return r;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_parse_i64(rime_str s, int64_t* out) {\n";
+        out_ << "    size_t i = 0;\n";
+        out_ << "    bool neg = false;\n";
+        out_ << "    uint64_t acc = 0;\n";
+        out_ << "    if (i < s.len && (s.ptr[i] == '+' || s.ptr[i] == '-')) { neg = s.ptr[i] == '-'; ++i; }\n";
+        out_ << "    if (i >= s.len) return false;\n";
+        out_ << "    const uint64_t limit = neg ? (uint64_t)INT64_MAX + 1u : (uint64_t)INT64_MAX;\n";
+        out_ << "    for (; i < s.len; ++i) {\n";
+        out_ << "        unsigned char c = (unsigned char)s.ptr[i];\n";
+        out_ << "        if (c < '0' || c > '9') return false;\n";
+        out_ << "        uint64_t d = (uint64_t)(c - '0');\n";
+        out_ << "        if (acc > (limit - d) / 10u) return false;\n";
+        out_ << "        acc = acc * 10u + d;\n";
+        out_ << "    }\n";
+        out_ << "    if (neg) *out = (acc == (uint64_t)INT64_MAX + 1u) ? INT64_MIN : -(int64_t)acc;\n";
+        out_ << "    else *out = (int64_t)acc;\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
         out_ << "typedef struct { int64_t argc; char** argv; } rime_args;\n";
         out_ << "static inline RIME_UNUSED int64_t rime_args_len(rime_args* a) { return a ? a->argc : 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_args_get(rime_args* a, int64_t i, rime_str* out) {\n";
@@ -1469,6 +1498,13 @@ private:
                     case MirRvalueKind::StrEndsWith:
                         out_ << "    " << lhs_s << " = rime_str_ends_with(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::StrTrim:
+                        out_ << "    " << lhs_s << " = rime_str_trim(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::StrParseI64:
+                        out_ << "    " << lhs_s << ".is_some = rime_str_parse_i64(" << fmt_op(rv.a) << ", &"
+                             << lhs_s << ".value);\n";
                         break;
                     case MirRvalueKind::VecNew:
                         out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";

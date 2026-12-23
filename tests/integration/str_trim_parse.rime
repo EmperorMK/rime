@@ -1,0 +1,43 @@
+// str.trim() / str.parse_i64(): ASCII whitespace trim (non-owning view) and optional i64 parse.
+pub fn main() -> i32 {
+    println("  hi \n".trim() == "hi")
+    println("".trim() == "")
+    println(" \t ".trim() == "")
+    match "42".parse_i64() {
+        Some(x) => println(x == 42)
+        None => println(false)
+    }
+    match "-7".parse_i64() {
+        Some(x) => println(x == -7)
+        None => println(false)
+    }
+    match "+7".parse_i64() {
+        Some(x) => println(x == 7)
+        None => println(false)
+    }
+    match "0".parse_i64() {
+        Some(x) => println(x == 0)
+        None => println(false)
+    }
+    match "".parse_i64() {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "abc".parse_i64() {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "12x".parse_i64() {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "9223372036854775808".parse_i64() {
+        Some(x) => println(false)
+        None => println(true)
+    }
+    match "-9223372036854775808".parse_i64() {
+        Some(x) => println(x == -9223372036854775807 - 1)
+        None => println(false)
+    }
+    return 0
+}

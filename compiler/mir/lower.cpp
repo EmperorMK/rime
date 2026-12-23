@@ -1431,6 +1431,16 @@ private:
             return assign_to_temp(std::move(rv), rc.result_type);
         }
 
+        if (rc.kind == CallKind::StrTrim || rc.kind == CallKind::StrParseI64) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::StrTrim) ? MirRvalueKind::StrTrim
+                                                    : MirRvalueKind::StrParseI64;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
         if (rc.kind == CallKind::StringPush || rc.kind == CallKind::StringPushChar) {
             const auto& fa = ast_.nodes[n.a];
             MirStmt st;

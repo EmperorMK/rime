@@ -363,6 +363,16 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StrTrim:
+            os << "str_trim(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrParseI64:
+            os << "str_parse_i64(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::VecNew:
             os << "vec_new(";
             write_op(os, rv.a, fn, sem);

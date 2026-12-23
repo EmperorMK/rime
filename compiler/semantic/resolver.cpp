@@ -1528,7 +1528,18 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.bool_type();
                 return sem_.bool_type();
             }
-            diags_.error("E0506", "str supports '.slice(start, end)', '.find(needle)', '.starts_with(prefix)', and '.ends_with(suffix)'", callee.name);
+            if (member == "trim" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::StrTrim, kInvalidId, 0, sem_.str_type()};
+                cur_meta().node_types[id] = sem_.str_type();
+                return sem_.str_type();
+            }
+            if (member == "parse_i64" && raw_args.empty()) {
+                TypeId opt_t = get_or_create_option(sem_.i64_type());
+                cur_meta().calls[id] = {CallKind::StrParseI64, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            diags_.error("E0506", "str supports '.slice(start, end)', '.find(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'", callee.name);
             return 0;
         }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`
