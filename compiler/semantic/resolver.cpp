@@ -1516,7 +1516,19 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = opt_t;
                 return opt_t;
             }
-            diags_.error("E0506", "str supports '.slice(start, end)' and '.find(needle)'", callee.name);
+            if (member == "starts_with" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::StrStartsWith, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "ends_with" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::StrEndsWith, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            diags_.error("E0506", "str supports '.slice(start, end)', '.find(needle)', '.starts_with(prefix)', and '.ends_with(suffix)'", callee.name);
             return 0;
         }
         // Check String `.len()`, `.is_empty()`, `.push(data)`, `.push_char(c)`, `.clear()`, `.as_str()`

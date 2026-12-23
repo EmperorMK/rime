@@ -1,0 +1,11 @@
+// str.starts_with(prefix) / str.ends_with(suffix): empty prefix/suffix is true.
+pub fn main() -> i32 {
+    println("hello".starts_with("he"))
+    println("hello".starts_with("lo"))
+    println("hello".starts_with(""))
+    println("hello".ends_with("lo"))
+    println("hello".ends_with("he"))
+    println("hello".ends_with(""))
+    println("hello".starts_with("hello!"))
+    return 0
+}

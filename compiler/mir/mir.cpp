@@ -349,6 +349,20 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::StrStartsWith:
+            os << "str_starts_with(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::StrEndsWith:
+            os << "str_ends_with(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::VecNew:
             os << "vec_new(";
             write_op(os, rv.a, fn, sem);

@@ -125,6 +125,12 @@ public:
         out_ << "    }\n";
         out_ << "    return false;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_starts_with(rime_str s, rime_str prefix) {\n";
+        out_ << "    return prefix.len <= s.len && (prefix.len == 0 || memcmp(s.ptr, prefix.ptr, prefix.len) == 0);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_str_ends_with(rime_str s, rime_str suffix) {\n";
+        out_ << "    return suffix.len <= s.len && (suffix.len == 0 || memcmp(s.ptr + (s.len - suffix.len), suffix.ptr, suffix.len) == 0);\n";
+        out_ << "}\n";
         out_ << "typedef struct { int64_t argc; char** argv; } rime_args;\n";
         out_ << "static inline RIME_UNUSED int64_t rime_args_len(rime_args* a) { return a ? a->argc : 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_args_get(rime_args* a, int64_t i, rime_str* out) {\n";
@@ -1455,6 +1461,14 @@ private:
                     case MirRvalueKind::StrFind:
                         out_ << "    " << lhs_s << ".is_some = rime_str_find(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", &" << lhs_s << ".value);\n";
+                        break;
+                    case MirRvalueKind::StrStartsWith:
+                        out_ << "    " << lhs_s << " = rime_str_starts_with(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::StrEndsWith:
+                        out_ << "    " << lhs_s << " = rime_str_ends_with(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
                         break;
                     case MirRvalueKind::VecNew:
                         out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";
