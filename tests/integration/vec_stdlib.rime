@@ -1,0 +1,21 @@
+// alloc.vec helpers: extend, from_slice, with_capacity.
+use alloc.vec.{extend, from_slice, with_capacity}
+
+pub fn main() -> i32 {
+    let src = vec<i64>(0)
+    src.push(7)
+    src.push(8)
+
+    let v = with_capacity<i64>(2)
+    extend(v, src.as_slice())
+    println(v.len())
+    println(v.capacity() >= 2)
+
+    let copy = from_slice<i64>(v.as_slice())
+    println(copy.len())
+    match copy.get(1) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    return 0
+}

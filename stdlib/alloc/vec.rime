@@ -1,0 +1,32 @@
+// Growable vector helpers.
+
+// Appends every element of `items` to `v`.
+pub fn extend<T>(v: Vec<T>, items: Slice<T>) {
+    var i: i64 = 0
+    while i < items.len() {
+        match items.get(i) {
+            Some(x) => v.push(x)
+            None => {}
+        }
+        i = i + 1
+    }
+}
+
+// Collects a slice into a fresh vector.
+pub fn from_slice<T>(items: Slice<T>) -> Vec<T> {
+    let v = vec<T>(items.len())
+    var i: i64 = 0
+    while i < items.len() {
+        match items.get(i) {
+            Some(x) => v.push(x)
+            None => {}
+        }
+        i = i + 1
+    }
+    return v
+}
+
+// Creates an empty vector with room for `cap` elements.
+pub fn with_capacity<T>(cap: i64) -> Vec<T> {
+    return vec<T>(cap)
+}

@@ -16,7 +16,10 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   the C99 backend only; the native x86-64 backend declines it and `rime build`/`run`
   fall back to C99 (use the C path for Vec programs). Element destructors are not
   run when a Vec is freed or cleared, so storing managing handles (`String`,
-  `File`, nested `Vec`) leaks. There is no `Map`, no fixed arrays, and no `Slice`
+  `File`, nested `Vec`) leaks. Slices (`v.as_slice()`, `v.slice(a, b)`) are
+  non-owning views and are invalidated by any Vec growth; there is no borrow
+  checker tying a Slice's lifetime to its Vec. There is no `Map`, no fixed
+  arrays, and no `Slice`
   yet; `str` plus the built-in growable `String` handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until

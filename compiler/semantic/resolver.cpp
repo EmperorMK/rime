@@ -1116,6 +1116,27 @@ bool Resolver::unify_type_param(TypeRefId tr_id, TypeId actual,
     if (tr.kind == TypeRefKind::Option && sem_.types[actual].kind == TypeKind::Option) {
         return unify_type_param(ast_.type_ids[tr.args_start], sem_.types[actual].elem_type, tparams, inferred);
     }
+    if (tr.kind == TypeRefKind::Generic) {
+        std::string nm(src_.slice(tr.name));
+        if (tr.args_len == 1 &&
+            (nm == "Vec" || nm == "Slice" || nm == "Option" || nm == "Channel")) {
+            TypeKind want = nm == "Vec"     ? TypeKind::Vec
+                          : nm == "Slice"   ? TypeKind::Slice
+                          : nm == "Option"  ? TypeKind::Option
+                                            : TypeKind::Channel;
+            if (sem_.types[actual].kind == want) {
+                return unify_type_param(ast_.type_ids[tr.args_start], sem_.types[actual].elem_type,
+                                        tparams, inferred);
+            }
+        }
+        if (tr.args_len == 2 && nm == "Result" && sem_.types[actual].kind == TypeKind::Result) {
+            return unify_type_param(ast_.type_ids[tr.args_start], sem_.types[actual].elem_type,
+                                    tparams, inferred) &&
+                   unify_type_param(ast_.type_ids[tr.args_start + 1], sem_.types[actual].err_type,
+                                    tparams, inferred);
+        }
+        return true;
+    }
     return true;
 }
 
