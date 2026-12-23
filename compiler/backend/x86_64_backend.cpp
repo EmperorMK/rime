@@ -1566,6 +1566,37 @@ private:
                 if (!eval_operand(rv.a)) return false;
                 if (is_float(opk)) text_ << "    movaps %xmm0, %xmm1\n";
                 else text_ << "    movq %rax, %r10\n";
+                // Strength-reduce division and remainder by a positive power
+                // of two into shifts and masks (exact for signed and unsigned).
+                if (rv.b.kind == MirOperandKind::Const && !is_float(opk) &&
+                    (rv.bin_op == BinOp::Div || rv.bin_op == BinOp::Mod)) {
+                    const int64_t d = rv.b.constant.int_val;
+                    if (d > 0 && (d & (d - 1)) == 0) {
+                        int k = 0;
+                        while ((static_cast<int64_t>(1) << k) < d) k++;
+                        if (is_signed(opk)) {
+                            text_ << "    movq %r10, %rax\n";
+                            text_ << "    movq %rax, %rcx\n";
+                            text_ << "    sarq $63, %rcx\n";
+                            if (k > 0) {
+                                text_ << "    andq $" << (d - 1) << ", %rcx\n";
+                                text_ << "    addq %rcx, %rax\n";
+                                text_ << "    sarq $" << k << ", %rax\n";
+                            }
+                            if (rv.bin_op == BinOp::Mod) {
+                                text_ << "    movq %rax, %rcx\n";
+                                if (k > 0) text_ << "    shlq $" << k << ", %rcx\n";
+                                text_ << "    movq %r10, %rax\n";
+                                text_ << "    subq %rcx, %rax\n";
+                            }
+                        } else {
+                            text_ << "    movq %r10, %rax\n";
+                            if (rv.bin_op == BinOp::Mod) text_ << "    andq $" << (d - 1) << ", %rax\n";
+                            else if (k > 0) text_ << "    shrq $" << k << ", %rax\n";
+                        }
+                        return true;
+                    }
+                }
                 if (!eval_operand(rv.b)) return false;
                 return emit_binop(rv.bin_op, opk);
             }
