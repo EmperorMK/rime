@@ -297,6 +297,8 @@ int main(int argc, char** argv) {
     bool show_stats = false;
     bool legacy_c99 = false;
     bool native_backend = false;
+    bool native_explicit = false;
+    bool no_native = false;
     bool library_static = false;
     bool library_shared = false;
     const char* env_cc = std::getenv("CC");
@@ -339,6 +341,9 @@ int main(int argc, char** argv) {
             legacy_c99 = true;
         } else if (a == "--native") {
             native_backend = true;
+            native_explicit = true;
+        } else if (a == "--no-native") {
+            no_native = true;
         } else if (a == "--lib") {
             library_static = true;
         } else if (a == "--shared") {
@@ -407,6 +412,14 @@ int main(int argc, char** argv) {
         if (library_static) out_path = "librime.a";
         else if (library_shared) out_path = "librime.so";
         else out_path = "a.out";
+    }
+
+    // Debug builds use the native backend by default; it falls back to C99
+    // automatically for constructs it does not support yet. --legacy-c99
+    // forces the C99 backend, and release builds keep C99 unless --native.
+    if (!native_backend && !no_native && !legacy_c99 && !library_static && !library_shared &&
+        profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
+        native_backend = true;
     }
 
     std::string text;
@@ -617,8 +630,10 @@ int main(int argc, char** argv) {
         if (!cg.ok) {
             // Automatic fallback: the native backend covers a subset of the
             // language, so unsupported constructs fall back to the C backend.
-            std::cerr << "note: native backend declined (" << cg.error
-                      << "); falling back to C99 backend\n";
+            if (native_explicit) {
+                std::cerr << "note: native backend declined (" << cg.error
+                          << "); falling back to C99 backend\n";
+            }
             rime::MirC99Backend fallback;
             cg = fallback.emit_mir(mir, sem, profile);
             gen_native = false;
