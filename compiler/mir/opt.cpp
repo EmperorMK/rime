@@ -432,13 +432,15 @@ bool eliminate_dead_temps(MirFn& fn, MirOptStats& stats) {
             } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                        st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                        st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
-                       st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree) {
+                       st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
+                       st.kind == MirStmtKind::VecFree) {
                 used.insert(st.local);
             } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
                        st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose ||
-                       st.kind == MirStmtKind::StringClear) {
+                       st.kind == MirStmtKind::StringClear || st.kind == MirStmtKind::VecClear) {
                 mark_operand_reads(st.op, used);
-            } else if (st.kind == MirStmtKind::StringPush || st.kind == MirStmtKind::StringPushChar) {
+            } else if (st.kind == MirStmtKind::StringPush || st.kind == MirStmtKind::StringPushChar ||
+                       st.kind == MirStmtKind::VecPush) {
                 mark_operand_reads(st.rhs.a, used);
                 mark_operand_reads(st.rhs.b, used);
             }
@@ -515,7 +517,8 @@ bool verify_mir(const MirProgram& prog, const SemanticInfo& sem, std::string& er
                 if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
                     st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
                     st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
-                    st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree) {
+                    st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
+                    st.kind == MirStmtKind::VecFree) {
                     if (st.local >= fn.locals.size()) {
                         error = "MIR verify failed in '" + fn.name + "': drop/free local out of range";
                         return false;

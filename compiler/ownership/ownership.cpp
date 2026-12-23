@@ -996,6 +996,12 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::VecNew) {
+            direct_effects_ |= EFF_ALLOC;
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
         if (rc.kind == CallKind::StringPush || rc.kind == CallKind::StringPushChar ||
             rc.kind == CallKind::StringClear) {
             direct_effects_ |= EFF_ALLOC;
@@ -1009,6 +1015,21 @@ private:
             rc.kind == CallKind::StringAsStr) {
             const auto& fa = ast_.nodes[n.a];
             analyze_expr(fa.a, false);
+            return;
+        }
+
+        if (rc.kind == CallKind::VecLen || rc.kind == CallKind::VecCapacity ||
+            rc.kind == CallKind::VecIsEmpty) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            return;
+        }
+
+        if (rc.kind == CallKind::VecPush || rc.kind == CallKind::VecClear) {
+            direct_effects_ |= EFF_ALLOC;
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
             return;
         }
 

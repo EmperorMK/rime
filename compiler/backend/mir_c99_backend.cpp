@@ -296,6 +296,37 @@ public:
         out_ << "    free(s->ptr);\n";
         out_ << "    free(s);\n";
         out_ << "}\n";
+        out_ << "typedef struct rime_vec { unsigned char* data; int64_t len; int64_t cap; int64_t elem_size; } rime_vec;\n";
+        out_ << "static inline RIME_UNUSED rime_vec* rime_vec_new(int64_t elem_size, int64_t cap) {\n";
+        out_ << "    rime_vec* v = (rime_vec*)malloc(sizeof(rime_vec));\n";
+        out_ << "    if (!v) abort();\n";
+        out_ << "    v->elem_size = elem_size > 0 ? elem_size : 1;\n";
+        out_ << "    v->len = 0;\n";
+        out_ << "    v->cap = cap > 0 ? cap : 0;\n";
+        out_ << "    v->data = v->cap ? (unsigned char*)malloc((size_t)(v->cap * v->elem_size)) : NULL;\n";
+        out_ << "    if (v->cap && !v->data) abort();\n";
+        out_ << "    return v;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_reserve(rime_vec* v, int64_t need) {\n";
+        out_ << "    if (!v || need <= v->cap) return;\n";
+        out_ << "    int64_t ncap = v->cap ? v->cap : 4;\n";
+        out_ << "    while (ncap < need) ncap *= 2;\n";
+        out_ << "    unsigned char* nd = (unsigned char*)realloc(v->data, (size_t)(ncap * v->elem_size));\n";
+        out_ << "    if (!nd) abort();\n";
+        out_ << "    v->data = nd;\n";
+        out_ << "    v->cap = ncap;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_vec_len(rime_vec* v) { return v ? v->len : 0; }\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_vec_capacity(rime_vec* v) { return v ? v->cap : 0; }\n";
+        out_ << "static inline RIME_UNUSED bool rime_vec_is_empty(rime_vec* v) { return !v || v->len == 0; }\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_push(rime_vec* v, const void* val) {\n";
+        out_ << "    if (!v) return;\n";
+        out_ << "    rime_vec_reserve(v, v->len + 1);\n";
+        out_ << "    memcpy(v->data + (size_t)(v->len * v->elem_size), val, (size_t)v->elem_size);\n";
+        out_ << "    v->len++;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_clear(rime_vec* v) { if (v) v->len = 0; }\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_free(rime_vec* v) { if (!v) return; free(v->data); free(v); }\n";
         out_ << "typedef struct rime_arena_chunk {\n";
         out_ << "    struct rime_arena_chunk* prev;\n";
         out_ << "    size_t cap;\n";
@@ -1106,6 +1137,18 @@ private:
                     case MirRvalueKind::StringAsStr:
                         out_ << "    " << lhs_s << " = rime_string_as_str(" << fmt_op(rv.a) << ");\n";
                         break;
+                    case MirRvalueKind::VecNew:
+                        out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::VecLen:
+                        out_ << "    " << lhs_s << " = rime_vec_len(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::VecCapacity:
+                        out_ << "    " << lhs_s << " = rime_vec_capacity(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::VecIsEmpty:
+                        out_ << "    " << lhs_s << " = rime_vec_is_empty(" << fmt_op(rv.a) << ");\n";
+                        break;
                 }
                 break;
             }
@@ -1209,6 +1252,15 @@ private:
                 break;
             case MirStmtKind::StringFree:
                 out_ << "    rime_string_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::VecPush:
+                out_ << "    { " << c_type(st.rhs.elem_type) << " _vv = " << fmt_op(st.rhs.b) << "; rime_vec_push(" << fmt_op(st.rhs.a) << ", &_vv); }\n";
+                break;
+            case MirStmtKind::VecClear:
+                out_ << "    rime_vec_clear(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::VecFree:
+                out_ << "    rime_vec_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::Nop:
                 break;

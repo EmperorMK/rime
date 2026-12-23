@@ -94,7 +94,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, String, Vec };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -218,6 +218,7 @@ private:
             case CleanupKind::Atomic: st.kind = MirStmtKind::AtomicFree; break;
             case CleanupKind::File: st.kind = MirStmtKind::FileFree; break;
             case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
+            case CleanupKind::Vec: st.kind = MirStmtKind::VecFree; break;
         }
         emit_stmt(std::move(st));
     }
@@ -1293,6 +1294,56 @@ private:
             const auto& fa = ast_.nodes[n.a];
             MirStmt st;
             st.kind = MirStmtKind::StringClear;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
+        if (rc.kind == CallKind::VecNew) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::VecNew;
+            rv.elem_type = rc.target_id;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Vec, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::VecLen || rc.kind == CallKind::VecCapacity ||
+            rc.kind == CallKind::VecIsEmpty) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::VecLen) ? MirRvalueKind::VecLen
+                      : (rc.kind == CallKind::VecCapacity) ? MirRvalueKind::VecCapacity
+                                                           : MirRvalueKind::VecIsEmpty;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::VecPush) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::VecPush;
+            st.rhs.elem_type = rc.target_id;
+            st.rhs.a = lower_expr(fa.a);
+            st.rhs.b = lower_expr(ast_.node_ids[n.list_start]);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
+        if (rc.kind == CallKind::VecClear) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::VecClear;
             st.op = lower_expr(fa.a);
             emit_stmt(std::move(st));
             return make_unit_const();

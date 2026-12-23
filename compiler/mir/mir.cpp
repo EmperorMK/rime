@@ -285,6 +285,28 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::VecNew:
+            os << "vec_new(";
+            write_op(os, rv.a, fn, sem);
+            os << ", elem=";
+            os << sem.type_name(rv.elem_type);
+            os << ")";
+            break;
+        case MirRvalueKind::VecLen:
+            os << "vec_len(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::VecCapacity:
+            os << "vec_capacity(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::VecIsEmpty:
+            os << "vec_is_empty(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
     }
 }
 
@@ -412,6 +434,21 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::StringFree:
                         os << "string_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::VecPush:
+                        os << "vec_push(";
+                        write_op(os, st.rhs.a, fn, sem);
+                        os << ", ";
+                        write_op(os, st.rhs.b, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::VecClear:
+                        os << "vec_clear(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::VecFree:
+                        os << "vec_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::Nop:
                         break;

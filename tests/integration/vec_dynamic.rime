@@ -1,0 +1,28 @@
+// Dynamic Vec handle: construction, push growth, len/capacity/is_empty, clear.
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    println(v.len())
+    println(v.capacity())
+    println(v.is_empty())
+
+    // Push grows past the initial capacity
+    var i: i64 = 0
+    while i < 10 {
+        v.push(i * i)
+        i = i + 1
+    }
+    println(v.len())
+    println(v.capacity() >= 10)
+    println(v.is_empty())
+
+    // Non-integer element types
+    let names = vec<str>(0)
+    names.push("alpha")
+    names.push("beta")
+    println(names.len())
+
+    v.clear()
+    println(v.len())
+    println(v.is_empty())
+    return 0
+}

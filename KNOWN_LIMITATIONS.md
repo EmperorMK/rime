@@ -11,8 +11,13 @@ Phase 9 in progress). Nothing here is claimed as implemented elsewhere.
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.
-- **No dynamic containers or slices:** no `Vec`, `Map`, arrays, or slices yet;
-  `str` plus the built-in growable `String` handle are the string types. `str`
+- **Dynamic containers are partial:** `Vec<T>` exists as a handle (`vec<T>(cap)`,
+  `.len()`, `.capacity()`, `.is_empty()`, `.push(val)`, `.clear()`), implemented on
+  the C99 backend only; the native x86-64 backend declines it and `rime build`/`run`
+  fall back to C99 (use the C path for Vec programs). Element destructors are not
+  run when a Vec is freed or cleared, so storing managing handles (`String`,
+  `File`, nested `Vec`) leaks. There is no `Map`, no fixed arrays, and no `Slice`
+  yet; `str` plus the built-in growable `String` handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until
   the next read on the same stream), `String.as_str()` (valid while the String

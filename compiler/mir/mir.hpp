@@ -139,6 +139,10 @@ enum class MirRvalueKind : uint8_t {
     StringLen,
     StringIsEmpty,
     StringAsStr,
+    VecNew,        // vec<T>(cap) -> Vec<T>
+    VecLen,        // v.len() -> i64
+    VecCapacity,   // v.capacity() -> i64
+    VecIsEmpty,    // v.is_empty() -> bool
 };
 
 struct MirFieldInit {
@@ -184,6 +188,9 @@ enum class MirStmtKind : uint8_t {
     StringPushChar,// s.push_char(c)
     StringClear,   // s.clear()
     StringFree,    // rime_string_free(local)
+    VecPush,       // v.push(val)
+    VecClear,      // v.clear()
+    VecFree,       // rime_vec_free(local)
     Nop,
 };
 

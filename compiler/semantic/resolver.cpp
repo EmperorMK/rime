@@ -278,6 +278,32 @@ TypeId Resolver::get_or_create_channel(TypeId elem) {
     return id;
 }
 
+TypeId Resolver::get_or_create_vec(TypeId elem) {
+    if (elem == 0 || elem >= sem_.types.size()) return 0;
+    std::string key = std::to_string(elem);
+    auto it = sem_.vec_cache.find(key);
+    if (it != sem_.vec_cache.end()) return it->second;
+
+    TypeId id = static_cast<TypeId>(sem_.types.size());
+    std::string disp = "Vec<" + sem_.type_name(elem) + ">";
+    sem_.types.push_back({TypeKind::Vec, disp, "rime_vec*", kInvalidId, elem, kInvalidId});
+    sem_.vec_cache[key] = id;
+    return id;
+}
+
+TypeId Resolver::get_or_create_slice(TypeId elem) {
+    if (elem == 0 || elem >= sem_.types.size()) return 0;
+    std::string key = std::to_string(elem);
+    auto it = sem_.slice_cache.find(key);
+    if (it != sem_.slice_cache.end()) return it->second;
+
+    TypeId id = static_cast<TypeId>(sem_.types.size());
+    std::string disp = "Slice<" + sem_.type_name(elem) + ">";
+    sem_.types.push_back({TypeKind::Slice, disp, "rime_slice*", kInvalidId, elem, kInvalidId});
+    sem_.slice_cache[key] = id;
+    return id;
+}
+
 NodeId Resolver::lookup_conc_scope(const std::string& name) const {
     for (auto it = conc_scopes_.rbegin(); it != conc_scopes_.rend(); ++it) {
         if (it->first == name) return it->second;
@@ -320,6 +346,20 @@ TypeId Resolver::resolve_type_ref(TypeRefId tid) {
             }
             sem_.uses_concurrency = true;
             return get_or_create_channel(args[0]);
+        }
+        if (name == "Vec") {
+            if (args.size() != 1) {
+                diags_.error("E0300", "Vec<T> expects exactly 1 type argument", tr.span);
+                return 0;
+            }
+            return get_or_create_vec(args[0]);
+        }
+        if (name == "Slice") {
+            if (args.size() != 1) {
+                diags_.error("E0300", "Slice<T> expects exactly 1 type argument", tr.span);
+                return 0;
+            }
+            return get_or_create_slice(args[0]);
         }
         auto git = sem_.gen_struct_by_name.find(name);
         if (git != sem_.gen_struct_by_name.end()) {
@@ -1389,6 +1429,38 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'", callee.name);
             return 0;
         }
+        // Check Vec<T> `.len()`, `.capacity()`, `.is_empty()`, `.push(val)`, `.clear()`
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::Vec) {
+            TypeId elem_t = sem_.types[obj_t].elem_type;
+            if (member == "len" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::VecLen, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "capacity" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::VecCapacity, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "is_empty" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::VecIsEmpty, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "push" && raw_args.size() == 1) {
+                check_expr(raw_args[0], elem_t);
+                cur_meta().calls[id] = {CallKind::VecPush, elem_t, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            if (member == "clear" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::VecClear, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', and '.clear()'", callee.name);
+            return 0;
+        }
         return check_method_call(id, callee.a, member, raw_args, n.span);
     }
 
@@ -1505,6 +1577,27 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {is_ok ? CallKind::ResultOk : CallKind::ResultErr, kInvalidId, 0, expected};
         cur_meta().node_types[id] = expected;
         return expected;
+    }
+
+    // Built-in container constructor: vec<T>(cap)
+    if (fname == "vec") {
+        TypeId elem_t = 0;
+        if (n.type_ref != kInvalidId && ast_.types[n.type_ref].args_len == 1) {
+            elem_t = resolve_type_ref(ast_.type_ids[ast_.types[n.type_ref].args_start]);
+        } else {
+            diags_.error("E0508", "cannot infer element type for 'vec'", n.span,
+                         "specify it explicitly as `vec<T>(capacity)`");
+            return 0;
+        }
+        if (raw_args.size() != 1) {
+            diags_.error("E0508", "'vec<T>(cap)' expects exactly 1 capacity argument", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.i64_type());
+        TypeId vt = get_or_create_vec(elem_t);
+        cur_meta().calls[id] = {CallKind::VecNew, elem_t, 0, vt};
+        cur_meta().node_types[id] = vt;
+        return vt;
     }
 
     // Built-in concurrency constructors: channel<T>(cap), atomic_i64(init)
