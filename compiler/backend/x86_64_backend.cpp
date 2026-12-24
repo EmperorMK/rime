@@ -2580,7 +2580,7 @@ private:
             LocalId best = kInvalidMirId;
             for (const MirLocal& loc : fn_.locals) {
                 if (local_reg_[loc.id] != -1) continue;
-                if (loc.is_param || loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                if (loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::I64 && k != TypeKind::U64 &&
                     k != TypeKind::Isize && k != TypeKind::Usize) continue;
@@ -2595,6 +2595,10 @@ private:
                 // promoting it burns a callee-saved register and its
                 // save/restore for a single access pair.
                 if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
+                // Parameters already arrive in argument registers; promoting
+                // one adds a callee-saved save/restore, so require real reuse.
+                if (loc.is_param && !loop_use[loc.id] &&
+                    reads[loc.id] < 3 && writes[loc.id] < 2) continue;
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
@@ -2606,11 +2610,15 @@ private:
             LocalId best = kInvalidMirId;
             for (const MirLocal& loc : fn_.locals) {
                 if (float_local_reg_[loc.id] != -1) continue;
-                if (loc.is_param || loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                if (loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::F32 && k != TypeKind::F64) continue;
                 if (cnt[loc.id] < 2) continue;
                 if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
+                // Float parameters are saved/restored around every call, so
+                // require the same real reuse as integer parameters.
+                if (loc.is_param && !loop_use[loc.id] &&
+                    reads[loc.id] < 3 && writes[loc.id] < 2) continue;
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
@@ -2737,13 +2745,20 @@ private:
             }
             if (is_float(k)) {
                 const char* sfx = (k == TypeKind::F32) ? "ss" : "sd";
+                const int freg = float_local_reg_[lid];
+                const std::string dst =
+                    freg != -1 ? std::string(kFloatPromRegs[freg]) : mem(slot_[lid]);
                 if (xreg < 8) {
-                    text_ << "    mov" << sfx << " %xmm" << xreg << ", " << mem(slot_[lid]) << "\n";
+                    text_ << "    mov" << sfx << " %xmm" << xreg << ", " << dst << "\n";
                     ++xreg;
                 } else {
                     int soff = 16 + static_cast<int>(stack_idx) * 8;
-                    text_ << "    mov" << sfx << " " << soff << "(%rbp), %xmm0\n";
-                    text_ << "    mov" << sfx << " %xmm0, " << mem(slot_[lid]) << "\n";
+                    if (freg != -1) {
+                        text_ << "    mov" << sfx << " " << soff << "(%rbp), " << dst << "\n";
+                    } else {
+                        text_ << "    mov" << sfx << " " << soff << "(%rbp), %xmm0\n";
+                        text_ << "    mov" << sfx << " %xmm0, " << dst << "\n";
+                    }
                     ++stack_idx;
                 }
                 continue;
@@ -2800,6 +2815,20 @@ private:
                         text_ << "    movq %rax, " << mem(halves[h]) << "\n";
                         ++stack_idx;
                     }
+                }
+                continue;
+            }
+            if (local_reg_[lid] != -1) {
+                // Promoted scalar parameter: initialize its callee-saved register
+                // directly instead of spilling it to the frame slot.
+                const std::string preg = kPromRegs[local_reg_[lid]];
+                if (reg < 6) {
+                    text_ << "    movq " << kArgRegs64[reg] << ", " << preg << "\n";
+                    ++reg;
+                } else {
+                    int soff = 16 + static_cast<int>(stack_idx) * 8;
+                    text_ << "    movq " << soff << "(%rbp), " << preg << "\n";
+                    ++stack_idx;
                 }
                 continue;
             }

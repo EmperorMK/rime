@@ -449,6 +449,67 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: scalar parameter promotion (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Promote hot scalar integer and float parameters.** `select_promotions` no
+  longer skips `loc.is_param` for 8-byte integer locals (`i64`, `u64`,
+  `isize`, `usize`) and float locals (`f32`, `f64`); inout, arena and
+  concurrency-scope parameters remain excluded. Because parameters already
+  arrive in argument registers, promotion requires real reuse: a parameter is
+  promoted only when it is used in a loop (`loop_use`) or has at least 3 reads
+  / 2 writes, in addition to the existing `cnt >= 2` and multi-block/loop
+  criteria.
+- **Prologue initialization.** Promoted integer parameters are loaded directly
+  from the SysV argument register (or from the stack argument slot for
+  parameters beyond the six integer registers) into their callee-saved
+  `%rbx`/`%r12`-`%r15` register instead of being spilled to the frame slot.
+  Promoted float parameters are copied from `%xmm0`-`%xmm7` (or the stack
+  argument slot) directly into their promoted `%xmm8`-`%xmm15` register, and
+  keep using the existing save/restore-around-calls mechanism.
+
+Example (`fib`): `movq %rdi, -8(%rbp); cmpq $2, -8(%rbp); ...
+  movq -8(%rbp), %rdi` becomes `movq %rdi, %rbx; cmpq $2, %rbx; ...
+  movq %rbx, %rdi`, with `%rbx` saved/restored in the prologue/epilogue.
+  Example (`primes`): the `is_prime` parameter stays in `%r12`, so the loop
+  bound `cmpq %r12, %r10` and the modulo `movq %r12, %r10` avoid stack loads.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, old native (`3f0644d`) and new native.
+
+Method: same harness with base `3f0644d`; 11 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.64 ms | 11.88 ms | 11.07 ms | 10.90 ms | 9.69 ms |
+| `primes` | 6.72 ms | 6.80 ms | 6.70 ms | 6.25 ms | 6.31 ms |
+| `collatz` | 261.63 ms | 329.34 ms | 337.41 ms | 305.52 ms | 309.27 ms |
+| `mandelbrot` | 9.87 ms | 21.00 ms | 19.73 ms | 18.75 ms | 19.02 ms |
+| `match_eval` | 0.92 ms | 4.63 ms | 4.06 ms | 4.09 ms | 3.54 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 101 runs per
+workload, medians):
+
+- `fib` 13.54 -> 13.31 ms (-1.7%), min 10.25 -> 9.92 ms
+- `primes` 7.60 -> 7.61 ms (+0.1%), min 6.71 -> 6.46 ms
+- `collatz` 310.24 -> 310.87 ms (+0.2%), min 288.11 -> 287.53 ms
+- `mandelbrot` 19.05 -> 19.12 ms (+0.4%), min 16.67 -> 17.34 ms
+- `match_eval` 5.43 -> 5.39 ms (-0.8%), min 3.82 -> 3.98 ms
+
+Honest conclusion: the repeatable win is small and concentrated in `fib`
+(-1.7% median, -3.2% min), where the `n` parameter is read in three places per
+recursive call; `primes` shows a slightly lower minimum (6.46 vs 6.71 ms) with
+a flat median, and the other workloads have no hot promoted parameter and stay
+within noise. The heuristic deliberately avoids promoting parameters used only
+twice (such as `acc` in `match_eval`'s `apply`), because the callee-saved
+save/restore would cost more than the removed loads. The native backend is
+still slower than the C99 -O3 path: most statements still round-trip through
+`%rax`/`%xmm0` and stack slots, and only 5 integer and 8 float locals or
+parameters can be promoted.
+
 ### Native backend: float constant pool and float copy elision (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
