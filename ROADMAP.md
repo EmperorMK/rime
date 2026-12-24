@@ -139,6 +139,8 @@ Remaining:
 
 Float constant pool and float copy-elision increment: `f32`/`f64` constants are emitted in `.rodata` and loaded with one `movss`/`movsd` rip-relative instruction instead of `movl`+`movd` / `movabsq`+`movq`, and `peephole_text` folds float load/binop/compare copies (`movs A,%xmm1; movs B,%xmm0; add/mul %xmm1,%xmm0` -> `movs A,%xmm0; add/mul B,%xmm0`; `sub/div` 4-line form -> `movs A,%xmm0; sub/div B,%xmm0`; `movaps %xmm0,%xmm1; movs C,%xmm0; ucomi %xmm0,%xmm1` -> `ucomi C,%xmm0`; extended collapse for stack/rip-relative sources), guarded by a conservative XMM liveness helper (`xmm_dead_from`). Pinned interleaved medians (101 alternating runs): `mandelbrot` -10.0%, `fib` -0.8%, `primes` +1.2%, `collatz` +0.4%, `match_eval` +0.6% (noise); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
 
+Scalar parameter promotion increment: hot 64-bit integer parameters (`i64`/`u64`/`isize`/`usize`) and float parameters (`f32`/`f64`) are now eligible for the existing callee-saved/`%xmm8`-`%xmm15` promotion when used in a loop or at least 3 reads / 2 writes, with the prologue initializing the promoted register directly from the argument register or stack argument slot. Pinned interleaved medians (101 alternating runs): `fib` -1.7%, `match_eval` -0.8%, `primes` +0.1%, `collatz` +0.2%, `mandelbrot` +0.4% (noise); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
+
 ---
 
 ## Session Handover (2026-12-23)
