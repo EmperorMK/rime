@@ -216,6 +216,69 @@ bool parse_movs_slot(const std::string& line, bool& is_store, std::string& reg,
     return true;
 }
 
+// Parses "    movsd <src>, %xmmN" / "    movss <src>, %xmmN" where <src> is an
+// xmm register, a stack slot or a rip-relative constant label.
+bool parse_movs_any(const std::string& line, std::string& dst, std::string& src,
+                     std::string& op) {
+    if (line.compare(0, 10, "    movsd ") == 0) op = "movsd";
+    else if (line.compare(0, 10, "    movss ") == 0) op = "movss";
+    else return false;
+    auto is_xmm = [](const std::string& r) {
+        if (r.compare(0, 4, "%xmm") != 0 || r.size() <= 4) return false;
+        for (size_t i = 4; i < r.size(); ++i)
+            if (r[i] < '0' || r[i] > '9') return false;
+        return true;
+    };
+    size_t comma = line.find(", ", 10);
+    if (comma == std::string::npos) return false;
+    src = line.substr(10, comma - 10);
+    dst = line.substr(comma + 2);
+    if (src.empty() || !is_xmm(dst)) return false;
+    long off = 0;
+    if (is_xmm(src) || parse_stack_slot(src, off)) return true;
+    return src.size() > 6 &&
+           src.compare(src.size() - 6, 6, "(%rip)") == 0;
+}
+
+// Parses a scalar float arithmetic line such as "    addsd %xmmA, %xmmB".
+bool parse_float_binop(const std::string& line, std::string& mn,
+                        std::string& src, std::string& dst) {
+    static const char* const kOps[] = {
+        "addss", "addsd", "mulss", "mulsd",
+        "subss", "subsd", "divss", "divsd"};
+    for (const char* cand : kOps) {
+        std::string prefix = std::string("    ") + cand + " ";
+        if (line.compare(0, prefix.size(), prefix) != 0) continue;
+        size_t comma = line.find(", ", prefix.size());
+        if (comma == std::string::npos) return false;
+        mn = cand;
+        src = line.substr(prefix.size(), comma - prefix.size());
+        dst = line.substr(comma + 2);
+        return !src.empty() && !dst.empty();
+    }
+    return false;
+}
+
+// Parses "    ucomiss <src>, <dst>" / "    ucomisd <src>, <dst>".
+bool parse_ucomi(const std::string& line, std::string& op,
+                  std::string& src, std::string& dst) {
+    std::string prefix;
+    if (line.compare(0, 12, "    ucomiss ") == 0) {
+        op = "ucomiss";
+        prefix = "    ucomiss ";
+    } else if (line.compare(0, 12, "    ucomisd ") == 0) {
+        op = "ucomisd";
+        prefix = "    ucomisd ";
+    } else {
+        return false;
+    }
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    src = line.substr(prefix.size(), comma - prefix.size());
+    dst = line.substr(comma + 2);
+    return !src.empty() && !dst.empty();
+}
+
 // Parses "    movl %reg32, off(%rbp)" / "    movl off(%rbp), %reg32".
 bool parse_movl_slot(const std::string& line, bool& is_store, std::string& reg, long& off) {
     const std::string prefix = "    movl ";
@@ -484,6 +547,62 @@ bool rax_dead_from(const std::vector<std::string>& lines, size_t from) {
             return true;
         if ((mn == "xorq" && src == "%rax" && dst == "%rax") ||
             (mn == "xorl" && src == "%eax" && dst == "%eax"))
+            return true;
+        return false;
+    }
+    return true;
+}
+
+// True when a line mentions the given xmm register as a whole register name
+// (so %xmm1 does not match %xmm10..%xmm15).
+bool mentions_xmm(const std::string& s, const std::string& reg) {
+    size_t pos = 0;
+    while ((pos = s.find(reg, pos)) != std::string::npos) {
+        size_t after = pos + reg.size();
+        if (after >= s.size() || s[after] < '0' || s[after] > '9') return true;
+        pos = after;
+    }
+    return false;
+}
+
+// Conservative forward liveness check for an xmm scratch register (%xmm0 or
+// %xmm1). Scans straight-line code from lines[from] until the register is
+// fully overwritten, a call clobbers it (xmm registers are caller-saved),
+// or a block boundary is reached. Any read first makes it live.
+bool xmm_dead_from(const std::vector<std::string>& lines, size_t from,
+                    const std::string& reg) {
+    for (size_t k = from; k < lines.size(); ++k) {
+        const std::string& raw = lines[k];
+        size_t p = raw.find_first_not_of(" \t");
+        if (p == std::string::npos) continue;
+        const std::string t = raw.substr(p);
+        if (t.back() == ':') {
+            if (t.compare(0, 5, ".Lret") == 0) return reg != "%xmm0";
+            return true;
+        }
+        if (t[0] == '.') return false;
+        size_t sp = t.find_first_of(" \t");
+        const std::string mn = sp == std::string::npos ? t : t.substr(0, sp);
+        const std::string rest =
+            sp == std::string::npos ? std::string() : t.substr(sp + 1);
+        if (mn == "call") return true;
+        if (mn == "jmp" || mn == "jmpq") {
+            if (rest.find(".Lret") != std::string::npos) return reg != "%xmm0";
+            return true;
+        }
+        if (mn == "ret" || mn == "retq" || mn == "leave")
+            return reg != "%xmm0";
+        if (!mn.empty() && mn[0] == 'j') return true;
+        if (!mentions_xmm(t, reg)) continue;
+        size_t comma = rest.rfind(", ");
+        if (comma == std::string::npos) return false;
+        const std::string src = rest.substr(0, comma);
+        const std::string dst = rest.substr(comma + 2);
+        if (dst == reg && !mentions_xmm(src, reg) &&
+            (mn == "movsd" || mn == "movss" || mn == "movaps" ||
+             mn == "movapd" || mn == "movq" || mn == "movd" ||
+             mn == "cvtsi2sdq" || mn == "cvtsi2ssq" ||
+             mn == "cvtsd2ss" || mn == "cvtss2sd"))
             return true;
         return false;
     }
@@ -973,14 +1092,92 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                     continue;
                 }
                 std::string op1, op2;
-                if (parse_movs_reg(line, d1, s1, op1) && d1 == "%xmm0" &&
+                if (parse_movs_any(line, d1, s1, op1) && d1 == "%xmm0" &&
                     lines[i + 1] == "    movaps %xmm0, %xmm1" &&
-                    parse_movs_reg(lines[i + 2], d2, s2, op2) && d2 == "%xmm0") {
+                    parse_movs_any(lines[i + 2], d2, s2, op2) && d2 == "%xmm0") {
                     next.push_back("    " + op1 + " " + s1 + ", %xmm1");
                     next.push_back(lines[i + 2]);
                     changed = true;
                     i += 2;
                     continue;
+                }
+            }
+
+            // Float binary op with both operands loaded: fold one copy.
+            //   movs A, %xmm1; movs B, %xmm0; add/mul %xmm1, %xmm0
+            //     -> movs A, %xmm0; add/mul B, %xmm0
+            if (i + 2 < lines.size()) {
+                std::string d1, s1, op1, d2, s2, op2, bop, bsrc, bdst;
+                if (parse_movs_any(line, d1, s1, op1) && d1 == "%xmm1" &&
+                    parse_movs_any(lines[i + 1], d2, s2, op2) &&
+                    d2 == "%xmm0" && op1 == op2 &&
+                    parse_float_binop(lines[i + 2], bop, bsrc, bdst) &&
+                    bsrc == "%xmm1" && bdst == "%xmm0" &&
+                    (bop == "addss" || bop == "addsd" ||
+                     bop == "mulss" || bop == "mulsd") &&
+                    bop.substr(3) == op1.substr(3) &&
+                    xmm_dead_from(lines, i + 3, "%xmm1")) {
+                    next.push_back("    " + op1 + " " + s1 + ", %xmm0");
+                    next.push_back("    " + bop + " " + s2 + ", %xmm0");
+                    changed = true;
+                    i += 2;
+                    continue;
+                }
+            }
+
+            //   movs A, %xmm1; movs B, %xmm0; sub/div %xmm0, %xmm1;
+            //   movaps %xmm1, %xmm0
+            //     -> movs A, %xmm0; sub/div B, %xmm0
+            if (i + 3 < lines.size()) {
+                std::string d1, s1, op1, d2, s2, op2, bop, bsrc, bdst;
+                if (parse_movs_any(line, d1, s1, op1) && d1 == "%xmm1" &&
+                    parse_movs_any(lines[i + 1], d2, s2, op2) &&
+                    d2 == "%xmm0" && op1 == op2 &&
+                    parse_float_binop(lines[i + 2], bop, bsrc, bdst) &&
+                    bsrc == "%xmm0" && bdst == "%xmm1" &&
+                    (bop == "subss" || bop == "subsd" ||
+                     bop == "divss" || bop == "divsd") &&
+                    bop.substr(3) == op1.substr(3) &&
+                    lines[i + 3] == "    movaps %xmm1, %xmm0" &&
+                    xmm_dead_from(lines, i + 4, "%xmm1")) {
+                    next.push_back("    " + op1 + " " + s1 + ", %xmm0");
+                    next.push_back("    " + bop + " " + s2 + ", %xmm0");
+                    changed = true;
+                    i += 3;
+                    continue;
+                }
+            }
+
+            // Float compare with the right operand loaded into %xmm0:
+            //   movaps %xmm0, %xmm1; movs C, %xmm0; ucomi %xmm0, %xmm1
+            //     -> ucomi C, %xmm0
+            //   movs A, %xmm1; movs C, %xmm0; ucomi %xmm0, %xmm1
+            //     -> movs A, %xmm1; ucomi C, %xmm1
+            if (i + 2 < lines.size()) {
+                std::string d1, s1, op1, d2, s2, op2, uop, usrc, udst;
+                if (parse_ucomi(lines[i + 2], uop, usrc, udst) &&
+                    usrc == "%xmm0" && udst == "%xmm1" &&
+                    parse_movs_any(lines[i + 1], d2, s2, op2) &&
+                    d2 == "%xmm0" &&
+                    ((op2 == "movss" && uop == "ucomiss") ||
+                     (op2 == "movsd" && uop == "ucomisd"))) {
+                    if (lines[i] == "    movaps %xmm0, %xmm1" &&
+                        xmm_dead_from(lines, i + 3, "%xmm0") &&
+                        xmm_dead_from(lines, i + 3, "%xmm1")) {
+                        next.push_back("    " + uop + " " + s2 + ", %xmm0");
+                        changed = true;
+                        i += 2;
+                        continue;
+                    }
+                    if (parse_movs_any(line, d1, s1, op1) && d1 == "%xmm1" &&
+                        op1 == op2 &&
+                        xmm_dead_from(lines, i + 3, "%xmm0")) {
+                        next.push_back(line);
+                        next.push_back("    " + uop + " " + s2 + ", %xmm1");
+                        changed = true;
+                        i += 2;
+                        continue;
+                    }
                 }
             }
 
@@ -2036,6 +2233,7 @@ public:
         const int max_attempts = static_cast<int>(promoted_.size() + promoted_floats_.size());
         for (int attempt = 0;; ++attempt) {
             promo_conflict_local_ = -1;
+            float_labels_.clear();
             const size_t text_mark = static_cast<size_t>(text_.tellp());
             const size_t rodata_mark = static_cast<size_t>(rodata_.tellp());
             const std::map<std::string, std::string> labels_mark = str_labels_;
@@ -3479,15 +3677,13 @@ private:
                     float f = static_cast<float>(c.float_val);
                     uint32_t bits = 0;
                     std::memcpy(&bits, &f, sizeof(bits));
-                    text_ << "    movl $" << bits << ", %eax\n";
-                    text_ << "    movd %eax, %xmm0\n";
+                    std::string lbl = float_label_for(true, bits);
+                    text_ << "    movss " << lbl << "(%rip), %xmm0\n";
                 } else {
                     uint64_t bits = 0;
                     std::memcpy(&bits, &c.float_val, sizeof(bits));
-                    std::ostringstream ss;
-                    ss << "0x" << std::hex << bits;
-                    text_ << "    movabsq $" << ss.str() << ", %rax\n";
-                    text_ << "    movq %rax, %xmm0\n";
+                    std::string lbl = float_label_for(false, bits);
+                    text_ << "    movsd " << lbl << "(%rip), %xmm0\n";
                 }
                 return true;
             }
@@ -4508,12 +4704,34 @@ private:
         return lbl;
     }
 
+    // Float constants live in .rodata and are loaded with one SSE load instead
+    // of materializing the bit pattern through a GPR.
+    std::string float_label_for(bool is_f32, uint64_t bits) {
+        std::ostringstream key;
+        key << (is_f32 ? "f32:" : "f64:") << std::hex << bits;
+        const std::string k = key.str();
+        auto it = float_labels_.find(k);
+        if (it != float_labels_.end()) return it->second;
+        std::string lbl = ".Lfconst" + std::to_string(str_counter_++);
+        float_labels_.emplace(k, lbl);
+        rodata_ << "    .p2align 3\n";
+        if (is_f32) {
+            rodata_ << lbl << ": .long " << bits << "\n";
+        } else {
+            std::ostringstream ss;
+            ss << "0x" << std::hex << bits;
+            rodata_ << lbl << ": .quad " << ss.str() << "\n";
+        }
+        return lbl;
+    }
+
     const MirFn& fn_;
     const SemanticInfo& sem_;
     Layouts& layouts_;
     std::ostringstream& text_;
     std::ostringstream& rodata_;
     std::map<std::string, std::string>& str_labels_;
+    std::map<std::string, std::string> float_labels_;
     size_t& str_counter_;
     size_t& local_label_;
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
