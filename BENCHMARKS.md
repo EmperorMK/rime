@@ -214,8 +214,9 @@ MIR + codegen (`--emit-asm`) 3.35 ms, `gcc out.s -o bin` 24.34 ms, `as` + `ld`
 Honest conclusion: the native path roughly halves end-to-end build time for a
 small program; the remaining cost is the assembler/linker (`ld` alone ~20 ms).
 The native backend is correctness-first stack-slot codegen (no register
-allocator), so its generated code is not yet benchmarked for runtime speed
-against gcc -O3 output; the C backend remains the runtime-performance default.
+allocator), so its generated code is slower at runtime than gcc -O3 output
+(see the `--native` runtime tables below); the C backend remains the
+runtime-performance default.
 
 ### Five benchmark workloads: `--native` vs C99 path (2026-12-22)
 
@@ -238,6 +239,46 @@ Honest conclusion: `--native` builds are roughly 1.8-3.3x faster and stable at
 the native backend still uses stack slots for every local and has no register
 allocator or constant folding; it remains an opt-in fast-build path, not a
 performance default.
+
+### Native backend peephole and immediate-operand optimizations (2026-12-24)
+
+One optimization increment in `compiler/backend/x86_64_backend.cpp`:
+
+- Integer and enum constants that fit in a signed 32-bit immediate emit
+  `movq $imm, %reg` instead of `movabsq $imm, %reg` (same 64-bit value).
+- Binary rvalues and compound assignments with a constant integer right operand
+  use immediate forms (`addq $imm`, `subq $imm`, `imulq $imm`, `andq $imm`,
+  `orq $imm`, `xorq $imm`, `cmpq $imm`); commutative operators also accept a
+  constant left operand by evaluating the right operand first.
+- `peephole_text` runs to a fixed point over adjacent lines only: small
+  `movabsq` -> `movq`; fallthrough `jmp .Lx` directly before `.Lx:` removed;
+  `jCC L1; jmp L2; L1:` -> `j!CC L2`; store/reload forwarding for 64-bit,
+  byte and scalar float stack slots (the store is also dropped when the slot has
+  no other reference); duplicate load elimination for `x op x`; duplicate
+  zero-extension of `%al`.
+
+Method: the pre-change compiler was built from commit `04983cf` (`rime_old`) and
+the post-change compiler from the working tree (`rime_new`). Each workload was
+built with `rime build benchmarks/programs/<w>.rime --release [--native] -o <bin>`
+and the produced binary timed 9 times (wall clock, median and min). Container:
+Debian 13, 2-CPU cgroup, AMD EPYC 9655P, gcc 14.2.0. Indicative only (not
+bare-metal). Outputs were identical between the C99 path, the old native backend
+and the new native backend for all five workloads.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.01 ms | 15.64 ms | 13.44 ms | 13.63 ms | 12.55 ms |
+| `primes` | 6.14 ms | 8.14 ms | 6.92 ms | 6.78 ms | 6.42 ms |
+| `collatz` | 242.95 ms | 495.50 ms | 346.66 ms | 445.77 ms | 327.58 ms |
+| `mandelbrot` | 8.36 ms | 44.46 ms | 23.65 ms | 43.10 ms | 23.27 ms |
+| `match_eval` | 0.59 ms | 13.58 ms | 10.80 ms | 12.46 ms | 10.25 ms |
+
+Honest conclusion: this increment reduces native runtime by 14% (`fib`), 15%
+(`primes`), 30% (`collatz`), 47% (`mandelbrot`) and 21% (`match_eval`). The
+native backend is still 1.1-3.4x slower than the C99 `-O3` path on four of the
+five workloads (and ~18x on `match_eval`) because locals and temporaries still
+live in stack slots with no register allocator; it remains an opt-in fast-build
+path, not the runtime-performance default.
 
 The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
