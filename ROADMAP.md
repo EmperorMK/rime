@@ -141,6 +141,8 @@ Float constant pool and float copy-elision increment: `f32`/`f64` constants are 
 
 Scalar parameter promotion increment: hot 64-bit integer parameters (`i64`/`u64`/`isize`/`usize`) and float parameters (`f32`/`f64`) are now eligible for the existing callee-saved/`%xmm8`-`%xmm15` promotion when used in a loop or at least 3 reads / 2 writes, with the prologue initializing the promoted register directly from the argument register or stack argument slot. Pinned interleaved medians (101 alternating runs): `fib` -1.7%, `match_eval` -0.8%, `primes` +0.1%, `collatz` +0.2%, `mandelbrot` +0.4% (noise); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
 
+Call-result promotion fix: scalar call-result stores now use the promotion-aware slot accessor, so call-result temporaries are no longer force-demoted; `match_eval` main promotes `_4`/`_6` to `%r13`/`%r14` and `collatz` main promotes `_4` to `%r14`, removing stack round-trips in both hot loops. Pinned interleaved medians (201 alternating runs): `match_eval` -1.5%, `fib` -1.5%, `primes` -0.1%, `collatz` +0.1%, `mandelbrot` +0.2% (all within noise; `fib`/`primes`/`mandelbrot` binaries identical before and after); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
+
 ---
 
 ## Session Handover (2026-12-23)

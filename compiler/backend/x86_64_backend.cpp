@@ -4708,9 +4708,9 @@ private:
                             }
                         }
                     } else {
-                        text_ << "    movq %rax, " << mem(slot_[t.call_dest.local]) << "\n";
+                        text_ << "    movq %rax, " << mem_at(slot_[t.call_dest.local], false) << "\n";
                         if (rk == TypeKind::Str)
-                            text_ << "    movq %rdx, " << mem(slot_[t.call_dest.local] + 8) << "\n";
+                            text_ << "    movq %rdx, " << mem_at(slot_[t.call_dest.local] + 8, false) << "\n";
                     }
                 }
                 if (t.target != kInvalidMirId) text_ << "    jmp " << bb_label(t.target) << "\n";
