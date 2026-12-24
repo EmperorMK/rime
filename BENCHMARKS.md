@@ -280,6 +280,36 @@ five workloads (and ~18x on `match_eval`) because locals and temporaries still
 live in stack slots with no register allocator; it remains an opt-in fast-build
 path, not the runtime-performance default.
 
+### Native backend: promotion only for cross-block or loop locals (2026-12-24)
+
+`select_promotions` in `compiler/backend/x86_64_backend.cpp` previously promoted
+any integer local with at least 2 references into a callee-saved register
+(`%rbx`, `%r12`-`%r15`, max 5). That included single-block temporaries that
+are written and read once, where the store/reload peephole already removes the
+load: promoting them only added a callee-saved save/restore per call and left
+dead stores in every function with temporaries. It now promotes a local only if
+it is referenced in at least two basic blocks, or referenced from a basic block
+inside a CFG cycle (loop).
+
+Method: same harness as above; the pre-change compiler was built from commit
+`87b475d`, the post-change compiler from the working tree; 11 runs per workload,
+medians and min; outputs identical across the C99 path, before and after for all
+five workloads.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 3.91 ms | 14.59 ms | 11.07 ms | 12.86 ms | 10.53 ms |
+| `primes` | 6.16 ms | 6.57 ms | 6.60 ms | 6.08 ms | 6.19 ms |
+| `collatz` | 235.19 ms | 346.52 ms | 354.64 ms | 326.58 ms | 324.57 ms |
+| `mandelbrot` | 7.99 ms | 23.49 ms | 23.25 ms | 21.82 ms | 22.53 ms |
+| `match_eval` | 0.79 ms | 10.58 ms | 11.70 ms | 10.34 ms | 10.04 ms |
+
+Honest conclusion: `fib` improves by 24% (recursion no longer pays three
+callee-saved saves/restores and dead stores per call); the other four workloads
+are unchanged within noise because the loop and cross-block locals they use were
+already promoted. Remaining gaps are still dominated by stack-slot locals
+(especially `f64` locals, which are never promoted) and temporary copies.
+
 The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
 the same output as the g++-built compiler on all 14 integration programs.
