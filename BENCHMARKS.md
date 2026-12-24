@@ -449,6 +449,57 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: promotion-aware call-result stores (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Scalar call-result stores use `mem_at`.** The `MirTermKind::Call` scalar
+  return path now stores `%rax` (and `%rdx` for `str`) through
+  `mem_at(slot_[t.call_dest.local], false)` instead of raw `mem()`. Raw `mem()`
+  called `note_conflict()` and forced the destination local to be demoted on
+  retry, so a local written by a call could never be promoted. Aggregates and
+  hidden return buffers keep the existing direct slot path.
+- **Effect.** Call-result temporaries that already pass the promotion criteria
+  are now promoted: in `match_eval`'s `main`, `_4` and `_6` move from stack
+  slots to `%r13`/`%r14` (2 stores and 4 reloads removed per loop iteration);
+  in `collatz`'s `main`, `_4` moves to `%r14` (1 store and 2 reloads removed
+  per loop iteration). Assembly for `fib`, `primes` and `mandelbrot` is
+  byte-identical before and after (0 changed lines); `collatz` has 11 changed
+  lines and `match_eval` 18.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, old native (`80392b6`) and new native.
+
+Method: same harness with base `80392b6`; 11 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 6.68 ms | 13.03 ms | 12.03 ms | 10.40 ms | 10.93 ms |
+| `primes` | 7.88 ms | 7.37 ms | 7.00 ms | 6.68 ms | 6.52 ms |
+| `collatz` | 255.75 ms | 331.68 ms | 343.27 ms | 315.80 ms | 332.43 ms |
+| `mandelbrot` | 8.47 ms | 19.01 ms | 20.21 ms | 18.12 ms | 19.20 ms |
+| `match_eval` | 0.94 ms | 5.15 ms | 6.54 ms | 4.03 ms | 5.34 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians):
+
+- `fib` 16.37 -> 16.12 ms (-1.5%), min 9.96 -> 11.13 ms (identical binaries: noise)
+- `primes` 8.37 -> 8.36 ms (-0.1%), min 6.52 -> 6.92 ms (identical binaries: noise)
+- `collatz` 315.72 -> 316.12 ms (+0.1%), min 274.70 -> 280.92 ms
+- `mandelbrot` 21.03 -> 21.08 ms (+0.2%), min 18.49 -> 18.68 ms (identical binaries: noise)
+- `match_eval` 7.42 -> 7.31 ms (-1.5%), min 4.75 -> 4.75 ms
+
+Honest conclusion: all timing differences are within container noise (the
+unchanged `fib`, `primes` and `mandelbrot` binaries alone show -1.5% to +0.2%
+swings, and the 11-run harness shows larger swings). The change is kept because
+it strictly removes memory operations from the generated hot loops for
+`match_eval` and `collatz`, leaves every other benchmark's assembly unchanged,
+and preserves all outputs. A 101-run pinned trial showed `match_eval` +7.3% and
+`fib` +5.4% (the latter with an identical binary), which disappeared in the
+201-run trial, confirming the container noise is larger than the expected gain.
+
 ### Native backend: scalar parameter promotion (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
