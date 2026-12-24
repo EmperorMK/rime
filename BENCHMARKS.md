@@ -449,6 +449,73 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: small-leaf inlining at MIR level (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **New native-only pass `inline_small_leaf_calls`** runs at the top of
+  `X86_64Backend::emit_mir` on a private copy of the `MirProgram` (the C99
+  path and the driver-visible MIR are untouched; the rewritten copy is
+  re-checked with `verify_mir` and discarded on any failure, falling back to
+  ordinary calls).
+- **Eligibility (conservative):** non-extern callee; leaf body (terminators
+  only `Goto`/`Branch`/`Return`; no `Call`, `None` or `Unreachable`); all
+  blocks alive; statements limited to `Assign`, `CompoundAssign`, `Print`,
+  `Nop` with side-effect-free rvalues (`Use`, `Binary`, `Unary`, `Cast`,
+  `VariantCtor`, `OptionSome`, `ResultOk`, `ResultErr`, `OptionIsSome`,
+  `ResultIsOk`, `EnumTag`); no `AddrOf` operands; scalar integer/bool/char
+  return type (via `is_integer`) and a bare-local `call_dest`; no inout, arena
+  or concurrency-scope locals; callee != caller; at most 48 statements, 12
+  blocks per callee and 4 inlined sites per caller.
+- **Transform:** the callee's locals and blocks are cloned into the caller
+  under fresh ids (cloned locals are never parameters, so the prologue does
+  not initialize them); each call site gets its own fresh clone; parameters
+  are bound by `Assign` copies of the call arguments appended to the
+  call-site block; each `return v` becomes `dest = v; goto <call
+  continuation>`; the `Call` terminator becomes `Goto(cloned entry)`. The
+  callee's own body stays emitted for other callers and spawns.
+
+Effect: `match_eval` loses all 3 `rm_fn_apply` calls (1096 -> 1153 emitted
+instructions, since `apply`'s body is now inlined at 3 sites), `collatz` loses
+its `rm_fn_steps` call (1098 -> 1126 instructions), and `primes` loses its
+`rm_fn_is_prime` call (1083 -> 1109 instructions). `fib` (recursive, not a
+leaf) and `mandelbrot` are byte-identical (0 diff lines).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, previous native (`3acf8c8`) and new native.
+
+Method: same harness with base `3acf8c8`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.87 ms | 11.29 ms | 12.53 ms | 9.53 ms | 9.99 ms |
+| `primes` | 6.51 ms | 7.07 ms | 6.82 ms | 6.19 ms | 6.39 ms |
+| `collatz` | 246.20 ms | 302.68 ms | 304.17 ms | 274.96 ms | 278.15 ms |
+| `mandelbrot` | 9.36 ms | 17.37 ms | 17.38 ms | 16.65 ms | 16.44 ms |
+| `match_eval` | 1.10 ms | 5.04 ms | 4.23 ms | 3.39 ms | 2.74 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `match_eval` 6.24 -> 4.96 ms (-20.5%) and 5.35 -> 4.06 ms (-24.1%); min
+  4.24 -> 3.06 ms and 3.72 -> 2.75 ms
+- `collatz` 291.30 -> 294.93 ms (+1.2%) and 287.29 -> 287.37 ms (+0.0%); min
+  261.84 -> 255.74 ms and 262.22 -> 259.71 ms
+- `primes` 7.69 -> 7.64 ms (-0.8%) and 8.43 -> 8.48 ms (+0.6%)
+- `fib` 15.16 -> 14.87 ms (-1.9%) and 15.55 -> 15.44 ms (-0.7%) (identical
+  binaries: noise)
+- `mandelbrot` 20.26 -> 20.21 ms (-0.2%) and 18.18 -> 18.28 ms (+0.6%)
+  (identical binaries: noise)
+
+Honest conclusion: the repeatable win is `match_eval`, about -20% to -24%,
+consistent with removing three calls per loop iteration. `collatz` is neutral
+(median within +-1.2%, min improved 1-2%) despite the inlined `steps` call;
+`primes` is within noise. The native backend remains slower than the C99 -O3
+path (`match_eval` still ~4x), and `fib` is unaffected because its recursion
+keeps it out of leaf inlining.
+
 ### Native backend: power-of-two div/mod strength reduction (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
