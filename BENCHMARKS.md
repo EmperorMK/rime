@@ -371,6 +371,84 @@ The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
 the same output as the g++-built compiler on all 14 integration programs.
 
+### Native backend: enum tag immediates, 32-bit forwarding, dead stack stores, promotion refinement, enum aliases and branch folding (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp` and `compiler/mir/opt.cpp`:
+
+- **Enum tag immediates.** `const_imm` in the Binary rvalue path now also
+  accepts `MirConstKind::EnumUnitTag` (resolving the tag through
+  `sem_.enums[c.enum_idx].variants[c.variant_idx].tag`), so comparisons like
+  `_4 == Op.Lit` emit `cmpq $0, %rax` instead of materializing the tag in
+  `%rax` and comparing through `%r10`.
+- **32-bit store/reload forwarding.** `peephole_text` now parses `movl` slot
+  stores/loads and `movslq` loads (new helpers `parse_movl_slot`,
+  `parse_movslq`, `reg32_to_64`). `movl %eax, off(%rbp); movslq off(%rbp), %rax`
+  becomes `movslq %eax, %rax` (the store is dropped when the slot has exactly
+  those two references), and `movl off(%rbp), %eax; movslq %eax, %rax` becomes
+  `movslq off(%rbp), %rax`.
+- **Per-function dead stack-store elimination.** After the per-function
+  peephole, `eliminate_dead_stack_stores` removes pure stores whose byte range
+  is never read anywhere in the same function (e.g. stores left dead after
+  forwarding, dead boolean temporaries, and stores to call-argument temporaries
+  passed in registers). It runs on each function's own emitted slice from
+  `FnEmitter::emit()` because stack offsets repeat across functions. It is
+  width- and range-aware so overlapping struct-field accesses keep their
+  stores, and it is disabled for any function containing an address-taking
+  instruction on a frame slot (`leaq ...(%rbp)`), since the pointer may
+  escape.
+- **Integer promotion refinement.** `select_promotions` now counts reads and
+  writes separately; integer (callee-saved `%rbx`, `%r12`-`%r15`) promotions
+  additionally require at least two reads or two writes. Single-write/
+  single-read loop temporaries no longer consume a callee-saved register or
+  its save/restore. Float promotions (`%xmm8`-`%xmm15`) are unchanged.
+- **Enum move-alias propagation (MIR).** New
+  `propagate_enum_move_alias_once` in `compiler/mir/opt.cpp`: for
+  `_2 = move _0(op)` where the type is an enum without `Drop`, the source is
+  never written or address-taken, and the definition dominates all reads, all
+  reads of `_2` (including projected reads like `_2.v_Lit`) are rewritten to
+  `_0` and the copy becomes a Nop.
+- **Branch folding.** `peephole_text` folds
+  `cmp/test flags; setCC %al; movzbq %al, %rax; testq %rax, %rax; jne L`
+  into `cmp/test flags; jCC L` (`je L` becomes `j!CC L`). `setcc` and
+  `movzbq` do not modify flags, and `%rax` is scratch across MIR statements.
+
+Method: same harness; the pre-change compiler was built from commit `e2bb207`,
+the post-change compiler from the working tree; 11 runs per workload, medians
+and min; outputs identical across the C99 path, old native and new native for
+all five workloads. All five workloads now emit different assembly (changed
+lines vs base: `fib` 7, `primes` 28, `collatz` 39, `mandelbrot` 20,
+`match_eval` 55). Only `match_eval` changed at the MIR level (9 diff lines:
+the `_2 = move _0(op)` copy is gone); the other four have identical release MIR.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.36 ms | 11.85 ms | 12.87 ms | 9.70 ms | 11.43 ms |
+| `primes` | 8.11 ms | 8.46 ms | 7.81 ms | 7.83 ms | 6.86 ms |
+| `collatz` | 247.99 ms | 374.75 ms | 307.20 ms | 328.81 ms | 284.11 ms |
+| `mandelbrot` | 8.51 ms | 21.27 ms | 22.60 ms | 19.06 ms | 19.78 ms |
+| `match_eval` | 0.82 ms | 11.23 ms | 10.18 ms | 9.96 ms | 9.63 ms |
+
+Interleaved CPU-pinned check (`taskset -c 0`, alternating old/new, medians):
+
+- 51 alternating runs: `fib` 13.97 -> 14.21 ms (+1.7%), `primes` 8.71 -> 8.26 ms
+  (-5.2%), `collatz` 370.66 -> 315.80 ms (-14.8%), `mandelbrot` 22.75 -> 22.45 ms
+  (-1.3%), `match_eval` 12.61 -> 11.23 ms (-10.9%).
+- 101 alternating runs: `fib` 14.75 -> 13.89 ms (-5.8%), `primes` 7.90 -> 7.51 ms
+  (-5.0%), `mandelbrot` 21.28 -> 21.62 ms (+1.6%), `match_eval` 11.46 -> 10.22 ms
+  (-10.8%).
+
+Honest conclusion: the clearest, repeatable gains are `match_eval` (about
+-11%, from removing the per-call enum copy, 32-bit store/reload round-trips,
+dead bool stores and folding the tag comparisons into direct branches),
+`collatz` (about -15%, from dropping three single-use callee-saved promotions
+plus the dead bool store and folding the loop branches) and `primes` (about
+-5%, from dropping two single-use promotions and folding comparison branches).
+`fib` and `mandelbrot` are within run-to-run noise despite strictly fewer
+instructions (the harness medians for short runs are noisy; the pinned 51-run
+`mandelbrot` delta is +1.3% and the 101-run delta is -1.3%). The native backend
+remains slower than the C99 -O3 path because statements still round-trip through
+`%rax`/`%xmm0` and stack slots.
+
 ### Shared cross-project binary cache (2026-12-22)
 
 Content-addressed binary cache shared across all projects

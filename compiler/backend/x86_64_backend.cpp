@@ -216,6 +216,80 @@ bool parse_movs_slot(const std::string& line, bool& is_store, std::string& reg,
     return true;
 }
 
+// Parses "    movl %reg32, off(%rbp)" / "    movl off(%rbp), %reg32".
+bool parse_movl_slot(const std::string& line, bool& is_store, std::string& reg, long& off) {
+    const std::string prefix = "    movl ";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    auto is_reg32 = [](const std::string& r) {
+        if (r.size() < 2 || r[0] != '%') return false;
+        for (size_t i = 1; i < r.size(); ++i)
+            if (!((r[i] >= 'a' && r[i] <= 'z') || (r[i] >= '0' && r[i] <= '9'))) return false;
+        return true;
+    };
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    std::string lhs = line.substr(prefix.size(), comma - prefix.size());
+    std::string rhs = line.substr(comma + 2);
+    if (is_reg32(lhs)) {
+        if (!parse_stack_slot(rhs, off)) return false;
+        reg = lhs;
+        is_store = true;
+        return true;
+    }
+    if (!is_reg32(rhs)) return false;
+    if (!parse_stack_slot(lhs, off)) return false;
+    reg = rhs;
+    is_store = false;
+    return true;
+}
+
+// Parses "    movslq %reg32, %reg64" or "    movslq off(%rbp), %reg64".
+bool parse_movslq(const std::string& line, bool& from_slot, std::string& src,
+                   long& off, std::string& dst) {
+    const std::string prefix = "    movslq ";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    std::string lhs = line.substr(prefix.size(), comma - prefix.size());
+    dst = line.substr(comma + 2);
+    if (dst.empty() || dst[0] != '%') return false;
+    if (parse_stack_slot(lhs, off)) {
+        from_slot = true;
+        return true;
+    }
+    if (lhs.size() < 2 || lhs[0] != '%') return false;
+    src = lhs;
+    from_slot = false;
+    return true;
+}
+
+// Maps a 32-bit general register name ("%eax", "%r12d", ...) to its 64-bit name.
+bool reg32_to_64(const std::string& r32, std::string& r64) {
+    static const char* const kMap[][2] = {
+        {"%eax", "%rax"}, {"%ecx", "%rcx"}, {"%edx", "%rdx"}, {"%ebx", "%rbx"},
+        {"%esi", "%rsi"}, {"%edi", "%rdi"}, {"%ebp", "%rbp"}, {"%esp", "%rsp"},
+        {"%r8d", "%r8"},  {"%r9d", "%r9"},  {"%r10d", "%r10"}, {"%r11d", "%r11"},
+        {"%r12d", "%r12"}, {"%r13d", "%r13"}, {"%r14d", "%r14"}, {"%r15d", "%r15"},
+    };
+    for (const auto& pair : kMap) {
+        if (r32 == pair[0]) { r64 = pair[1]; return true; }
+    }
+    return false;
+}
+
+// Parses "    set<cc> %al" (sets the low byte of %rax without touching flags).
+bool parse_setcc_al(const std::string& line, std::string& cc) {
+    const std::string prefix = "    set";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t sp = line.find(' ', prefix.size());
+    if (sp == std::string::npos) return false;
+    cc = line.substr(prefix.size(), sp - prefix.size());
+    if (cc.empty() || line.substr(sp) != " %al") return false;
+    for (char ch : cc)
+        if (ch < 'a' || ch > 'z') return false;
+    return true;
+}
+
 // Parses "    j<cc> <target>" where cc is a conditional jump suffix.
 bool parse_jcc_line(const std::string& line, std::string& cc, std::string& target) {
     const std::string prefix = "    j";
@@ -329,6 +403,42 @@ std::string peephole_text(const std::string& in) {
                 }
             }
 
+            // Materialized bool compared by a branch:
+            //   cmp/test flags; setCC %al; movzbq %al, %rax;
+            //   testq %rax, %rax; jne L
+            // -> cmp/test flags; jCC L   (je L -> j!CC L)
+            // setcc and movzbq do not touch flags, so the cmp/test flags are
+            // still live; %rax is scratch across MIR statements.
+            if (i + 4 < lines.size()) {
+                const bool flags =
+                    lines[i].compare(0, 9, "    cmpq ") == 0 ||
+                    lines[i].compare(0, 9, "    cmpl ") == 0 ||
+                    lines[i].compare(0, 10, "    testq ") == 0 ||
+                    lines[i].compare(0, 10, "    testl ") == 0;
+                std::string cc, jcc, target;
+                if (flags && parse_setcc_al(lines[i + 1], cc) &&
+                    (lines[i + 2] == "    movzbq %al, %rax" ||
+                     lines[i + 2] == "    movzbl %al, %eax") &&
+                    (lines[i + 3] == "    testq %rax, %rax" ||
+                     lines[i + 3] == "    testl %eax, %eax") &&
+                    parse_jcc_line(lines[i + 4], jcc, target) &&
+                    (jcc == "e" || jcc == "ne")) {
+                    std::string want;
+                    if (jcc == "ne") {
+                        want = cc;
+                    } else if (!invert_jcc(cc, want)) {
+                        want.clear();
+                    }
+                    if (!want.empty()) {
+                        next.push_back(lines[i]);
+                        next.push_back("    j" + want + " " + target);
+                        changed = true;
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+
             // Store followed by reload of the same slot: forward the stored
             // value through the register instead of reloading from memory.
             if (i + 1 < lines.size()) {
@@ -378,6 +488,30 @@ std::string peephole_text(const std::string& in) {
                         next.push_back(line);
                         next.push_back("    movaps " + xs_reg + ", " + ys_reg);
                     }
+                    changed = true;
+                    ++i;
+                    continue;
+                }
+                // 32-bit store followed by sign-extending reload:
+                //   movl %eax, off(%rbp); movslq off(%rbp), %rax -> movslq %eax, %rax
+                bool l_store = false, s_from_slot = false;
+                std::string l_reg, s_src, s_dst;
+                long l_off = 0, s_off = 0;
+                if (parse_movl_slot(line, l_store, l_reg, l_off) && l_store &&
+                    parse_movslq(lines[i + 1], s_from_slot, s_src, s_off, s_dst) &&
+                    s_from_slot && l_off == s_off && reg32_to_64(l_reg, s_src)) {
+                    if (count_slot_uses(in, l_off) != 2) next.push_back(line);
+                    next.push_back("    movslq " + l_reg + ", " + s_dst);
+                    changed = true;
+                    ++i;
+                    continue;
+                }
+                // 32-bit load followed by sign-extension of the same register:
+                //   movl off(%rbp), %eax; movslq %eax, %rax -> movslq off(%rbp), %rax
+                if (parse_movl_slot(line, l_store, l_reg, l_off) && !l_store &&
+                    parse_movslq(lines[i + 1], s_from_slot, s_src, s_off, s_dst) &&
+                    !s_from_slot && l_reg == s_src) {
+                    next.push_back("    movslq " + std::to_string(l_off) + "(%rbp), " + s_dst);
                     changed = true;
                     ++i;
                     continue;
@@ -515,6 +649,185 @@ std::string peephole_text(const std::string& in) {
         if (i + 1 < lines.size() || trailing_nl) out += '\n';
     }
     return out;
+}
+
+// Splits assembly text into lines, preserving a trailing newline flag.
+std::vector<std::string> split_asm_lines(const std::string& in, bool& trailing_nl) {
+    std::vector<std::string> lines;
+    trailing_nl = !in.empty() && in.back() == '\n';
+    size_t start = 0;
+    while (start < in.size()) {
+        size_t nl = in.find('\n', start);
+        if (nl == std::string::npos) {
+            lines.push_back(in.substr(start));
+            break;
+        }
+        lines.push_back(in.substr(start, nl - start));
+        start = nl + 1;
+    }
+    return lines;
+}
+
+std::string join_asm_lines(const std::vector<std::string>& lines, bool trailing_nl) {
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out += lines[i];
+        if (i + 1 < lines.size() || trailing_nl) out += '\n';
+    }
+    return out;
+}
+
+// Collects every `<off>(%rbp)` stack slot referenced in one instruction line.
+void collect_stack_slots(const std::string& line, std::vector<long>& out) {
+    const std::string suffix = "(%rbp)";
+    size_t pos = 0;
+    while ((pos = line.find(suffix, pos)) != std::string::npos) {
+        size_t end = pos;
+        size_t begin = end;
+        while (begin > 0 && line[begin - 1] >= '0' && line[begin - 1] <= '9') --begin;
+        if (begin < end && begin > 0 &&
+            (line[begin - 1] == '-' || line[begin - 1] == '+')) --begin;
+        if (begin == end) {
+            pos = end + suffix.size();
+            continue;
+        }
+        long v = 0;
+        bool neg = false;
+        size_t j = begin;
+        if (line[j] == '-' || line[j] == '+') { neg = line[j] == '-'; ++j; }
+        for (; j < end; ++j) v = v * 10 + (line[j] - '0');
+        out.push_back(neg ? -v : v);
+        pos = end + suffix.size();
+    }
+}
+
+enum class StackRefKind { None, Store, Read, Unsupported };
+
+// Classifies one assembly line's stack-slot reference. Unsupported lines
+// (address-taking, unknown mnemonics) make the caller disable the pass for
+// that function rather than risk removing a live store.
+StackRefKind classify_stack_line(const std::string& line, long& off, int& width) {
+    std::vector<long> slots;
+    collect_stack_slots(line, slots);
+    if (slots.empty()) return StackRefKind::None;
+    if (slots.size() != 1) return StackRefKind::Unsupported;
+    off = slots[0];
+    // Positive offsets are incoming/outgoing call stack arguments, not frame
+    // slots; never treat them as removable stores.
+    if (off >= 0) {
+        width = 8;
+        return StackRefKind::Read;
+    }
+    size_t p = line.find_first_not_of(' ');
+    if (p == std::string::npos) return StackRefKind::Unsupported;
+    size_t e = line.find(' ', p);
+    std::string mnem = line.substr(p, e == std::string::npos ? std::string::npos : e - p);
+    int w = 0;
+    bool is_mov = false;
+    if (mnem == "movb" || mnem == "movw" || mnem == "movl" || mnem == "movq" ||
+        mnem == "movss" || mnem == "movsd") {
+        is_mov = true;
+        if (mnem == "movb") w = 1;
+        else if (mnem == "movw") w = 2;
+        else if (mnem == "movl" || mnem == "movss") w = 4;
+        else w = 8;
+    } else if (mnem == "movsbq" || mnem == "movzbq" || mnem == "movzbl") {
+        w = 1;
+    } else if (mnem == "movswq" || mnem == "movzwq") {
+        w = 2;
+    } else if (mnem == "movslq") {
+        w = 4;
+    } else if (mnem == "cmpb" || mnem == "addb" || mnem == "subb" || mnem == "andb" ||
+               mnem == "orb" || mnem == "xorb") {
+        w = 1;
+    } else if (mnem == "cmpw" || mnem == "addw" || mnem == "subw" || mnem == "andw" ||
+               mnem == "orw" || mnem == "xorw") {
+        w = 2;
+    } else if (mnem == "cmpl" || mnem == "addl" || mnem == "subl" || mnem == "andl" ||
+               mnem == "orl" || mnem == "xorl" || mnem == "imull" || mnem == "incl" ||
+               mnem == "decl" || mnem == "negl" || mnem == "notl" || mnem == "shll" ||
+               mnem == "sarl" || mnem == "shrl") {
+        w = 4;
+    } else if (mnem == "cmpq" || mnem == "addq" || mnem == "subq" || mnem == "andq" ||
+               mnem == "orq" || mnem == "xorq" || mnem == "imulq" || mnem == "incq" ||
+               mnem == "decq" || mnem == "negq" || mnem == "notq" || mnem == "shlq" ||
+               mnem == "sarq" || mnem == "shrq") {
+        w = 8;
+    } else {
+        // leaq / push / unknown: pointer may escape, keep every store.
+        return StackRefKind::Unsupported;
+    }
+    width = w;
+    if (!is_mov) {
+        // Loads, comparisons and read-modify-write all count as reads.
+        return StackRefKind::Read;
+    }
+    size_t comma = line.find(',');
+    if (comma == std::string::npos) return StackRefKind::Unsupported;
+    const std::string token = std::to_string(off) + "(%rbp)";
+    size_t pos = std::string::npos;
+    size_t scan = 0;
+    while ((scan = line.find(token, scan)) != std::string::npos) {
+        char before = scan > 0 ? line[scan - 1] : '\0';
+        char after = scan + token.size() < line.size() ? line[scan + token.size()] : '\0';
+        bool ok_before = !(before >= '0' && before <= '9') && before != '-' && before != '+';
+        bool ok_after = !(after >= '0' && after <= '9');
+        if (ok_before && ok_after) {
+            pos = scan;
+            break;
+        }
+        scan += token.size();
+    }
+    if (pos == std::string::npos) return StackRefKind::Unsupported;
+    return pos > comma ? StackRefKind::Store : StackRefKind::Read;
+}
+
+// Removes pure stack stores whose byte range is never read anywhere in the
+// given function text (e.g. stores left behind after forwarding, or writes
+// to temporaries used only as call arguments). Width- and range-aware so
+// overlapping accesses to struct fields keep their stores; functions with
+// address-taken frame slots are left untouched. Must run on a single
+// function because stack offsets repeat across functions.
+std::string eliminate_dead_stack_stores(const std::string& in) {
+    bool trailing_nl = false;
+    std::vector<std::string> lines = split_asm_lines(in, trailing_nl);
+    struct Range { long off; int width; };
+    std::vector<bool> is_store(lines.size(), false);
+    std::vector<Range> stores(lines.size(), {0, 0});
+    std::vector<Range> reads;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        long off = 0;
+        int width = 0;
+        StackRefKind k = classify_stack_line(lines[i], off, width);
+        if (k == StackRefKind::Unsupported) return in;
+        if (k == StackRefKind::None) continue;
+        if (k == StackRefKind::Store && off < 0) {
+            is_store[i] = true;
+            stores[i] = {off, width};
+        } else {
+            reads.push_back({off, width});
+        }
+    }
+    std::vector<std::string> kept;
+    kept.reserve(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (is_store[i]) {
+            const long s0 = stores[i].off;
+            const long s1 = s0 + stores[i].width;
+            bool overlap = false;
+            for (const Range& r : reads) {
+                const long r0 = r.off;
+                const long r1 = r0 + r.width;
+                if (s0 < r1 && r0 < s1) {
+                    overlap = true;
+                    break;
+                }
+            }
+            if (!overlap) continue;
+        }
+        kept.push_back(lines[i]);
+    }
+    return join_asm_lines(kept, trailing_nl);
 }
 
 bool is_pointer_local_kind(TypeKind k) {
@@ -1162,8 +1475,11 @@ public:
             text_ << "    leave\n";
             text_ << "    ret\n";
             if (promo_conflict_local_ < 0 || attempt >= max_attempts) {
-                if (promo_conflict_local_ < 0 && !promoted_floats_.empty())
-                    save_float_promotions_around_calls(text_mark);
+                if (promo_conflict_local_ < 0) {
+                    if (!promoted_floats_.empty())
+                        save_float_promotions_around_calls(text_mark);
+                    optimize_function_text(text_mark);
+                }
                 return;
             }
             // A raw slot use hit a promoted local: roll the output back and
@@ -1230,6 +1546,17 @@ private:
             pos = nl + 1;
         }
         text_.str(full.substr(0, text_mark) + out);
+        text_.seekp(0, std::ios::end);
+    }
+    // Runs the text peephole and dead stack-store elimination on this
+    // function's own emitted slice, so slot-use counts are per function.
+    void optimize_function_text(size_t text_mark) {
+        const std::string full = text_.str();
+        if (text_mark > full.size()) return;
+        std::string body = peephole_text(full.substr(text_mark));
+        body = eliminate_dead_stack_stores(body);
+        body = peephole_text(body);
+        text_.str(full.substr(0, text_mark) + body);
         text_.seekp(0, std::ios::end);
     }
     std::string bb_label(BlockId id) const {
@@ -1388,6 +1715,10 @@ private:
         // whether it is referenced from a block inside a loop.
         std::vector<int> bb_cnt(fn_.locals.size(), 0);
         std::vector<bool> loop_use(fn_.locals.size(), false);
+        // Separate read/write counts so single-use temporaries can be told
+        // apart from loop-carried locals.
+        std::vector<int> reads(fn_.locals.size(), 0);
+        std::vector<int> writes(fn_.locals.size(), 0);
         std::vector<BlockId> last_bb(fn_.locals.size(), kInvalidMirId);
         auto note_local = [&](LocalId lid, BlockId bb_id) {
             if (lid >= cnt.size()) return;
@@ -1398,20 +1729,37 @@ private:
                 ++bb_cnt[lid];
             }
         };
+        auto note_read = [&](LocalId lid) {
+            if (lid < reads.size()) ++reads[lid];
+        };
+        auto note_write = [&](LocalId lid) {
+            if (lid < writes.size()) ++writes[lid];
+        };
         auto note_place = [&](const MirPlace& p, BlockId bb_id) {
             note_local(p.local, bb_id);
         };
         auto note_op = [&](const MirOperand& op, BlockId bb_id) {
-            if (op.kind != MirOperandKind::Const && op.type_id != 0) note_place(op.place, bb_id);
+            if (op.kind != MirOperandKind::Const && op.type_id != 0) {
+                note_place(op.place, bb_id);
+                note_read(op.place.local);
+            }
         };
         for (const MirBasicBlock& bb : fn_.blocks) {
             if (!bb.alive) continue;
             for (const MirStmt& st : bb.stmts) {
                 switch (st.kind) {
                     case MirStmtKind::Assign:
+                        note_place(st.lhs, bb.id);
+                        note_write(st.lhs.local);
+                        break;
                     case MirStmtKind::CompoundAssign:
+                        note_place(st.lhs, bb.id);
+                        note_read(st.lhs.local);
+                        note_write(st.lhs.local);
+                        break;
                     case MirStmtKind::RegionWrite:
                         note_place(st.lhs, bb.id);
+                        note_write(st.lhs.local);
                         break;
                     default:
                         break;
@@ -1421,15 +1769,27 @@ private:
                 note_op(st.rhs.c, bb.id);
                 for (const MirFieldInit& fi : st.rhs.fields) note_op(fi.value, bb.id);
                 note_op(st.op, bb.id);
-                if (st.local != kInvalidMirId) note_local(st.local, bb.id);
-                if (st.spawn_scope_local != kInvalidMirId) note_local(st.spawn_scope_local, bb.id);
-                if (st.spawn_dest != kInvalidMirId) note_local(st.spawn_dest, bb.id);
+                if (st.local != kInvalidMirId) {
+                    note_local(st.local, bb.id);
+                    note_read(st.local);
+                }
+                if (st.spawn_scope_local != kInvalidMirId) {
+                    note_local(st.spawn_scope_local, bb.id);
+                    note_read(st.spawn_scope_local);
+                }
+                if (st.spawn_dest != kInvalidMirId) {
+                    note_local(st.spawn_dest, bb.id);
+                    note_write(st.spawn_dest);
+                }
                 for (const MirOperand& a : st.spawn_args) note_op(a, bb.id);
             }
             note_op(bb.term.cond, bb.id);
             note_op(bb.term.ret_val, bb.id);
             for (const MirOperand& a : bb.term.args) note_op(a, bb.id);
-            if (bb.term.has_call_dest) note_place(bb.term.call_dest, bb.id);
+            if (bb.term.has_call_dest) {
+                note_place(bb.term.call_dest, bb.id);
+                note_write(bb.term.call_dest.local);
+            }
         }
         for (int pick = 0; pick < kMaxPromoted; ++pick) {
             LocalId best = kInvalidMirId;
@@ -1446,6 +1806,10 @@ private:
                 // store/reload peephole already removes the load.
                 if (cnt[loc.id] < 2) continue;
                 if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
+                // A local written once and read once is just a temporary:
+                // promoting it burns a callee-saved register and its
+                // save/restore for a single access pair.
+                if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
@@ -2209,13 +2573,22 @@ private:
                     if (!eval_operand(rv.a)) return false;
                     text_ << "    movaps %xmm0, %xmm1\n";
                 } else {
-                    auto const_imm = [](const MirOperand& o, int64_t& imm) {
+                    auto const_imm = [this](const MirOperand& o, int64_t& imm) {
                         if (o.kind != MirOperandKind::Const) return false;
-                        if (o.constant.kind != MirConstKind::Int &&
-                            o.constant.kind != MirConstKind::Char)
-                            return false;
-                        imm = o.constant.int_val;
-                        return true;
+                        if (o.constant.kind == MirConstKind::Int ||
+                            o.constant.kind == MirConstKind::Char) {
+                            imm = o.constant.int_val;
+                            return true;
+                        }
+                        // Enum unit tags (e.g. `Op.Lit`) compare as their integer tag.
+                        if (o.constant.kind == MirConstKind::EnumUnitTag) {
+                            if (o.constant.enum_idx >= sem_.enums.size()) return false;
+                            const auto& en = sem_.enums[o.constant.enum_idx];
+                            if (o.constant.variant_idx >= en.variants.size()) return false;
+                            imm = en.variants[o.constant.variant_idx].tag;
+                            return true;
+                        }
+                        return false;
                     };
                     const bool commutative =
                         rv.bin_op == BinOp::Add || rv.bin_op == BinOp::Mul ||
