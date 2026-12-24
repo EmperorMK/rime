@@ -310,6 +310,63 @@ are unchanged within noise because the loop and cross-block locals they use were
 already promoted. Remaining gaps are still dominated by stack-slot locals
 (especially `f64` locals, which are never promoted) and temporary copies.
 
+### Native backend: float local promotion into `%xmm8`-`%xmm15` and float-move peepholes (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- `select_promotions` now also promotes up to 8 scalar `f32`/`f64` non-parameter
+  locals (same criterion as integer locals: referenced in at least two basic
+  blocks or used inside a CFG cycle) into caller-saved `%xmm8`-`%xmm15`.
+- SysV x86-64 has no callee-saved XMM registers, so
+  `save_float_promotions_around_calls` inserts `movsd %xmmN, save_slot(%rbp)`
+  before and `movsd save_slot(%rbp), %xmmN` after every `call` in the
+  function's emitted text; save slots are 8-byte frame slots below the integer
+  save slots.
+- `mem_at_float` returns the promoted xmm register for scalar float accesses in
+  `load_place`, `store_lhs`, `store_value_at` and the call float-return store.
+  Any generic (non-float) access to a promoted float slot records a conflict and
+  the function is re-emitted with that local demoted (same poison-and-demote
+  mechanism as integer promotions). `emit()` retries up to
+  `promoted_.size() + promoted_floats_.size()` times.
+- Peephole additions: `parse_movs_reg` for `movsd`/`movss` register moves;
+  duplicate-load elimination when the reload source is a register as well as a
+  stack slot (`movsd %xmmA, %xmm0; movaps %xmm0, %xmm1; movsd %xmmA, %xmm0`, and
+  the `movq %reg, %rax` equivalent); adjacent register-move rules for
+  `movsd`/`movss` (`movsd %xmm0, %xmmN; movsd %xmmN, %xmm0` drops the reload,
+  `mov A, B; mov C, B` drops the first); collapse of a value copied through
+  `%xmm0`/`%rax` when the third move overwrites it
+  (`mov A, %xmm0; movaps %xmm0, %xmm1; mov B, %xmm0` ->
+  `mov A, %xmm1; mov B, %xmm0`).
+
+Method: same harness as above; the pre-change compiler was built from commit
+`323e4fd`, the post-change compiler from the working tree; 11 runs per workload,
+medians and min; outputs identical across the C99 path, before and after for all
+five workloads. Only `mandelbrot` contains float locals; diffing `--emit-asm`
+shows the other four workloads emit byte-identical assembly before and after, so
+their differences are measurement noise.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 3.92 ms | 11.66 ms | 12.15 ms | 10.28 ms | 10.05 ms |
+| `primes` | 6.52 ms | 6.80 ms | 7.28 ms | 6.19 ms | 6.35 ms |
+| `collatz` | 236.83 ms | 337.83 ms | 333.75 ms | 303.68 ms | 327.85 ms |
+| `mandelbrot` | 7.92 ms | 22.29 ms | 20.07 ms | 21.04 ms | 19.09 ms |
+| `match_eval` | 0.60 ms | 10.42 ms | 10.10 ms | 9.76 ms | 9.54 ms |
+
+Interleaved CPU-pinned check (51 alternating runs, `taskset -c 0`):
+`mandelbrot` old-nat median 26.79 ms -> new-nat median 22.69 ms (-15.3%, min
+24.00 -> 20.75 ms); control `fib` (identical emitted assembly) 12.91 -> 12.60 ms
+(-2.4%, i.e. the noise floor).
+
+Honest conclusion: `mandelbrot` improves by roughly 10% (harness median) to 15%
+(interleaved pinned median) because its loop variables `zr`, `zi`, `zr2`, `zi2`,
+`cr`, `ci` and two temporaries now stay in `%xmm8`-`%xmm15` instead of stack
+slots, and redundant xmm register moves in the loop are removed. The other four
+workloads are unchanged (identical code generation). The native backend is still
+2.5x slower than C99 on `mandelbrot` and 2.8x on `fib`, and `match_eval` remains
+~17x slower; the mandelbrot loop still spills unpromoted float temporaries to
+stack slots and every statement still round-trips through `%xmm0`/`%rax`.
+
 The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
 the same output as the g++-built compiler on all 14 integration programs.
