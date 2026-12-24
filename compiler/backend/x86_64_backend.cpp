@@ -3576,40 +3576,55 @@ private:
                         return true;
                     }
                     if (!eval_operand(rv.a)) return false;
+                    // Constant right operand. Division/remainder by a positive
+                    // power of two strength-reduces into shifts and masks
+                    // (exact for signed and unsigned), keeping %rax in place.
+                    if (rv.b.kind == MirOperandKind::Const &&
+                        rv.b.constant.kind == MirConstKind::Int &&
+                        !is_float(opk) &&
+                        (rv.bin_op == BinOp::Div || rv.bin_op == BinOp::Mod)) {
+                        const int64_t d = rv.b.constant.int_val;
+                        if (d > 0 && (d & (d - 1)) == 0 && fits_int32(d - 1)) {
+                            int k = 0;
+                            while ((static_cast<int64_t>(1) << k) < d) k++;
+                            if (k == 0) {
+                                // x / 1 == x; x % 1 == 0.
+                                if (rv.bin_op == BinOp::Mod)
+                                    text_ << "    xorl %eax, %eax\n";
+                                return true;
+                            }
+                            if (is_signed(opk)) {
+                                // q = (x + adj) >> k where adj is x's sign
+                                // bits masked to d - 1; shrq $63 already
+                                // yields 0/1 for k == 1. For Mod the result
+                                // is (x + adj) mod d - adj, so the original
+                                // x never needs saving.
+                                text_ << "    movq %rax, %rcx\n";
+                                if (k == 1)
+                                    text_ << "    shrq $63, %rcx\n";
+                                else {
+                                    text_ << "    sarq $63, %rcx\n";
+                                    text_ << "    andq $" << (d - 1) << ", %rcx\n";
+                                }
+                                text_ << "    addq %rcx, %rax\n";
+                                if (rv.bin_op == BinOp::Div)
+                                    text_ << "    sarq $" << k << ", %rax\n";
+                                else {
+                                    text_ << "    andq $" << (d - 1) << ", %rax\n";
+                                    text_ << "    subq %rcx, %rax\n";
+                                }
+                            } else {
+                                if (rv.bin_op == BinOp::Mod)
+                                    text_ << "    andq $" << (d - 1) << ", %rax\n";
+                                else
+                                    text_ << "    shrq $" << k << ", %rax\n";
+                            }
+                            return true;
+                        }
+                    }
                     // Constant right operand: apply it as an immediate on %rax.
                     if (b_const && emit_binop_imm(rv.bin_op, imm_b, opk)) return true;
                     text_ << "    movq %rax, %r10\n";
-                }
-                // Strength-reduce division and remainder by a positive power
-                // of two into shifts and masks (exact for signed and unsigned).
-                if (rv.b.kind == MirOperandKind::Const && !is_float(opk) &&
-                    (rv.bin_op == BinOp::Div || rv.bin_op == BinOp::Mod)) {
-                    const int64_t d = rv.b.constant.int_val;
-                    if (d > 0 && (d & (d - 1)) == 0) {
-                        int k = 0;
-                        while ((static_cast<int64_t>(1) << k) < d) k++;
-                        if (is_signed(opk)) {
-                            text_ << "    movq %r10, %rax\n";
-                            text_ << "    movq %rax, %rcx\n";
-                            text_ << "    sarq $63, %rcx\n";
-                            if (k > 0) {
-                                text_ << "    andq $" << (d - 1) << ", %rcx\n";
-                                text_ << "    addq %rcx, %rax\n";
-                                text_ << "    sarq $" << k << ", %rax\n";
-                            }
-                            if (rv.bin_op == BinOp::Mod) {
-                                text_ << "    movq %rax, %rcx\n";
-                                if (k > 0) text_ << "    shlq $" << k << ", %rcx\n";
-                                text_ << "    movq %r10, %rax\n";
-                                text_ << "    subq %rcx, %rax\n";
-                            }
-                        } else {
-                            text_ << "    movq %r10, %rax\n";
-                            if (rv.bin_op == BinOp::Mod) text_ << "    andq $" << (d - 1) << ", %rax\n";
-                            else if (k > 0) text_ << "    shrq $" << k << ", %rax\n";
-                        }
-                        return true;
-                    }
                 }
                 if (!eval_operand(rv.b)) return false;
                 return emit_binop(rv.bin_op, opk);
