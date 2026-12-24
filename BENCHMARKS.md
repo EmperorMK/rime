@@ -449,6 +449,80 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: float constant pool and float copy elision (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Float constant pool in `.rodata`.** `emit_const` now emits
+  `movsd .LfconstN(%rip), %xmm0` for `f64` and
+  `movss .LfconstN(%rip), %xmm0` for `f32` instead of
+  `movabsq $bits, %rax; movq %rax, %xmm0` /
+  `movl $bits, %eax; movd %eax, %xmm0`. Constants are deduplicated per function
+  attempt by bit pattern in `float_labels_`, sharing `str_counter_` for unique
+  labels so the existing promotion-conflict rollback (truncating `.rodata` and
+  restoring the counter) stays consistent. Saves one instruction (and the
+  10-byte `movabsq`) per constant materialization, and lets the following
+  peephole rules use the constant memory operand directly.
+- **Extended float copy collapse (`parse_movs_any`).** The existing
+  `mov A, %xmm0; movaps %xmm0, %xmm1; mov B, %xmm0 ->
+  mov A, %xmm1; mov B, %xmm0` rule now accepts stack slots and rip-relative
+  constant labels as `A` and `B`, not just xmm registers.
+- **Float binary-op operand folding.** `movs A, %xmm1; movs B, %xmm0;
+  add/mul %xmm1, %xmm0` becomes `movs A, %xmm0; add/mul B, %xmm0`, and
+  `movs A, %xmm1; movs B, %xmm0; sub/div %xmm0, %xmm1; movaps %xmm1, %xmm0`
+  becomes `movs A, %xmm0; sub/div B, %xmm0`, for `add`/`sub`/`mul`/`div` in
+  `ss`/`sd` with matching widths (`parse_float_binop`).
+- **Float compare folding.** `movaps %xmm0, %xmm1; movs C, %xmm0;
+  ucomi %xmm0, %xmm1` becomes `ucomi C, %xmm0` (requires `%xmm0` and `%xmm1`
+  dead afterwards), and `movs A, %xmm1; movs C, %xmm0; ucomi %xmm0, %xmm1`
+  becomes `movs A, %xmm1; ucomi C, %xmm1` (`parse_ucomi`).
+- **Conservative XMM liveness helper (`xmm_dead_from`).** Mirrors
+  `rax_dead_from` for `%xmm0`/`%xmm1`: scans straight-line code until the
+  register is overwritten by a move/conversion, a `call` clobbers it (xmm
+  registers are caller-saved), or a block boundary is reached. Any read first
+  makes it live, and `.Lret`/`ret` keeps `%xmm0` live (float return value).
+  Whole-register matching in `mentions_xmm` ensures `%xmm1` does not match
+  `%xmm10`-`%xmm15`. Every new fold that drops a write to `%xmm1` or `%xmm0`
+  requires the dropped register to be dead first.
+
+Example (`mandelbrot` inner loop): `movsd -152(%rbp), %xmm0;
+  movaps %xmm0, %xmm1; movsd -168(%rbp), %xmm0; subsd %xmm0, %xmm1;
+  movaps %xmm1, %xmm0` -> `movsd -152(%rbp), %xmm0;
+  subsd -168(%rbp), %xmm0`, and `movabsq $0x4010000000000000, %rax;
+  movq %rax, %xmm0; ... ucomisd %xmm0, %xmm1` ->
+  `ucomisd .Lfconst2(%rip), %xmm0`.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, old native (`a175335`) and new native.
+
+Method: same harness with base `a175335`; 11 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.01 ms | 11.38 ms | 11.65 ms | 10.49 ms | 10.26 ms |
+| `primes` | 6.32 ms | 6.83 ms | 7.45 ms | 6.53 ms | 6.70 ms |
+| `collatz` | 245.70 ms | 309.90 ms | 320.78 ms | 279.68 ms | 279.03 ms |
+| `mandelbrot` | 8.23 ms | 20.52 ms | 19.35 ms | 19.74 ms | 17.63 ms |
+| `match_eval` | 0.71 ms | 4.33 ms | 6.55 ms | 3.56 ms | 3.65 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 101 runs per
+workload, medians):
+
+- `fib` 13.65 -> 13.53 ms (-0.8%), min 11.07 -> 10.52 ms
+- `primes` 8.06 -> 8.16 ms (+1.2%), min 6.76 -> 6.66 ms
+- `collatz` 305.91 -> 307.25 ms (+0.4%), min 281.75 -> 278.81 ms
+- `mandelbrot` 20.33 -> 18.29 ms (-10.0%), min 18.85 -> 17.07 ms
+- `match_eval` 4.94 -> 4.97 ms (+0.6%), min 3.66 -> 3.69 ms
+
+Honest conclusion: the clear, repeatable win is `mandelbrot` (-10.0%), where the
+float inner loop loses the constant materialization, the `%xmm1` copies, and
+the redundant compare register loads. The other workloads have no float hot
+loop and stay within noise. The native backend remains slower than the C99 -O3
+path: most non-promoted locals still round-trip through `%rax`/`%xmm0` and
+stack slots, and only 8 float locals are promoted.
+
 ### Native backend: generalized load/store and ALU folding, stack store forwarding (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
