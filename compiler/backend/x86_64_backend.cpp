@@ -1240,12 +1240,58 @@ private:
     void select_promotions() {
         local_reg_.assign(fn_.locals.size(), -1);
         promoted_.clear();
+        // Blocks that are part of a CFG cycle (loops): locals used there are
+        // accessed many times per call, so promotion still pays off even when
+        // the local is only referenced from a single block.
+        std::vector<bool> in_loop(fn_.blocks.size(), false);
+        {
+            std::vector<std::vector<BlockId>> succ(fn_.blocks.size());
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (!bb.alive) continue;
+                auto add = [&](BlockId t) {
+                    if (t != kInvalidMirId && t < fn_.blocks.size() && fn_.blocks[t].alive)
+                        succ[bb.id].push_back(t);
+                };
+                add(bb.term.target);
+                add(bb.term.else_target);
+            }
+            for (const MirBasicBlock& start_bb : fn_.blocks) {
+                if (!start_bb.alive) continue;
+                std::vector<bool> seen(fn_.blocks.size(), false);
+                std::vector<BlockId> stack = succ[start_bb.id];
+                while (!stack.empty()) {
+                    BlockId cur = stack.back();
+                    stack.pop_back();
+                    if (seen[cur]) continue;
+                    seen[cur] = true;
+                    if (cur == start_bb.id) {
+                        in_loop[start_bb.id] = true;
+                        break;
+                    }
+                    for (BlockId nx : succ[cur]) stack.push_back(nx);
+                }
+            }
+        }
         std::vector<int> cnt(fn_.locals.size(), 0);
-        auto note_place = [&](const MirPlace& p) {
-            if (p.local < cnt.size()) ++cnt[p.local];
+        // Number of distinct basic blocks each local is referenced in, and
+        // whether it is referenced from a block inside a loop.
+        std::vector<int> bb_cnt(fn_.locals.size(), 0);
+        std::vector<bool> loop_use(fn_.locals.size(), false);
+        std::vector<BlockId> last_bb(fn_.locals.size(), kInvalidMirId);
+        auto note_local = [&](LocalId lid, BlockId bb_id) {
+            if (lid >= cnt.size()) return;
+            ++cnt[lid];
+            if (bb_id < in_loop.size() && in_loop[bb_id]) loop_use[lid] = true;
+            if (last_bb[lid] != bb_id) {
+                last_bb[lid] = bb_id;
+                ++bb_cnt[lid];
+            }
         };
-        auto note_op = [&](const MirOperand& op) {
-            if (op.kind != MirOperandKind::Const && op.type_id != 0) note_place(op.place);
+        auto note_place = [&](const MirPlace& p, BlockId bb_id) {
+            note_local(p.local, bb_id);
+        };
+        auto note_op = [&](const MirOperand& op, BlockId bb_id) {
+            if (op.kind != MirOperandKind::Const && op.type_id != 0) note_place(op.place, bb_id);
         };
         for (const MirBasicBlock& bb : fn_.blocks) {
             if (!bb.alive) continue;
@@ -1254,27 +1300,25 @@ private:
                     case MirStmtKind::Assign:
                     case MirStmtKind::CompoundAssign:
                     case MirStmtKind::RegionWrite:
-                        note_place(st.lhs);
+                        note_place(st.lhs, bb.id);
                         break;
                     default:
                         break;
                 }
-                note_op(st.rhs.a);
-                note_op(st.rhs.b);
-                note_op(st.rhs.c);
-                for (const MirFieldInit& fi : st.rhs.fields) note_op(fi.value);
-                note_op(st.op);
-                if (st.local != kInvalidMirId && st.local < cnt.size()) ++cnt[st.local];
-                if (st.spawn_scope_local != kInvalidMirId && st.spawn_scope_local < cnt.size())
-                    ++cnt[st.spawn_scope_local];
-                if (st.spawn_dest != kInvalidMirId && st.spawn_dest < cnt.size())
-                    ++cnt[st.spawn_dest];
-                for (const MirOperand& a : st.spawn_args) note_op(a);
+                note_op(st.rhs.a, bb.id);
+                note_op(st.rhs.b, bb.id);
+                note_op(st.rhs.c, bb.id);
+                for (const MirFieldInit& fi : st.rhs.fields) note_op(fi.value, bb.id);
+                note_op(st.op, bb.id);
+                if (st.local != kInvalidMirId) note_local(st.local, bb.id);
+                if (st.spawn_scope_local != kInvalidMirId) note_local(st.spawn_scope_local, bb.id);
+                if (st.spawn_dest != kInvalidMirId) note_local(st.spawn_dest, bb.id);
+                for (const MirOperand& a : st.spawn_args) note_op(a, bb.id);
             }
-            note_op(bb.term.cond);
-            note_op(bb.term.ret_val);
-            for (const MirOperand& a : bb.term.args) note_op(a);
-            if (bb.term.has_call_dest) note_place(bb.term.call_dest);
+            note_op(bb.term.cond, bb.id);
+            note_op(bb.term.ret_val, bb.id);
+            for (const MirOperand& a : bb.term.args) note_op(a, bb.id);
+            if (bb.term.has_call_dest) note_place(bb.term.call_dest, bb.id);
         }
         for (int pick = 0; pick < kMaxPromoted; ++pick) {
             LocalId best = kInvalidMirId;
@@ -1284,10 +1328,13 @@ private:
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::I64 && k != TypeKind::U64 &&
                     k != TypeKind::Isize && k != TypeKind::Usize) continue;
-                // Short-lived temps are promoted too (count >= 2); the
-                // poison-and-demote pass re-emits with any local demoted whose
-                // slot is reached in a way promotion does not understand.
+                // Promotion saves a load/store per access but costs a callee-saved
+                // save/restore per call. Promote locals that span multiple basic
+                // blocks, or that are referenced inside a loop; single-block,
+                // non-loop temporaries are cheaper on the stack, where the
+                // store/reload peephole already removes the load.
                 if (cnt[loc.id] < 2) continue;
+                if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
