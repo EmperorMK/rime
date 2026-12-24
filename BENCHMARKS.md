@@ -449,6 +449,103 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: generalized load/store and ALU folding, stack store forwarding (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Binary load-load fusion.** Inside function text, a duplicated load
+  `movq X, %rax; movq %rax, %r10; movq Y, %rax; <op> %r10, %rax` is rewritten
+  to `movq X, %rax; <op> Y, %rax` for `addq`, `andq`, `orq`, `xorq` and
+  `imulq`, and to `movq Y, %rax; subq X, %rax` for `subq`, when the following
+  line does not mention `%r10` and `Y` is neither `%r10` nor `%rax`. Example
+  (`fib`): `movq -32(%rbp), %rax; movq %rax, %r10; movq -48(%rbp), %rax;
+  addq %r10, %rax` -> `movq -32(%rbp), %rax; addq -48(%rbp), %rax`.
+- **Generalized in-place ALU chains.** `movq X, %rax; <alu>..., %rax;
+  movq %rax, %rY` is now rewritten to `movq X, %rY; <alu>..., %rY` for any
+  general-purpose target `%rY` other than `%rax`, `%rsp` and `%rbp`
+  (previously only a promoted `%rbx`/`%r12`-`%r15` from the same register). It
+  rejects a chain whose ALU source mentions the target register and requires
+  `%rax` to be dead afterwards. Example (`fib`): `movq -8(%rbp), %rax;
+  subq $1, %rax; movq %rax, %rdi` -> `movq -8(%rbp), %rdi; subq $1, %rdi`.
+- **Load-to-store folding into general registers and stack slots.**
+  `movq X, %rax; movq %rax, %rY` -> `movq X, %rY` for any GP target `%rY`
+  (X int32 immediate, register or stack slot), and `movq X, %rax;
+  movq %rax, off(%rbp)` -> `movq X, off(%rbp)` for X a register or int32
+  immediate. Both require `%rax` to be dead afterwards; the stack form is
+  skipped when the next line reloads the same slot, so the existing
+  store-to-reload rule can still eliminate the store.
+- **Conservative `%rax` liveness check (`rax_dead_from`).** Scans straight-line
+  code from a point until `%rax` is fully overwritten, a `call` clobbers it, or
+  a control-flow boundary is reached. Any read of `%rax`/`%eax`/`%ax`/`%al`/
+  `%ah` first makes it live; implicit readers (`cqto`, `cdq`, `cltq`, `cwtl`,
+  `idivq`/`divq`/`idivl`/`divl`, `mulq`/`mul`, `syscall`) are treated as live.
+  Full overwrites (`movq`/`movabsq`/`movslq`/`movzbq`/`movzwq`/`movsbq`/
+  `movswq`/`leaq`/`popq` into `%rax`, `movl`/`movzbl`/`movsbl` into `%eax`,
+  zeroing `xorq %rax, %rax` / `xorl %eax, %eax`) kill it. `call` kills it,
+  `ret`/`leave` and `.Lret` labels/jumps keep it live, and other labels or
+  conditional branches are block boundaries where `%rax` is dead (`%rax` is
+  scratch at MIR statement boundaries).
+- **Straight-line stack store forwarding (`forward_stack_stores`).** Runs after
+  the first peephole pass and before `eliminate_dead_stack_stores`. Tracks
+  pending 8-byte immediate and register stores per stack slot; later
+  `movq off(%rbp), %reg` loads become `movq $imm, %reg` or `movq %src, %reg`
+  (the load is deleted when the destination already equals the source
+  register). Narrow immediate stores (`movb`/`movw`/`movl $imm, off(%rbp)`) are
+  merged into a preceding 8-byte immediate store when the combined value fits
+  a signed 32-bit immediate, or removed when the bytes are already equal.
+  Pending state is cleared at labels, jumps, calls, `ret`/`leave` and
+  `.p2align`; pending register sources are invalidated whenever a load or other
+  instruction clobbers the register (same-register forwarded loads preserve the
+  value); functions containing unsupported frame references (for example
+  `leaq` on `%rbp`) are left untouched.
+- **Flag-consumer check fix.** `line_consumes_flags` now compares the
+  7-character prefix `"    set"` (was 8), so `setcc` lines are recognized and
+  compare fusion fires before the generalized folding rules.
+
+Correctness bugs found and fixed during development: the first version of the
+forwarding pass kept a pending register-source store alive across a load that
+clobbered that register (miscompiled struct construction in the `mixed_fields`
+test); the generalized folds initially checked only the immediately following
+line for `%rax` and could drop a load while `%rax` was still live later in the
+same statement (infinite loop in `collatz`); and the stack-destination fold
+initially preempted store-to-reload forwarding in `primes`, leaving an extra
+stack round-trip.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; `mixed_fields` native and C99 both print
+`7 2.5 7 2.5 5 5`; all five benchmark outputs identical across C99, old native
+(`9a62396`) and new native.
+
+Method: same harness with base `9a62396`; 11 runs per workload; medians and
+min; changed assembly lines vs base: `fib` 20, `primes` 13, `collatz` 6,
+`mandelbrot` 3, `match_eval` 36.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.99 ms | 13.09 ms | 13.31 ms | 12.05 ms | 11.55 ms |
+| `primes` | 7.83 ms | 7.64 ms | 7.68 ms | 6.74 ms | 7.08 ms |
+| `collatz` | 256.62 ms | 332.33 ms | 335.02 ms | 307.32 ms | 324.12 ms |
+| `mandelbrot` | 8.54 ms | 22.94 ms | 23.97 ms | 20.18 ms | 21.08 ms |
+| `match_eval` | 0.79 ms | 9.21 ms | 6.06 ms | 8.73 ms | 3.65 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 101 runs per
+workload, medians):
+
+- `fib` 13.83 -> 13.58 ms (-1.8%), min 10.96 -> 11.11 ms
+- `primes` 7.80 -> 7.76 ms (-0.6%), min 6.60 -> 6.72 ms
+- `collatz` 327.25 -> 327.75 ms (+0.2%), min 298.79 -> 296.26 ms
+- `mandelbrot` 22.16 -> 22.38 ms (+1.0%), min 20.49 -> 19.61 ms
+- `match_eval` 10.72 -> 6.28 ms (-41.4%), min 9.15 -> 4.19 ms
+
+Honest conclusion: the clear, repeatable win is `match_eval` (about -41%),
+where forwarding turns enum/temporary stack-slot construction into direct
+argument immediates/register moves and the dead stores disappear. The other
+workloads get small local cleanups (`fib` argument/print setup, `primes`
+duplicated-load removal and division setup, `collatz` print setup,
+`mandelbrot` print setup) that are within run-to-run noise on this container.
+The native backend is still slower than the C99 -O3 path because most
+statements still round-trip through `%rax`/`%xmm0` and stack slots.
+
 ### Native backend: compare/load fusion, direct call-argument loading and in-place promoted-register updates (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:

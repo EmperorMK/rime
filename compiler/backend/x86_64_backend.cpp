@@ -352,9 +352,8 @@ bool is_stack_operand(const std::string& s) {
     return parse_stack_slot(s, off);
 }
 
-bool is_promo_reg(const std::string& s) {
-    return s == "%rbx" || s == "%r12" || s == "%r13" || s == "%r14" ||
-           s == "%r15";
+bool is_gp_target_reg(const std::string& s) {
+    return is_reg_operand(s) && s != "%rax" && s != "%rsp" && s != "%rbp";
 }
 
 // Parses "    movq <src>, %<reg>" where src is an int32 immediate, a register
@@ -406,7 +405,7 @@ bool parse_cmpq_line(const std::string& line, std::string& src,
 
 // True when the line consumes the flags set by a preceding compare.
 bool line_consumes_flags(const std::string& line) {
-    if (line.compare(0, 8, "    set") == 0) return true;
+    if (line.compare(0, 7, "    set") == 0) return true;
     std::string cc, target;
     return parse_jcc_line(line, cc, target);
 }
@@ -429,6 +428,66 @@ bool parse_alu_rax(const std::string& line, std::string& op,
         }
     }
     return false;
+}
+
+// True when a line mentions %rax or one of its sub-registers.
+bool mentions_rax(const std::string& s) {
+    return s.find("%rax") != std::string::npos ||
+           s.find("%eax") != std::string::npos ||
+           s.find("%ax") != std::string::npos ||
+           s.find("%al") != std::string::npos ||
+           s.find("%ah") != std::string::npos;
+}
+
+// Conservative forward liveness check for %rax. Scans straight-line code from
+// lines[from] until %rax is fully overwritten, a call clobbers it, or a block
+// boundary is reached. Any read of %rax (or %eax/%ax/%al/%ah) first makes it
+// live. Control flow is treated conservatively; only the synthetic return
+// label/return jump carries a live %rax.
+bool rax_dead_from(const std::vector<std::string>& lines, size_t from) {
+    for (size_t k = from; k < lines.size(); ++k) {
+        const std::string& raw = lines[k];
+        size_t p = raw.find_first_not_of(" \t");
+        if (p == std::string::npos) continue;
+        const std::string t = raw.substr(p);
+        if (t.back() == ':') {
+            return t.compare(0, 5, ".Lret") != 0;
+        }
+        if (t[0] == '.') return false;
+        size_t sp = t.find_first_of(" \t");
+        const std::string mn = sp == std::string::npos ? t : t.substr(0, sp);
+        const std::string rest =
+            sp == std::string::npos ? std::string() : t.substr(sp + 1);
+        if (mn == "call") return true;
+        if (mn == "jmp" || mn == "jmpq") {
+            return rest.find(".Lret") == std::string::npos;
+        }
+        if (mn == "ret" || mn == "retq" || mn == "leave") return false;
+        if (!mn.empty() && mn[0] == 'j') return true;
+        if (mn == "cqto" || mn == "cdq" || mn == "cltq" ||
+            mn == "cwtl" || mn == "idivq" || mn == "divq" ||
+            mn == "idivl" || mn == "divl" || mn == "mulq" ||
+            mn == "mul" || mn == "syscall")
+            return false;
+        if (!mentions_rax(t)) continue;
+        size_t comma = rest.rfind(", ");
+        if (comma == std::string::npos) return false;
+        const std::string src = rest.substr(0, comma);
+        const std::string dst = rest.substr(comma + 2);
+        if ((mn == "movq" || mn == "movabsq" || mn == "movslq" ||
+             mn == "movzbq" || mn == "movzwq" || mn == "movsbq" ||
+             mn == "movswq" || mn == "leaq" || mn == "popq") &&
+            dst == "%rax" && !mentions_rax(src))
+            return true;
+        if ((mn == "movl" || mn == "movzbl" || mn == "movsbl") &&
+            dst == "%eax" && !mentions_rax(src))
+            return true;
+        if ((mn == "xorq" && src == "%rax" && dst == "%rax") ||
+            (mn == "xorl" && src == "%eax" && dst == "%eax"))
+            return true;
+        return false;
+    }
+    return true;
 }
 
 // Drops a reload that immediately follows a store of the same register to the
@@ -610,16 +669,47 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         continue;
                     }
                 }
-                // In-place update of a promoted integer register:
-                //   movq %rX, %rax; <alu> ..., %rax; movq %rax, %rX
-                // -> <alu> ..., %rX
+                // Binary operation with a duplicated load:
+                //   movq X, %rax; movq %rax, %r10; movq Y, %rax;
+                //   <op> %r10, %rax
+                // -> movq X, %rax; <op> Y, %rax (or movq Y; subq X for subq)
+                if (i + 4 < lines.size() &&
+                    lines[i + 4].find("%r10") == std::string::npos) {
+                    std::string x, d0, y, d1, op, alu_src;
+                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                        lines[i + 1] == "    movq %rax, %r10" &&
+                        parse_movq_to_reg(lines[i + 2], y, d1) &&
+                        d1 == "%rax" && y != "%r10" && y != "%rax" &&
+                        parse_alu_rax(lines[i + 3], op, alu_src) &&
+                        alu_src == "%r10") {
+                        if (op == "subq") {
+                            next.push_back("    movq " + y + ", %rax");
+                            next.push_back("    subq " + x + ", %rax");
+                            changed = true;
+                            i += 3;
+                            continue;
+                        }
+                        if (op == "addq" || op == "andq" || op == "orq" ||
+                            op == "xorq" || op == "imulq") {
+                            next.push_back("    movq " + x + ", %rax");
+                            next.push_back("    " + op + " " + y +
+                                            ", %rax");
+                            changed = true;
+                            i += 3;
+                            continue;
+                        }
+                    }
+                }
+                // In-place update of a register:
+                //   movq X, %rax; <alu> ..., %rax; movq %rax, %rY
+                // -> movq X, %rY; <alu> ..., %rY
                 {
                     std::string src, dst;
-                    if (parse_movq_to_reg(line, src, dst) && dst == "%rax" &&
-                        is_promo_reg(src)) {
+                    if (parse_movq_to_reg(line, src, dst) &&
+                        dst == "%rax" && src != "%rax") {
                         size_t j = i + 1;
                         std::vector<std::string> body;
-                        bool closed = false;
+                        std::string target;
                         while (j < lines.size()) {
                             std::string op, alu_src;
                             if (parse_alu_rax(lines[j], op, alu_src)) {
@@ -627,24 +717,36 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                                 ++j;
                                 continue;
                             }
-                            if (lines[j] == "    movq %rax, " + src) {
-                                closed = !body.empty();
-                                break;
+                            std::string tdst, tsrc;
+                            if (!body.empty() &&
+                                parse_movq_reg(lines[j], tdst, tsrc) &&
+                                tsrc == "%rax" &&
+                                is_gp_target_reg(tdst)) {
+                                target = tdst;
                             }
                             break;
                         }
-                        if (closed) {
+                        if (!target.empty()) {
+                            bool clobbers_target = false;
+                            for (const std::string& b : body) {
+                                std::string op, alu_src;
+                                if (parse_alu_rax(b, op, alu_src) &&
+                                    alu_src.find(target) !=
+                                        std::string::npos) {
+                                    clobbers_target = true;
+                                    break;
+                                }
+                            }
                             const bool next_reads_rax =
-                                j + 1 < lines.size() &&
-                                (lines[j + 1].find("%rax") !=
-                                     std::string::npos ||
-                                 lines[j + 1].find("%al") !=
-                                     std::string::npos);
-                            if (!next_reads_rax) {
+                                !rax_dead_from(lines, j + 1);
+                            if (!clobbers_target && !next_reads_rax) {
+                                if (src != target)
+                                    next.push_back("    movq " + src +
+                                                    ", " + target);
                                 for (const std::string& b : body) {
                                     std::string rewritten = b;
-                                    rewritten.replace(rewritten.size() - 6, 6,
-                                                       ", " + src);
+                                    rewritten.replace(rewritten.size() - 6,
+                                                       6, ", " + target);
                                     next.push_back(rewritten);
                                 }
                                 changed = true;
@@ -654,20 +756,49 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         }
                     }
                 }
-                // Load followed by store into a promoted register:
+                // Load followed by store into a register or stack slot:
                 //   movq X, %rax; movq %rax, %rY -> movq X, %rY
-                if (i + 2 < lines.size()) {
+                //   movq X, %rax; movq %rax, off(%rbp)
+                //     -> movq X, off(%rbp)  (X register or int32 immediate)
+                if (i + 2 < lines.size() && rax_dead_from(lines, i + 2)) {
                     std::string x, d0, d1, st;
-                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
-                        parse_movq_reg(lines[i + 1], st, d1) &&
-                        d1 == "%rax" && is_promo_reg(st) &&
-                        lines[i + 2].find("%rax") == std::string::npos &&
-                        lines[i + 2].find("%al") == std::string::npos) {
-                        if (x != st)
-                            next.push_back("    movq " + x + ", " + st);
-                        changed = true;
-                        ++i;
-                        continue;
+                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax") {
+                        if (parse_movq_reg(lines[i + 1], st, d1) &&
+                            d1 == "%rax" && is_gp_target_reg(st)) {
+                            if (x != st)
+                                next.push_back("    movq " + x + ", " + st);
+                            changed = true;
+                            ++i;
+                            continue;
+                        }
+                        bool is_store = false;
+                        std::string sreg;
+                        long soff = 0;
+                        if (parse_movq_slot(lines[i + 1], is_store, sreg,
+                                             soff) &&
+                            is_store && sreg == "rax" &&
+                            (is_reg_operand(x) || x[0] == '$')) {
+                            // Skip when the next line reloads this slot: the
+                            // store-to-reload rule below forwards the value
+                            // through the register and can drop the store.
+                            bool next_reloads = false;
+                            if (i + 2 < lines.size()) {
+                                bool ns = false;
+                                std::string nr;
+                                long no = 0;
+                                if (parse_movq_slot(lines[i + 2], ns, nr, no) &&
+                                    !ns && no == soff)
+                                    next_reloads = true;
+                            }
+                            if (!next_reloads) {
+                                next.push_back("    movq " + x + ", " +
+                                                std::to_string(soff) +
+                                                "(%rbp)");
+                                changed = true;
+                                ++i;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -1060,6 +1191,228 @@ std::string eliminate_dead_stack_stores(const std::string& in) {
         }
         kept.push_back(lines[i]);
     }
+    return join_asm_lines(kept, trailing_nl);
+}
+
+// Parses "    movq $<imm>, <off>(%rbp)".
+bool parse_movq_imm_store(const std::string& line, long long& imm, long& off) {
+    const std::string prefix = "    movq $";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    std::string num = line.substr(prefix.size(), comma - prefix.size());
+    if (num.empty()) return false;
+    size_t j = 0;
+    bool neg = false;
+    if (num[0] == '-' || num[0] == '+') {
+        neg = num[0] == '-';
+        j = 1;
+    }
+    if (j == num.size()) return false;
+    long long v = 0;
+    for (; j < num.size(); ++j) {
+        if (num[j] < '0' || num[j] > '9') return false;
+        v = v * 10 + (num[j] - '0');
+    }
+    imm = neg ? -v : v;
+    return parse_stack_slot(line.substr(comma + 2), off);
+}
+
+// Parses "    movb/movw/movl $<imm>, <off>(%rbp)".
+bool parse_narrow_imm_store(const std::string& line, int& width,
+                             long long& imm, long& off) {
+    static const char* const kOps[] = {"movb", "movw", "movl"};
+    static const int kWidths[] = {1, 2, 4};
+    for (int k = 0; k < 3; ++k) {
+        std::string prefix = std::string("    ") + kOps[k] + " $";
+        if (line.compare(0, prefix.size(), prefix) != 0) continue;
+        size_t comma = line.find(", ", prefix.size());
+        if (comma == std::string::npos) return false;
+        std::string num = line.substr(prefix.size(), comma - prefix.size());
+        if (num.empty()) return false;
+        size_t j = 0;
+        bool neg = false;
+        if (num[0] == '-' || num[0] == '+') {
+            neg = num[0] == '-';
+            j = 1;
+        }
+        if (j == num.size()) return false;
+        long long v = 0;
+        for (; j < num.size(); ++j) {
+            if (num[j] < '0' || num[j] > '9') return false;
+            v = v * 10 + (num[j] - '0');
+        }
+        width = kWidths[k];
+        imm = neg ? -v : v;
+        return parse_stack_slot(line.substr(comma + 2), off);
+    }
+    return false;
+}
+
+// Forwards straight-line stack stores into later loads of the same slot (for
+// example enum/temporary construction followed by argument loads). Narrow
+// immediate stores are merged into a preceding 8-byte immediate store when
+// the combined value fits in a signed 32-bit immediate. Dead stores left
+// behind are removed by eliminate_dead_stack_stores. Functions containing
+// unsupported frame references are left unchanged.
+std::string forward_stack_stores(const std::string& in) {
+    bool trailing_nl = false;
+    std::vector<std::string> lines = split_asm_lines(in, trailing_nl);
+    for (const std::string& line : lines) {
+        long off = 0;
+        int width = 0;
+        if (classify_stack_line(line, off, width) == StackRefKind::Unsupported)
+            return in;
+    }
+    struct Pending {
+        long off;
+        bool is_imm;
+        long long imm;
+        std::string reg;  // includes '%'
+        size_t line_idx;
+    };
+    std::vector<Pending> pending;
+    std::vector<bool> remove(lines.size(), false);
+    auto drop_overlapping = [&](long off, int width) {
+        for (size_t k = 0; k < pending.size();) {
+            if (pending[k].off < off + width && off < pending[k].off + 8)
+                pending.erase(pending.begin() + k);
+            else
+                ++k;
+        }
+    };
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        const bool control =
+            (!line.empty() && line.back() == ':') ||
+            line.compare(0, 5, "    j") == 0 ||
+            line.compare(0, 7, "    call") == 0 ||
+            line.compare(0, 5, "    ret") == 0 ||
+            line.compare(0, 8, "    leave") == 0 ||
+            line.compare(0, 6, ".p2align") == 0;
+        if (control) {
+            pending.clear();
+            continue;
+        }
+        long long imm = 0;
+        long off = 0;
+        if (parse_movq_imm_store(line, imm, off)) {
+            drop_overlapping(off, 8);
+            pending.push_back({off, true, imm, "", i});
+            continue;
+        }
+        bool is_store = false;
+        std::string reg;
+        long st_off = 0;
+        if (parse_movq_slot(line, is_store, reg, st_off) && is_store) {
+            drop_overlapping(st_off, 8);
+            pending.push_back({st_off, false, 0, "%" + reg, i});
+            continue;
+        }
+        int nwidth = 0;
+        long n_off = 0;
+        long long n_imm = 0;
+        if (parse_narrow_imm_store(line, nwidth, n_imm, n_off)) {
+            bool handled = false;
+            for (Pending& p : pending) {
+                if (p.off != n_off) continue;
+                if (p.is_imm && fits_int32(p.imm)) {
+                    const unsigned long long mask =
+                        nwidth == 1 ? 0xffULL
+                        : nwidth == 2 ? 0xffffULL : 0xffffffffULL;
+                    const unsigned long long combined =
+                        (static_cast<unsigned long long>(p.imm) & ~mask) |
+                        (static_cast<unsigned long long>(n_imm) & mask);
+                    if (combined <= 0x7fffffffULL) {
+                        if (static_cast<long long>(combined) == p.imm) {
+                            remove[i] = true;
+                        } else {
+                            lines[p.line_idx] =
+                                "    movq $" +
+                                std::to_string(static_cast<long long>(combined)) +
+                                ", " + std::to_string(p.off) + "(%rbp)";
+                            p.imm = static_cast<long long>(combined);
+                            remove[i] = true;
+                        }
+                        handled = true;
+                        break;
+                    }
+                }
+            }
+            if (handled) continue;
+            drop_overlapping(n_off, nwidth);
+            continue;
+        }
+        bool is_load = false;
+        long ld_off = 0;
+        std::string ld_reg;
+        if (parse_movq_slot(line, is_load, ld_reg, ld_off) && !is_load) {
+            bool forwarded = false;
+            for (const Pending& p : pending) {
+                if (p.off != ld_off) continue;
+                if (p.is_imm) {
+                    if (fits_int32(p.imm)) {
+                        lines[i] = "    movq $" + std::to_string(p.imm) +
+                                   ", %" + ld_reg;
+                        forwarded = true;
+                    }
+                } else {
+                    if (p.reg == "%" + ld_reg) {
+                        remove[i] = true;
+                    } else {
+                        lines[i] = "    movq " + p.reg + ", %" + ld_reg;
+                    }
+                    forwarded = true;
+                }
+                break;
+            }
+            // The load writes its destination register, so pending register
+            // sources with that name are stale. A same-register forwarded load
+            // preserves the value, so those entries stay valid.
+            const std::string clobbered = "%" + ld_reg;
+            bool preserved = false;
+            if (forwarded) {
+                for (const Pending& p : pending) {
+                    if (p.off == ld_off && !p.is_imm && p.reg == clobbered)
+                        preserved = true;
+                }
+            }
+            if (!preserved) {
+                for (size_t k = 0; k < pending.size();) {
+                    if (!pending[k].is_imm && pending[k].reg == clobbered)
+                        pending.erase(pending.begin() + k);
+                    else
+                        ++k;
+                }
+            }
+            if (forwarded) continue;
+            drop_overlapping(ld_off, 8);
+            continue;
+        }
+        // Any other line: invalidate pending stores it may touch. Register
+        // values are dropped conservatively; immediate stores survive unless
+        // the line references their slot.
+        std::vector<long> slots;
+        collect_stack_slots(line, slots);
+        for (long s : slots) {
+            for (size_t k = 0; k < pending.size();) {
+                if (s >= pending[k].off && s < pending[k].off + 8)
+                    pending.erase(pending.begin() + k);
+                else
+                    ++k;
+            }
+        }
+        for (size_t k = 0; k < pending.size();) {
+            if (!pending[k].is_imm)
+                pending.erase(pending.begin() + k);
+            else
+                ++k;
+        }
+    }
+    std::vector<std::string> kept;
+    kept.reserve(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i)
+        if (!remove[i]) kept.push_back(lines[i]);
     return join_asm_lines(kept, trailing_nl);
 }
 
@@ -1787,6 +2140,7 @@ private:
         const std::string full = text_.str();
         if (text_mark > full.size()) return;
         std::string body = peephole_text(full.substr(text_mark), true);
+        body = forward_stack_stores(body);
         body = eliminate_dead_stack_stores(body);
         body = peephole_text(body, true);
         text_.str(full.substr(0, text_mark) + body);
