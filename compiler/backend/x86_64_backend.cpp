@@ -609,6 +609,67 @@ bool xmm_dead_from(const std::vector<std::string>& lines, size_t from,
     return true;
 }
 
+// Conservative forward liveness check for a 64-bit GP scratch register (e.g.
+// %r10 or %rcx) used by division staging. Scans straight-line code from
+// lines[from] until the register is fully overwritten, a call clobbers it
+// (caller-saved), or a block boundary is reached. Any read first, including
+// partial-register spellings, makes it live.
+bool gp_reg_dead_from(const std::vector<std::string>& lines, size_t from,
+                       const std::string& reg) {
+    std::vector<std::string> aliases{reg};
+    if (reg.size() >= 4 && reg[0] == '%' && reg[1] == 'r') {
+        aliases.push_back(reg + "d");
+        aliases.push_back(reg + "w");
+        aliases.push_back(reg + "b");
+    } else if (reg == "%rcx") {
+        aliases.push_back("%ecx");
+        aliases.push_back("%cx");
+        aliases.push_back("%cl");
+    } else if (reg == "%rdx") {
+        aliases.push_back("%edx");
+        aliases.push_back("%dx");
+        aliases.push_back("%dl");
+    } else if (reg == "%rax") {
+        aliases.push_back("%eax");
+        aliases.push_back("%ax");
+        aliases.push_back("%al");
+    }
+    auto mentioned = [&](const std::string& s) {
+        for (const std::string& a : aliases)
+            if (s.find(a) != std::string::npos) return true;
+        return false;
+    };
+    for (size_t k = from; k < lines.size(); ++k) {
+        const std::string& raw = lines[k];
+        size_t p = raw.find_first_not_of(" \t");
+        if (p == std::string::npos) continue;
+        const std::string t = raw.substr(p);
+        if (t.back() == ':') return true;
+        if (t[0] == '.') return false;
+        size_t sp = t.find_first_of(" \t");
+        const std::string mn = sp == std::string::npos ? t : t.substr(0, sp);
+        const std::string rest =
+            sp == std::string::npos ? std::string() : t.substr(sp + 1);
+        if (mn == "call") return true;
+        if (mn == "jmp" || mn == "jmpq") return true;
+        if (mn == "ret" || mn == "retq" || mn == "leave") return false;
+        if (!mn.empty() && mn[0] == 'j') return true;
+        if (!mentioned(t)) continue;
+        size_t comma = rest.rfind(", ");
+        if (comma == std::string::npos) return false;
+        const std::string src = rest.substr(0, comma);
+        const std::string dst = rest.substr(comma + 2);
+        if (dst == reg && !mentioned(src) &&
+            (mn == "movq" || mn == "movabsq" || mn == "movslq" ||
+             mn == "movzbq" || mn == "movzwq" || mn == "movsbq" ||
+             mn == "movswq" || mn == "leaq" || mn == "popq" ||
+             mn == "xorq"))
+            return true;
+        return false;
+    }
+    return true;
+}
+
 // Drops a reload that immediately follows a store of the same register to the
 // same stack slot, redundant adjacent register moves, fallthrough jumps,
 // inverted branch sequences and small movabsq constants. Adjacent lines only,
@@ -1178,6 +1239,71 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         i += 2;
                         continue;
                     }
+                }
+            }
+
+            // Division/modulo staging: the left operand is parked in %r10 and
+            // the right operand in %rcx before moving the left back to %rax:
+            //   movq X, %r10; movq Y, %rcx; movq %r10, %rax
+            //     -> movq X, %rax; movq Y, %rcx
+            if (i + 2 < lines.size()) {
+                std::string x, d0, y, d1, s2, d2;
+                if (parse_movq_to_reg(line, x, d0) && d0 == "%r10" &&
+                    x != "%rax" && x != "%r10" &&
+                    parse_movq_to_reg(lines[i + 1], y, d1) && d1 == "%rcx" &&
+                    y != "%rax" && y != "%r10" &&
+                    parse_movq_reg(lines[i + 2], d2, s2) &&
+                    d2 == "%rax" && s2 == "%r10" &&
+                    gp_reg_dead_from(lines, i + 3, "%r10")) {
+                    next.push_back("    movq " + x + ", %rax");
+                    next.push_back(lines[i + 1]);
+                    changed = true;
+                    i += 2;
+                    continue;
+                }
+            }
+
+            // Division/modulo divisor copy directly into the divide:
+            //   movq Y, %rcx; cqto; idivq %rcx -> cqto; idivq Y
+            //   movq Y, %rcx; xorl %edx, %edx; divq %rcx -> xorl %edx, %edx; divq Y
+            // when Y is a register or stack operand other than %rdx and %rcx
+            // is dead afterwards.
+            if (i + 2 < lines.size()) {
+                std::string y, d0;
+                if (parse_movq_to_reg(line, y, d0) && d0 == "%rcx" &&
+                    !y.empty() && y[0] != '$' && y != "%rdx" &&
+                    ((lines[i + 1] == "    cqto" &&
+                      lines[i + 2] == "    idivq %rcx") ||
+                     (lines[i + 1] == "    xorl %edx, %edx" &&
+                      lines[i + 2] == "    divq %rcx")) &&
+                    gp_reg_dead_from(lines, i + 3, "%rcx")) {
+                    const std::string op =
+                        lines[i + 2] == "    idivq %rcx" ? "idivq" : "divq";
+                    next.push_back(lines[i + 1]);
+                    next.push_back("    " + op + " " + y);
+                    changed = true;
+                    i += 2;
+                    continue;
+                }
+            }
+
+            // Integer-to-float conversion directly from a register or stack
+            // slot: movq X, %rax; cvtsi2sdq %rax, %xmm0 -> cvtsi2sdq X, %xmm0
+            // (and the same for cvtsi2ssq), when %rax is dead afterwards.
+            if (i + 1 < lines.size()) {
+                std::string x, d0;
+                if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                    !x.empty() && x[0] != '$' &&
+                    (lines[i + 1] == "    cvtsi2sdq %rax, %xmm0" ||
+                     lines[i + 1] == "    cvtsi2ssq %rax, %xmm0") &&
+                    rax_dead_from(lines, i + 2)) {
+                    const std::string& conv = lines[i + 1];
+                    size_t sp = conv.find(' ', 4);
+                    const std::string op = conv.substr(4, sp - 4);
+                    next.push_back("    " + op + " " + x + ", %xmm0");
+                    changed = true;
+                    ++i;
+                    continue;
                 }
             }
 

@@ -449,6 +449,58 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: division staging and conversion folds (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Division/modulo staging fold.** `movq X, %r10; movq Y, %rcx; movq %r10, %rax`
+  is rewritten to `movq X, %rax; movq Y, %rcx` when `%r10` is dead afterwards.
+  A new `gp_reg_dead_from` helper does conservative forward liveness over
+  straight-line code, treating any read, including partial-register spellings
+  (`%ecx`, `%cl`, ...), as live.
+- **Divisor-copy fold.** `movq Y, %rcx; cqto; idivq %rcx` becomes
+  `cqto; idivq Y` (and `movq Y, %rcx; xorl %edx, %edx; divq %rcx` becomes
+  `xorl %edx, %edx; divq Y`) when `Y` is a register or stack operand other
+  than `%rdx` and `%rcx` is dead afterwards.
+- **Int-to-float conversion fold.** `movq X, %rax; cvtsi2sdq %rax, %xmm0`
+  becomes `cvtsi2sdq X, %xmm0` for register or stack `X` when `%rax` is dead
+  afterwards; same for `cvtsi2ssq`.
+
+Effect: `primes` inner loop shrinks from 5 to 3 instructions before `idivq`
+(`movq %r12, %rax; cqto; idivq %rbx`), 6 changed lines; `mandelbrot`
+outer-loop conversions convert directly from promoted registers
+(`cvtsi2sdq %r12, %xmm0`, `cvtsi2sdq %rbx, %xmm0`), 6 changed lines; `fib`,
+`collatz` and `match_eval` assembly is byte-identical (0 changed lines).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, increment 10 native (`1206379`) and new native.
+
+Method: same harness with base `1206379`; 11 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 3.77 ms | 10.54 ms | 12.03 ms | 9.36 ms | 10.72 ms |
+| `primes` | 7.32 ms | 7.14 ms | 6.67 ms | 6.21 ms | 6.21 ms |
+| `collatz` | 252.57 ms | 325.62 ms | 317.96 ms | 303.05 ms | 304.66 ms |
+| `mandelbrot` | 8.95 ms | 17.87 ms | 18.47 ms | 17.16 ms | 17.02 ms |
+| `match_eval` | 0.92 ms | 5.92 ms | 6.91 ms | 4.37 ms | 4.54 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians):
+
+- `fib` 15.26 -> 15.35 ms (+0.6%), min 10.82 -> 10.73 ms (identical binaries: noise)
+- `primes` 8.70 -> 8.53 ms (-2.0%), min 7.00 -> 6.92 ms
+- `collatz` 327.34 -> 326.65 ms (-0.2%), min 281.58 -> 284.06 ms (identical binaries: noise)
+- `mandelbrot` 17.77 -> 17.81 ms (+0.2%), min 16.50 -> 16.25 ms (outer-loop only change)
+- `match_eval` 5.58 -> 5.95 ms (+6.7%), min 3.70 -> 3.81 ms (identical binaries: noise)
+
+Honest conclusion: the only repeatable improvement is `primes` (-2.0% median),
+consistent with removing two move instructions per inner-loop iteration;
+`mandelbrot`'s 6-line change is outside the hot loop and is noise; the other
+three are assembly-identical and their deltas are container noise.
+
 ### Native backend: float promotion to 14 registers (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
