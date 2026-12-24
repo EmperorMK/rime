@@ -449,6 +449,55 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: float promotion to 14 registers (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Expanded float promotion table.** `kMaxFloatPromoted` is now 14:
+  `%xmm8`-`%xmm15` plus `%xmm2`-`%xmm7`.
+- **Call-safety check for `%xmm2`-`%xmm7`.** `select_promotions` scans call
+  sites and allows the extra six registers only when every call in the function
+  passes at most two SSE argument registers (counting float arguments and SSE
+  aggregate parts via `classify_aggregate`), so SysV float argument setup can
+  never overwrite them before the around-call save inserted by
+  `save_float_promotions_around_calls`. Promoted float parameters always stay
+  in `%xmm8`-`%xmm15` (not argument registers), and the extra registers are
+  only used for loop-used locals or locals with `cnt >= 3`.
+- **Effect (`mandelbrot`).** 14 float locals are promoted instead of 8,
+  eliminating the `-104(%rbp)`, `-152(%rbp)` and `-168(%rbp)` stack round-trips
+  for `ci`, `zr2` and `zi2` in the inner loop; `fib`, `primes`, `collatz` and
+  `match_eval` assembly is byte-identical (0 changed lines), `mandelbrot` has
+  29 changed lines.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, increment 9 native (`14e207e`) and new native.
+
+Method: same harness with base `14e207e`; 11 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.07 ms | 12.09 ms | 11.83 ms | 10.31 ms | 10.05 ms |
+| `primes` | 6.54 ms | 6.76 ms | 6.80 ms | 6.35 ms | 6.08 ms |
+| `collatz` | 250.09 ms | 309.62 ms | 305.65 ms | 292.22 ms | 290.17 ms |
+| `mandelbrot` | 8.66 ms | 18.65 ms | 17.89 ms | 17.08 ms | 16.55 ms |
+| `match_eval` | 0.74 ms | 4.73 ms | 5.10 ms | 3.74 ms | 3.77 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 101 runs per
+workload, medians):
+
+- `fib` 12.70 -> 13.04 ms (+2.7%), min 10.30 -> 10.04 ms (identical binaries: noise)
+- `primes` 7.79 -> 7.75 ms (-0.4%), min 6.46 -> 6.40 ms (identical binaries: noise)
+- `collatz` 329.23 -> 326.17 ms (-0.9%), min 286.64 -> 294.77 ms (identical binaries: noise)
+- `mandelbrot` 20.11 -> 18.51 ms (-7.9%), min 18.03 -> 16.37 ms
+- `match_eval` 5.91 -> 5.85 ms (-1.2%), min 4.27 -> 4.46 ms (identical binaries: noise)
+
+Honest conclusion: the repeatable win is `mandelbrot` (-7.9% median, -9.2%
+min), where the extra promoted float locals remove stack traffic from the inner
+loop; all other workloads have no promoted-float change and are unchanged at
+the assembly level.
+
 ### Native backend: promotion-aware call-result stores (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:

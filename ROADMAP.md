@@ -143,6 +143,8 @@ Scalar parameter promotion increment: hot 64-bit integer parameters (`i64`/`u64`
 
 Call-result promotion fix: scalar call-result stores now use the promotion-aware slot accessor, so call-result temporaries are no longer force-demoted; `match_eval` main promotes `_4`/`_6` to `%r13`/`%r14` and `collatz` main promotes `_4` to `%r14`, removing stack round-trips in both hot loops. Pinned interleaved medians (201 alternating runs): `match_eval` -1.5%, `fib` -1.5%, `primes` -0.1%, `collatz` +0.1%, `mandelbrot` +0.2% (all within noise; `fib`/`primes`/`mandelbrot` binaries identical before and after); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
 
+Float promotion expansion: `kMaxFloatPromoted` increased from 8 to 14 by adding `%xmm2`-`%xmm7` when every call in the function passes at most two SSE argument registers (so call argument setup cannot clobber them before the around-call save); promoted float parameters stay in `%xmm8`-`%xmm15` and extra registers require loop use or 3+ references. `mandelbrot` now promotes 14 float locals, removing the `ci`/`zr2`/`zi2` stack round-trips from its inner loop; the other four benchmarks' assembly is byte-identical. Pinned interleaved medians (101 alternating runs): `mandelbrot` -7.9%, `collatz` -0.9%, `fib` +2.7%, `primes` -0.4%, `match_eval` -1.2% (only `mandelbrot` changed); all five outputs identical across C99/old-native/new-native. See `BENCHMARKS.md`.
+
 ---
 
 ## Session Handover (2026-12-23)
