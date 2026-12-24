@@ -2606,6 +2606,30 @@ private:
             promoted_.push_back(best);
         }
         // Float locals (f32/f64) are promoted into caller-saved xmm8-xmm15.
+        // xmm2-xmm7 are also usable when no call in the function passes more
+        // than two SSE arguments, so call argument setup never clobbers them
+        // before the around-call save is inserted. Promoted float parameters
+        // stay in xmm8-xmm15, which are not argument registers.
+        bool extra_float_safe = true;
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive || bb.term.kind != MirTermKind::Call) continue;
+            int sse = 0;
+            for (const MirOperand& arg : bb.term.args) {
+                TypeKind ak = kind(arg.type_id);
+                if (is_float(ak)) {
+                    ++sse;
+                } else if (is_aggregate_kind(ak)) {
+                    std::vector<AbiPart> parts;
+                    if (classify_aggregate(arg.type_id, parts)) {
+                        for (const AbiPart& part : parts) if (part.sse) ++sse;
+                    }
+                }
+            }
+            if (sse > 2) {
+                extra_float_safe = false;
+                break;
+            }
+        }
         for (int pick = 0; pick < kMaxFloatPromoted; ++pick) {
             LocalId best = kInvalidMirId;
             for (const MirLocal& loc : fn_.locals) {
@@ -2619,6 +2643,10 @@ private:
                 // require the same real reuse as integer parameters.
                 if (loc.is_param && !loop_use[loc.id] &&
                     reads[loc.id] < 3 && writes[loc.id] < 2) continue;
+                if (pick >= 8) {
+                    if (!extra_float_safe || loc.is_param) continue;
+                    if (!loop_use[loc.id] && cnt[loc.id] < 3) continue;
+                }
                 if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
@@ -4773,11 +4801,12 @@ private:
     std::vector<LocalId> promoted_;         // promotion index -> local
     std::map<int, LocalId> promoted_slot_;  // slot offset -> local
     std::vector<int> save_slot_;            // promotion index -> save slot
-    // Float locals live in caller-saved xmm8-xmm15 and are saved to frame
-    // slots around every call in the function.
-    static constexpr int kMaxFloatPromoted = 8;
+    // Float locals live in caller-saved xmm8-xmm15 (and xmm2-xmm7 when safe)
+    // and are saved to frame slots around every call in the function.
+    static constexpr int kMaxFloatPromoted = 14;
     static constexpr const char* kFloatPromRegs[kMaxFloatPromoted] = {
-        "%xmm8", "%xmm9", "%xmm10", "%xmm11", "%xmm12", "%xmm13", "%xmm14", "%xmm15"};
+        "%xmm8", "%xmm9", "%xmm10", "%xmm11", "%xmm12", "%xmm13", "%xmm14", "%xmm15",
+        "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"};
     std::vector<int> float_local_reg_;              // local -> float promotion index or -1
     std::vector<LocalId> promoted_floats_;          // float promotion index -> local
     std::map<int, LocalId> promoted_float_slot_;    // slot offset -> local
