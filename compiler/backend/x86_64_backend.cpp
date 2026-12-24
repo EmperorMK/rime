@@ -1,4 +1,5 @@
 #include "compiler/backend/x86_64_backend.hpp"
+#include "compiler/mir/opt.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -4962,6 +4963,261 @@ private:
 
 } // namespace
 
+namespace {
+
+// ---------------------------------------------------------------------------
+// Inlining of small leaf functions (native backend only).
+//
+// Every MIR Call terminator is emitted as a full stack-frame call: prologue,
+// argument marshalling, promoted-register save/restore, epilogue. For small
+// scalar helpers called in a loop (match_eval's `apply`, collatz's `steps`)
+// that overhead dwarfs the body. This pass rewrites eligible call sites at
+// the MIR level before emission: the callee's locals and blocks are cloned
+// into the caller under fresh ids, parameters are bound by ordinary
+// assignments, and each `return v` becomes `dest = v; goto <continuation>`.
+// The callee itself is left in place for other callers and spawns. The
+// rewritten program is re-validated by verify_mir; on any doubt the caller
+// falls back to the original MIR and emits ordinary calls.
+// ---------------------------------------------------------------------------
+
+constexpr size_t kInlineMaxCalleeStmts = 48;
+constexpr size_t kInlineMaxCalleeBlocks = 12;
+constexpr size_t kInlineMaxSitesPerCaller = 4;
+
+bool inlinable_rvalue_kind(MirRvalueKind k) {
+    switch (k) {
+        case MirRvalueKind::Use:
+        case MirRvalueKind::Binary:
+        case MirRvalueKind::Unary:
+        case MirRvalueKind::Cast:
+        case MirRvalueKind::VariantCtor:
+        case MirRvalueKind::OptionSome:
+        case MirRvalueKind::ResultOk:
+        case MirRvalueKind::ResultErr:
+        case MirRvalueKind::OptionIsSome:
+        case MirRvalueKind::ResultIsOk:
+        case MirRvalueKind::EnumTag:
+            return true;
+        default:
+            return false; // allocations, IO, handles: keep as real calls
+    }
+}
+
+bool small_leaf_ok(const MirFn& f, const SemanticInfo& sem) {
+    if (f.is_extern || f.blocks.empty()) return false;
+    if (f.entry >= f.blocks.size()) return false;
+    if (f.blocks.size() > kInlineMaxCalleeBlocks) return false;
+    if (f.ret_type >= sem.types.size()) return false;
+    if (!is_integer(sem.types[f.ret_type].kind)) return false; // scalar integer result only
+    size_t nstmts = 0;
+    size_t nreturns = 0;
+    for (const MirBasicBlock& bb : f.blocks) {
+        if (!bb.alive) return false;
+        nstmts += bb.stmts.size();
+        if (nstmts > kInlineMaxCalleeStmts) return false;
+        switch (bb.term.kind) {
+            case MirTermKind::Goto:
+                if (bb.term.target >= f.blocks.size()) return false;
+                break;
+            case MirTermKind::Branch:
+                if (bb.term.target >= f.blocks.size() ||
+                    bb.term.else_target >= f.blocks.size())
+                    return false;
+                if (bb.term.cond.kind == MirOperandKind::AddrOf) return false;
+                break;
+            case MirTermKind::Return:
+                if (!bb.term.has_ret_val) return false;
+                if (bb.term.ret_val.kind == MirOperandKind::AddrOf) return false;
+                ++nreturns;
+                break;
+            default:
+                return false; // Call / None / Unreachable: not a simple leaf
+        }
+        for (const MirStmt& st : bb.stmts) {
+            switch (st.kind) {
+                case MirStmtKind::Assign:
+                case MirStmtKind::CompoundAssign:
+                case MirStmtKind::Print:
+                case MirStmtKind::Nop:
+                    break;
+                default:
+                    return false;
+            }
+            if (!inlinable_rvalue_kind(st.rhs.kind)) return false;
+            const MirOperand* ops[] = {&st.rhs.a, &st.rhs.b, &st.rhs.c, &st.op};
+            for (const MirOperand* o : ops)
+                if (o->kind == MirOperandKind::AddrOf) return false;
+            for (const MirFieldInit& fi : st.rhs.fields)
+                if (fi.value.kind == MirOperandKind::AddrOf) return false;
+        }
+    }
+    if (nreturns == 0) return false;
+    for (const MirLocal& l : f.locals)
+        if (l.is_inout || l.is_arena || l.is_conc_scope) return false;
+    return true;
+}
+
+bool remap_operand_place(MirOperand& op, const std::map<LocalId, LocalId>& lmap) {
+    if (op.kind == MirOperandKind::Const) return true;
+    auto it = lmap.find(op.place.local);
+    if (it == lmap.end()) {
+        // Default-constructed operand in an unused slot (e.g. rhs.b for Use):
+        // only harmless when the callee has no locals at all.
+        return op.place.local == 0 && op.place.proj.empty() && lmap.empty();
+    }
+    op.place.local = it->second;
+    return true;
+}
+
+bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
+    MirTerminator call_term = caller.blocks[site_block].term;
+    if (!call_term.has_call_dest || !call_term.call_dest.is_bare_local())
+        return false;
+    if (call_term.call_dest.local >= caller.locals.size()) return false;
+    if (call_term.target >= caller.blocks.size() ||
+        !caller.blocks[call_term.target].alive)
+        return false;
+    if (call_term.args.size() != callee.param_locals.size()) return false;
+    for (const MirOperand& a : call_term.args)
+        if (a.kind == MirOperandKind::AddrOf) return false;
+
+    std::map<LocalId, LocalId> lmap;
+    const LocalId lbase = static_cast<LocalId>(caller.locals.size());
+    for (size_t i = 0; i < callee.locals.size(); ++i)
+        lmap[callee.locals[i].id] = static_cast<LocalId>(lbase + i);
+
+    std::map<BlockId, BlockId> bmap;
+    const BlockId bbase = static_cast<BlockId>(caller.blocks.size());
+    for (size_t i = 0; i < callee.blocks.size(); ++i)
+        bmap[callee.blocks[i].id] = static_cast<BlockId>(bbase + i);
+
+    // Build the cloned body first; nothing is committed to `caller` until the
+    // whole clone succeeds.
+    std::vector<MirBasicBlock> new_blocks;
+    new_blocks.reserve(callee.blocks.size());
+    for (const MirBasicBlock& src : callee.blocks) {
+        MirBasicBlock dst;
+        dst.id = bmap.at(src.id);
+        dst.alive = true;
+        for (const MirStmt& st : src.stmts) {
+            MirStmt c = st;
+            if (c.kind == MirStmtKind::Assign ||
+                c.kind == MirStmtKind::CompoundAssign) {
+                auto it = lmap.find(c.lhs.local);
+                if (it == lmap.end()) return false;
+                c.lhs.local = it->second;
+            }
+            if (!remap_operand_place(c.rhs.a, lmap)) return false;
+            if (!remap_operand_place(c.rhs.b, lmap)) return false;
+            if (!remap_operand_place(c.rhs.c, lmap)) return false;
+            if (!remap_operand_place(c.op, lmap)) return false;
+            for (MirFieldInit& fi : c.rhs.fields)
+                if (!remap_operand_place(fi.value, lmap)) return false;
+            dst.stmts.push_back(std::move(c));
+        }
+        MirTerminator t = src.term;
+        switch (t.kind) {
+            case MirTermKind::Goto: {
+                auto it = bmap.find(t.target);
+                if (it == bmap.end()) return false;
+                t.target = it->second;
+                break;
+            }
+            case MirTermKind::Branch: {
+                auto it = bmap.find(t.target);
+                auto jt = bmap.find(t.else_target);
+                if (it == bmap.end() || jt == bmap.end()) return false;
+                t.target = it->second;
+                t.else_target = jt->second;
+                if (!remap_operand_place(t.cond, lmap)) return false;
+                break;
+            }
+            case MirTermKind::Return: {
+                if (!remap_operand_place(t.ret_val, lmap)) return false;
+                MirStmt asg;
+                asg.kind = MirStmtKind::Assign;
+                asg.lhs = call_term.call_dest; // caller's place, already in caller space
+                asg.rhs.kind = MirRvalueKind::Use;
+                asg.rhs.type_id = callee.ret_type;
+                asg.rhs.a = t.ret_val;
+                dst.stmts.push_back(std::move(asg));
+                t = MirTerminator();
+                t.kind = MirTermKind::Goto;
+                t.target = call_term.target; // call continuation block
+                break;
+            }
+            default:
+                return false;
+        }
+        dst.term = t;
+        new_blocks.push_back(std::move(dst));
+    }
+
+    std::vector<MirStmt> binds;
+    binds.reserve(callee.param_locals.size());
+    for (size_t k = 0; k < callee.param_locals.size(); ++k) {
+        auto it = lmap.find(callee.param_locals[k]);
+        if (it == lmap.end()) return false;
+        TypeId ptype = 0;
+        for (const MirLocal& l : callee.locals)
+            if (l.id == callee.param_locals[k]) { ptype = l.type_id; break; }
+        MirStmt b;
+        b.kind = MirStmtKind::Assign;
+        b.lhs.local = it->second;
+        b.rhs.kind = MirRvalueKind::Use;
+        b.rhs.type_id = ptype;
+        b.rhs.a = call_term.args[k]; // caller's operand, already in caller space
+        binds.push_back(std::move(b));
+    }
+
+    // Commit: cloned locals (never parameters: the prologue must not touch
+    // them; the binding assignments initialize them), cloned blocks, then the
+    // call site becomes bindings followed by a jump into the cloned entry.
+    for (size_t i = 0; i < callee.locals.size(); ++i) {
+        MirLocal nl = callee.locals[i];
+        nl.id = static_cast<LocalId>(lbase + i);
+        nl.is_param = false;
+        caller.locals.push_back(std::move(nl));
+    }
+    for (MirBasicBlock& nb : new_blocks)
+        caller.blocks.push_back(std::move(nb));
+    MirBasicBlock& site = caller.blocks[site_block];
+    for (MirStmt& b : binds)
+        site.stmts.push_back(std::move(b));
+    MirTerminator nt;
+    nt.kind = MirTermKind::Goto;
+    nt.target = bmap.at(callee.entry);
+    site.term = nt;
+    return true;
+}
+
+void inline_small_leaf_calls(MirProgram& prog, const SemanticInfo& sem) {
+    std::map<uint32_t, size_t> fn_pos;
+    for (size_t i = 0; i < prog.functions.size(); ++i)
+        fn_pos.emplace(prog.functions[i].fn_idx, i);
+
+    for (size_t ci = 0; ci < prog.functions.size(); ++ci) {
+        MirFn& caller = prog.functions[ci];
+        if (caller.is_extern || caller.blocks.empty()) continue;
+        const size_t nblocks = caller.blocks.size(); // cloned blocks are appended beyond this
+        size_t sites = 0;
+        for (size_t bi = 0; bi < nblocks && sites < kInlineMaxSitesPerCaller; ++bi) {
+            if (!caller.blocks[bi].alive) continue;
+            if (caller.blocks[bi].term.kind != MirTermKind::Call) continue;
+            auto it = fn_pos.find(caller.blocks[bi].term.fn_idx);
+            if (it == fn_pos.end()) continue;
+            const size_t fi = it->second;
+            if (prog.functions[fi].fn_idx == caller.fn_idx) continue; // no self-call
+            const MirFn& callee = prog.functions[fi];
+            if (!small_leaf_ok(callee, sem)) continue;
+            if (inline_call_site(caller, callee, static_cast<BlockId>(bi)))
+                ++sites;
+        }
+    }
+}
+
+} // namespace
+
 CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo& sem,
                                       OptProfile) {
     CodegenOutput out;
@@ -4972,10 +5228,20 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     size_t local_label = 0;
     Layouts layouts(sem);
 
+    // Increment 14: inline small leaf functions (native only). Work on a
+    // private copy so the C99 path and the driver's MIR are untouched; if the
+    // rewrite fails structural verification, fall back to the original.
+    MirProgram work = mir;
+    inline_small_leaf_calls(work, sem);
+    {
+        std::string verr;
+        if (!verify_mir(work, sem, verr)) work = mir;
+    }
+
     // Spawn sites are numbered in declaration order so the caller-side
     // pthread_create can reference the matching trampoline.
     std::map<const MirStmt*, uint32_t> spawn_ids;
-    for (const MirFn& fn : mir.functions) {
+    for (const MirFn& fn : work.functions) {
         for (const MirBasicBlock& bb : fn.blocks) {
             if (!bb.alive) continue;
             for (const MirStmt& st : bb.stmts) {
@@ -4993,7 +5259,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
             return out;
         }
     }
-    for (const MirFn& fn : mir.functions) {
+    for (const MirFn& fn : work.functions) {
         FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids);
         e.emit();
         if (!e.ok()) {
@@ -5003,8 +5269,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         }
     }
 
-    if (mir.entry_fn_idx != kInvalidMirId) {
-        const FnSig& main_sig = sem.functions[mir.entry_fn_idx];
+    if (work.entry_fn_idx != kInvalidMirId) {
+        const FnSig& main_sig = sem.functions[work.entry_fn_idx];
         const bool takes_args = main_sig.param_types.size() == 1 &&
                                  sem.types[main_sig.param_types[0]].kind == TypeKind::Args;
         text << "    .globl main\n";
