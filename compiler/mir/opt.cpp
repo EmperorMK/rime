@@ -278,6 +278,237 @@ bool fold_rvalue(MirRvalue& rv, const SemanticInfo& sem, MirOptStats& stats) {
     return false;
 }
 
+// Applies `fn` to every operand read by a statement, mirroring the read
+// positions used by eliminate_dead_temps.
+template <typename Stmt, typename Fn>
+void for_each_stmt_read(Stmt& st, Fn&& fn) {
+    switch (st.kind) {
+        case MirStmtKind::Nop:
+            return;
+        case MirStmtKind::Assign:
+            if (rvalue_uses_a(st.rhs.kind) &&
+                !(st.rhs.kind == MirRvalueKind::VariantCtor && st.rhs.a.type_id == 0))
+                fn(st.rhs.a);
+            if (rvalue_uses_b(st.rhs.kind)) fn(st.rhs.b);
+            if (rvalue_uses_c(st.rhs.kind)) fn(st.rhs.c);
+            for (auto& fi : st.rhs.fields) fn(fi.value);
+            return;
+        case MirStmtKind::CompoundAssign:
+        case MirStmtKind::Print:
+        case MirStmtKind::ChanClose:
+        case MirStmtKind::FileFlush:
+        case MirStmtKind::FileClose:
+        case MirStmtKind::StringClear:
+        case MirStmtKind::VecClear:
+        case MirStmtKind::MapClear:
+        case MirStmtKind::TcpClose:
+        case MirStmtKind::TcpListenerClose:
+        case MirStmtKind::TlsClose:
+            fn(st.op);
+            return;
+        case MirStmtKind::RegionWrite:
+        case MirStmtKind::AtomicStore:
+        case MirStmtKind::StringPush:
+        case MirStmtKind::StringPushChar:
+        case MirStmtKind::VecPush:
+            fn(st.rhs.a);
+            fn(st.rhs.b);
+            return;
+        case MirStmtKind::MapInsert:
+            fn(st.rhs.a);
+            fn(st.rhs.b);
+            fn(st.rhs.c);
+            return;
+        case MirStmtKind::ScopeSpawn:
+            for (auto& a : st.spawn_args) fn(a);
+            return;
+        default:
+            return;
+    }
+}
+
+// True when every path from the function entry to `target` passes through
+// `def`. Both blocks must be reachable.
+bool block_dominates(const MirFn& fn, BlockId def, BlockId target) {
+    if (def == target) return true;
+    if (fn.entry >= fn.blocks.size() || def >= fn.blocks.size() || target >= fn.blocks.size())
+        return false;
+    auto reachable = [&](BlockId goal, bool stop_at_def) {
+        std::vector<bool> vis(fn.blocks.size(), false);
+        std::queue<BlockId> q;
+        vis[fn.entry] = true;
+        q.push(fn.entry);
+        while (!q.empty()) {
+            BlockId cur = q.front();
+            q.pop();
+            if (cur == goal) return true;
+            if (stop_at_def && cur == def) continue;
+            const auto& t = fn.blocks[cur].term;
+            auto push = [&](BlockId tgt) {
+                if (tgt != kInvalidMirId && tgt < fn.blocks.size() &&
+                    fn.blocks[tgt].alive && !vis[tgt]) {
+                    vis[tgt] = true;
+                    q.push(tgt);
+                }
+            };
+            if (t.kind == MirTermKind::Goto || t.kind == MirTermKind::Call) push(t.target);
+            else if (t.kind == MirTermKind::Branch) { push(t.target); push(t.else_target); }
+        }
+        return false;
+    };
+    if (!reachable(def, false) || !reachable(target, false)) return false;
+    return !reachable(target, true);
+}
+
+// Eliminates a one-shot enum alias such as `_2 = move _0(op)` by rewriting
+// every read of the destination to the source, when the source is never
+// written, neither local has a Drop, and the definition dominates all uses.
+// Returns true after rewriting one alias.
+bool propagate_enum_move_alias_once(MirFn& fn, const SemanticInfo& sem, MirOptStats& stats) {
+    const size_t n = fn.locals.size();
+    if (n == 0) return false;
+    std::vector<int> write_cnt(n, 0);
+    std::vector<int> read_cnt(n, 0);
+    std::vector<int> other_cnt(n, 0);
+    struct Def { size_t bb; size_t stmt; LocalId dst; LocalId src; };
+    std::vector<Def> defs;
+    auto note_read = [&](const MirOperand& op) {
+        if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) {
+            if (op.place.local < n) ++read_cnt[op.place.local];
+        } else if (op.kind == MirOperandKind::AddrOf) {
+            if (op.place.local < n) ++other_cnt[op.place.local];
+        }
+    };
+    auto note_term_reads = [&](const MirTerminator& term) {
+        if (term.kind == MirTermKind::Branch) note_read(term.cond);
+        else if (term.kind == MirTermKind::Return && term.has_ret_val) note_read(term.ret_val);
+        else if (term.kind == MirTermKind::Call) {
+            for (const auto& a : term.args) note_read(a);
+            if (term.has_call_dest && term.call_dest.local < n) ++write_cnt[term.call_dest.local];
+        }
+    };
+    for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+        const MirBasicBlock& bb = fn.blocks[bi];
+        if (!bb.alive) continue;
+        for (size_t si = 0; si < bb.stmts.size(); ++si) {
+            const MirStmt& st = bb.stmts[si];
+            if (st.kind == MirStmtKind::Nop) continue;
+            if (st.kind == MirStmtKind::Assign) {
+                if (st.lhs.local < n) {
+                    ++write_cnt[st.lhs.local];
+                    if (!st.lhs.is_bare_local()) ++other_cnt[st.lhs.local];
+                }
+                if (st.rhs.arena_local != kInvalidMirId && st.rhs.arena_local < n)
+                    ++other_cnt[st.rhs.arena_local];
+                if (st.lhs.is_bare_local() && st.rhs.kind == MirRvalueKind::Use &&
+                    (st.rhs.a.kind == MirOperandKind::Copy ||
+                     st.rhs.a.kind == MirOperandKind::Move) &&
+                    st.rhs.a.place.is_bare_local() &&
+                    st.lhs.local != st.rhs.a.place.local) {
+                    defs.push_back({bi, si, st.lhs.local, st.rhs.a.place.local});
+                }
+            } else if (st.kind == MirStmtKind::CompoundAssign) {
+                if (st.lhs.local < n) {
+                    ++write_cnt[st.lhs.local];
+                    ++other_cnt[st.lhs.local];
+                }
+            } else if (st.kind == MirStmtKind::ScopeSpawn) {
+                if (st.spawn_dest < n) ++write_cnt[st.spawn_dest];
+                if (st.spawn_scope_local < n) ++other_cnt[st.spawn_scope_local];
+            } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
+                       st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
+                       st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                       st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
+                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
+                       st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                if (st.local < n) ++other_cnt[st.local];
+            } else if (st.kind == MirStmtKind::RegionWrite) {
+                if (st.lhs.local < n) ++other_cnt[st.lhs.local];
+            }
+            for_each_stmt_read(st, note_read);
+        }
+        note_term_reads(bb.term);
+    }
+    auto rewrite_op = [&](MirOperand& op, LocalId from, LocalId to) {
+        if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+            op.place.local == from) {
+            op.place.local = to;
+        }
+    };
+    for (const Def& d : defs) {
+        if (d.dst >= n || d.src >= n) continue;
+        const MirLocal& dl = fn.locals[d.dst];
+        const MirLocal& sl = fn.locals[d.src];
+        if (dl.is_param || dl.is_inout || dl.is_arena || dl.is_conc_scope) continue;
+        if (sl.is_inout || sl.is_arena || sl.is_conc_scope) continue;
+        if (write_cnt[d.dst] != 1 || other_cnt[d.dst] != 0) continue;
+        if (read_cnt[d.dst] == 0) continue;
+        if (write_cnt[d.src] != 0 || other_cnt[d.src] != 0) continue;
+        if (dl.type_id == 0 || dl.type_id != sl.type_id) continue;
+        if (dl.type_id >= sem.types.size()) continue;
+        if (sem.types[dl.type_id].kind != TypeKind::Enum) continue;
+        if (sem.lookup_drop(dl.type_id) != kInvalidId) continue;
+        // Definition must dominate every read, and reads in the same block
+        // must come after the definition.
+        bool reads_ok = true;
+        for (size_t bi = 0; bi < fn.blocks.size() && reads_ok; ++bi) {
+            const MirBasicBlock& bb = fn.blocks[bi];
+            if (!bb.alive) continue;
+            bool has_read = false;
+            for (size_t si = 0; si < bb.stmts.size() && !has_read; ++si) {
+                if (bb.stmts[si].kind == MirStmtKind::Nop) continue;
+                for_each_stmt_read(bb.stmts[si], [&](const MirOperand& op) {
+                    if ((op.kind == MirOperandKind::Copy ||
+                         op.kind == MirOperandKind::Move) &&
+                        op.place.local == d.dst) {
+                        has_read = true;
+                        if (bi == d.bb && si < d.stmt) reads_ok = false;
+                    }
+                });
+            }
+            if (bb.term.kind == MirTermKind::Branch) {
+                const MirOperand& op = bb.term.cond;
+                if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                    op.place.local == d.dst) has_read = true;
+            } else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val) {
+                const MirOperand& op = bb.term.ret_val;
+                if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                    op.place.local == d.dst) has_read = true;
+            } else if (bb.term.kind == MirTermKind::Call) {
+                for (const auto& op : bb.term.args) {
+                    if ((op.kind == MirOperandKind::Copy ||
+                         op.kind == MirOperandKind::Move) &&
+                        op.place.local == d.dst) has_read = true;
+                }
+            }
+            if (has_read && !block_dominates(fn, static_cast<BlockId>(d.bb),
+                                              static_cast<BlockId>(bi)))
+                reads_ok = false;
+        }
+        if (!reads_ok) continue;
+        for (auto& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            for (auto& st : bb.stmts) {
+                if (st.kind == MirStmtKind::Nop) continue;
+                for_each_stmt_read(st, [&](MirOperand& op) {
+                    rewrite_op(op, d.dst, d.src);
+                });
+            }
+            auto rw_term = [&](MirOperand& op) { rewrite_op(op, d.dst, d.src); };
+            if (bb.term.kind == MirTermKind::Branch) rw_term(bb.term.cond);
+            else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val)
+                rw_term(bb.term.ret_val);
+            else if (bb.term.kind == MirTermKind::Call)
+                for (auto& a : bb.term.args) rw_term(a);
+        }
+        fn.blocks[d.bb].stmts[d.stmt].kind = MirStmtKind::Nop;
+        ++stats.copies_propagated;
+        return true;
+    }
+    return false;
+}
+
 bool optimize_fn_local(MirFn& fn, const SemanticInfo& sem, bool do_copy_prop, MirOptStats& stats) {
     bool changed = false;
     auto addr_taken = find_addr_taken(fn);
@@ -600,6 +831,9 @@ MirOptStats optimize_mir(MirProgram& prog, const SemanticInfo& sem, OptProfile p
         for (int iter = 0; iter < max_iters; ++iter) {
             bool c = false;
             c |= optimize_fn_local(fn, sem, do_copy_prop, stats);
+            if (do_copy_prop) {
+                while (propagate_enum_move_alias_once(fn, sem, stats)) c = true;
+            }
             c |= thread_empty_gotos(fn);
             c |= prune_unreachable(fn, stats);
             if (do_copy_prop) c |= eliminate_dead_temps(fn, stats);
