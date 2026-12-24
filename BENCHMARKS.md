@@ -449,6 +449,57 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: power-of-two div/mod strength reduction (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Signed `/ 2^k` and `% 2^k` rewritten to work in place on `%rax`** without
+  parking the dividend through `%r10`. Signed division emits
+  `q = (x + signbits) >> k`: for `k == 1` a single `shrq $63, %rcx` yields the
+  0/1 sign contribution; for larger `k`, `sarq $63` plus `andq $(d-1)`.
+- **Signed remainder uses the identity `(x + adj) mod d - adj`**
+  (`andq $(d-1), %rax; subq %rcx, %rax`), so the original `x` never needs
+  saving. (An earlier draft computed `q - q*d`, which the `option_result_try`
+  test caught; fixed before commit.)
+- `x / 1` emits nothing; `x % 1` emits `xorl %eax, %eax`.
+- The path is restricted to genuine integer constants and `fits_int32(d - 1)`,
+  so char/enum-tag constants and huge divisors fall back to the general path.
+- The unsigned path keeps `andq`/`shrq` but no longer relies on the `%r10`
+  save.
+
+Effect: `collatz` changed 17 assembly lines — the `x % 2` sequence drops from
+11 instructions to 7 and `x / 2` from 8 to 6; `fib`, `primes`, `mandelbrot`
+and `match_eval` are byte-identical (0 changed lines).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, increment 11 native (`d16dcdb`) and new native.
+
+Method: same harness with base `d16dcdb`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 3.85 ms | 10.81 ms | 11.90 ms | 9.22 ms | 10.14 ms |
+| `primes` | 6.54 ms | 6.60 ms | 6.52 ms | 6.34 ms | 6.11 ms |
+| `collatz` | 240.22 ms | 304.35 ms | 281.25 ms | 284.82 ms | 272.54 ms |
+| `mandelbrot` | 8.29 ms | 18.06 ms | 17.42 ms | 16.40 ms | 16.26 ms |
+| `match_eval` | 0.64 ms | 5.01 ms | 4.69 ms | 3.91 ms | 3.65 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians):
+
+- `fib` 13.10 -> 12.74 ms (-2.8%, identical binaries: noise)
+- `primes` 8.05 -> 8.00 ms (-0.6%, identical binaries: noise)
+- `collatz` 313.19 -> 287.32 ms (-8.3%), min 279.82 -> 250.33 ms
+- `mandelbrot` 17.67 -> 17.52 ms (-0.8%, identical binaries: noise)
+- `match_eval` 5.75 -> 5.55 ms (-3.5%, identical binaries: noise)
+
+Honest conclusion: the repeatable win is `collatz` (-8.3% median, -10.5% min),
+consistent with removing 4 instructions per `% 2` and 2 per `/ 2` in its hot
+loop; collatz remains ~17% slower than the C99 -O3 path. The other four
+deltas are container noise on assembly-identical binaries.
+
 ### Native backend: division staging and conversion folds (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
