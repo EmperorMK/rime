@@ -102,6 +102,25 @@ bool parse_movq_reg(const std::string& line, std::string& dst, std::string& src)
     return is_reg(src) && is_reg(dst);
 }
 
+// Parses "movsd %xmmA, %xmmB" / "movss %xmmA, %xmmB" (register moves only).
+bool parse_movs_reg(const std::string& line, std::string& dst, std::string& src,
+                     std::string& op) {
+    if (line.compare(0, 10, "    movsd ") == 0) op = "movsd";
+    else if (line.compare(0, 10, "    movss ") == 0) op = "movss";
+    else return false;
+    size_t comma = line.find(", ", 10);
+    if (comma == std::string::npos) return false;
+    auto is_xmm = [](const std::string& r) {
+        if (r.compare(0, 4, "%xmm") != 0 || r.size() <= 4) return false;
+        for (size_t i = 4; i < r.size(); ++i)
+            if (r[i] < '0' || r[i] > '9') return false;
+        return true;
+    };
+    src = line.substr(10, comma - 10);
+    dst = line.substr(comma + 2);
+    return is_xmm(src) && is_xmm(dst);
+}
+
 bool fits_int32(long long v) { return v >= -2147483648LL && v <= 2147483647LL; }
 
 // Parses "    movq $<imm>, %reg" or "    movabsq $<imm>, %reg" (decimal).
@@ -390,6 +409,19 @@ std::string peephole_text(const std::string& in) {
                     !ys_store && ys_reg == "%xmm0" && xs_off == ys_off && xs_op == ys_op) {
                     dup = true;
                 }
+                if (!dup) {
+                    std::string d1, s1, d2, s2, op1, op2;
+                    if (parse_movq_reg(line, d1, s1) && d1 == "%rax" &&
+                        lines[i - 1] == "    movq %rax, %r10" &&
+                        parse_movq_reg(lines[i - 2], d2, s2) && d2 == "%rax" && s1 == s2) {
+                        dup = true;
+                    } else if (parse_movs_reg(line, d1, s1, op1) && d1 == "%xmm0" &&
+                               lines[i - 1] == "    movaps %xmm0, %xmm1" &&
+                               parse_movs_reg(lines[i - 2], d2, s2, op2) &&
+                               d2 == "%xmm0" && s1 == s2 && op1 == op2) {
+                        dup = true;
+                    }
+                }
                 if (dup) {
                     changed = true;
                     continue;
@@ -401,7 +433,17 @@ std::string peephole_text(const std::string& in) {
             //   mov A,B; mov C,B (C != B)     -> drop the first move
             if (i + 1 < lines.size()) {
                 std::string d1, s1, d2, s2;
+                bool pair = false;
                 if (parse_movq_reg(line, d1, s1) && parse_movq_reg(lines[i + 1], d2, s2)) {
+                    pair = true;
+                } else {
+                    std::string op1, op2;
+                    if (parse_movs_reg(line, d1, s1, op1) &&
+                        parse_movs_reg(lines[i + 1], d2, s2, op2) && op1 == op2) {
+                        pair = true;
+                    }
+                }
+                if (pair) {
                     if (d2 == s2 || (d2 == s1 && s2 == d1)) {
                         next.push_back(line);
                         changed = true;
@@ -414,6 +456,33 @@ std::string peephole_text(const std::string& in) {
                         ++i;
                         continue;
                     }
+                }
+            }
+
+            // Collapse a value copied through %rax/%xmm0 when the third line
+            // overwrites it:
+            //   mov A, %rax; movq %rax, %r10; mov B, %rax -> mov A, %r10; mov B, %rax
+            //   mov A, %xmm0; movaps %xmm0, %xmm1; mov B, %xmm0 -> mov A, %xmm1; mov B, %xmm0
+            if (i + 2 < lines.size()) {
+                std::string d1, s1, d2, s2;
+                if (parse_movq_reg(line, d1, s1) && d1 == "%rax" &&
+                    lines[i + 1] == "    movq %rax, %r10" &&
+                    parse_movq_reg(lines[i + 2], d2, s2) && d2 == "%rax") {
+                    next.push_back("    movq " + s1 + ", %r10");
+                    next.push_back(lines[i + 2]);
+                    changed = true;
+                    i += 2;
+                    continue;
+                }
+                std::string op1, op2;
+                if (parse_movs_reg(line, d1, s1, op1) && d1 == "%xmm0" &&
+                    lines[i + 1] == "    movaps %xmm0, %xmm1" &&
+                    parse_movs_reg(lines[i + 2], d2, s2, op2) && d2 == "%xmm0") {
+                    next.push_back("    " + op1 + " " + s1 + ", %xmm1");
+                    next.push_back(lines[i + 2]);
+                    changed = true;
+                    i += 2;
+                    continue;
                 }
             }
 
@@ -1065,6 +1134,7 @@ public:
     void emit() {
         if (fn_.is_extern) return;
         select_promotions();
+        const int max_attempts = static_cast<int>(promoted_.size() + promoted_floats_.size());
         for (int attempt = 0;; ++attempt) {
             promo_conflict_local_ = -1;
             const size_t text_mark = static_cast<size_t>(text_.tellp());
@@ -1091,7 +1161,11 @@ public:
                 text_ << "    movq " << mem(save_slot_[i]) << ", " << kPromRegs[i] << "\n";
             text_ << "    leave\n";
             text_ << "    ret\n";
-            if (promo_conflict_local_ < 0 || attempt >= kMaxPromoted) return;
+            if (promo_conflict_local_ < 0 || attempt >= max_attempts) {
+                if (promo_conflict_local_ < 0 && !promoted_floats_.empty())
+                    save_float_promotions_around_calls(text_mark);
+                return;
+            }
             // A raw slot use hit a promoted local: roll the output back and
             // retry with that local demoted.
             std::string t = text_.str();
@@ -1122,6 +1196,41 @@ private:
         auto it = promoted_slot_.find(off);
         if (it != promoted_slot_.end() && promo_conflict_local_ < 0)
             promo_conflict_local_ = it->second;
+        auto fit = promoted_float_slot_.find(off);
+        if (fit != promoted_float_slot_.end() && promo_conflict_local_ < 0)
+            promo_conflict_local_ = fit->second;
+    }
+    // XMM registers are caller-saved in the SysV ABI, so promoted float locals
+    // are saved to frame slots before every call in the function and restored
+    // after it. The function body is already in text_, so rewrite its lines.
+    void save_float_promotions_around_calls(size_t text_mark) {
+        const std::string full = text_.str();
+        if (text_mark > full.size()) return;
+        const std::string body = full.substr(text_mark);
+        std::string out;
+        out.reserve(body.size() + 512);
+        size_t pos = 0;
+        while (pos < body.size()) {
+            size_t nl = body.find('\n', pos);
+            std::string line = body.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            const bool is_call = line.compare(0, 9, "    call ") == 0;
+            if (is_call) {
+                for (size_t i = 0; i < promoted_floats_.size(); ++i)
+                    out += "    movsd " + std::string(kFloatPromRegs[i]) + ", " +
+                           std::to_string(float_save_slot_[i]) + "(%rbp)\n";
+            }
+            out += line;
+            if (nl != std::string::npos) out += '\n';
+            if (is_call) {
+                for (size_t i = 0; i < promoted_floats_.size(); ++i)
+                    out += "    movsd " + std::to_string(float_save_slot_[i]) + "(%rbp), " +
+                           std::string(kFloatPromRegs[i]) + "\n";
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        text_.str(full.substr(0, text_mark) + out);
+        text_.seekp(0, std::ios::end);
     }
     std::string bb_label(BlockId id) const {
         return ".L" + std::to_string(fn_.fn_idx) + "_" + std::to_string(id);
@@ -1239,7 +1348,9 @@ private:
     // out to be reachable through its stack slot is demoted and re-emitted.
     void select_promotions() {
         local_reg_.assign(fn_.locals.size(), -1);
+        float_local_reg_.assign(fn_.locals.size(), -1);
         promoted_.clear();
+        promoted_floats_.clear();
         // Blocks that are part of a CFG cycle (loops): locals used there are
         // accessed many times per call, so promotion still pays off even when
         // the local is only referenced from a single block.
@@ -1341,6 +1452,22 @@ private:
             local_reg_[best] = pick;
             promoted_.push_back(best);
         }
+        // Float locals (f32/f64) are promoted into caller-saved xmm8-xmm15.
+        for (int pick = 0; pick < kMaxFloatPromoted; ++pick) {
+            LocalId best = kInvalidMirId;
+            for (const MirLocal& loc : fn_.locals) {
+                if (float_local_reg_[loc.id] != -1) continue;
+                if (loc.is_param || loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                TypeKind k = kind(loc.type_id);
+                if (k != TypeKind::F32 && k != TypeKind::F64) continue;
+                if (cnt[loc.id] < 2) continue;
+                if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
+                if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
+            }
+            if (best == kInvalidMirId) break;
+            float_local_reg_[best] = pick;
+            promoted_floats_.push_back(best);
+        }
     }
 
     void demote(LocalId lid) {
@@ -1350,6 +1477,12 @@ private:
         local_reg_[lid] = -1;
         for (size_t i = 0; i < promoted_.size(); ++i)
             local_reg_[promoted_[i]] = static_cast<int>(i);
+        std::vector<LocalId> keep_f;
+        for (LocalId p : promoted_floats_) if (p != lid) keep_f.push_back(p);
+        promoted_floats_ = keep_f;
+        float_local_reg_[lid] = -1;
+        for (size_t i = 0; i < promoted_floats_.size(); ++i)
+            float_local_reg_[promoted_floats_[i]] = static_cast<int>(i);
     }
 
     void allocate_slots() {
@@ -1384,6 +1517,8 @@ private:
         }
         promoted_slot_.clear();
         for (LocalId lid : promoted_) promoted_slot_[slot_[lid]] = lid;
+        promoted_float_slot_.clear();
+        for (LocalId lid : promoted_floats_) promoted_float_slot_[slot_[lid]] = lid;
         if (is_memory_aggregate(fn_.ret_type)) {
             off -= 8;
             sret_slot_ = off;
@@ -1411,6 +1546,11 @@ private:
         for (size_t i = 0; i < promoted_.size(); ++i) {
             off -= 8;
             save_slot_[i] = off;
+        }
+        float_save_slot_.assign(promoted_floats_.size(), 0);
+        for (size_t i = 0; i < promoted_floats_.size(); ++i) {
+            off -= 8;
+            float_save_slot_[i] = off;
         }
         frame_ = ((-off) + 15) / 16 * 16;
     }
@@ -2514,8 +2654,20 @@ private:
         if (!via_ptr) {
             auto it = promoted_slot_.find(off);
             if (it != promoted_slot_.end()) return kPromRegs[local_reg_[it->second]];
+            // A generic (non-float) access to a promoted float slot: demote it.
+            if (promoted_float_slot_.find(off) != promoted_float_slot_.end()) note_conflict(off);
         }
         return std::to_string(off) + (via_ptr ? "(%r11)" : "(%rbp)");
+    }
+
+    // Slot accessor for scalar float loads/stores: may use a promoted xmm reg.
+    std::string mem_at_float(int off, bool via_ptr) const {
+        if (!via_ptr) {
+            auto fit = promoted_float_slot_.find(off);
+            if (fit != promoted_float_slot_.end())
+                return kFloatPromRegs[float_local_reg_[fit->second]];
+        }
+        return mem_at(off, via_ptr);
     }
 
     // Width-aware scalar load/store: aggregate fields can be narrower than the
@@ -2553,7 +2705,7 @@ private:
             text_ << "    movq %rdx, " << mem_at(off + 8, via_ptr) << "\n";
         } else if (is_float(k)) {
             text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
-                  << mem_at(off, via_ptr) << "\n";
+                  << mem_at_float(off, via_ptr) << "\n";
         } else {
             store_scalar_at(off, via_ptr, k);
         }
@@ -2572,7 +2724,7 @@ private:
         }
         if (is_float(k)) {
             text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " "
-                  << mem_at(off, via_ptr) << ", %xmm0\n";
+                  << mem_at_float(off, via_ptr) << ", %xmm0\n";
             return true;
         }
         if (k == TypeKind::Enum && !sem_.enums[sem_.types[t].decl_id].has_payload) {
@@ -2598,7 +2750,7 @@ private:
         TypeKind k = kind(t);
         if (is_float(k)) {
             text_ << "    mov" << (k == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
-                  << mem_at(off, via_ptr) << "\n";
+                  << mem_at_float(off, via_ptr) << "\n";
             return true;
         }
         if (k == TypeKind::Str) {
@@ -3298,7 +3450,7 @@ private:
                         // The hidden pointer destination was filled by the callee.
                     } else if (is_float(rk)) {
                         text_ << "    mov" << (rk == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
-                              << mem(slot_[t.call_dest.local]) << "\n";
+                              << mem_at_float(slot_[t.call_dest.local], false) << "\n";
                     } else if (is_aggregate_kind(rk)) {
                         std::vector<AbiPart> parts;
                         if (!classify_aggregate(dest_tid, parts))
@@ -3360,6 +3512,15 @@ private:
     std::vector<LocalId> promoted_;         // promotion index -> local
     std::map<int, LocalId> promoted_slot_;  // slot offset -> local
     std::vector<int> save_slot_;            // promotion index -> save slot
+    // Float locals live in caller-saved xmm8-xmm15 and are saved to frame
+    // slots around every call in the function.
+    static constexpr int kMaxFloatPromoted = 8;
+    static constexpr const char* kFloatPromRegs[kMaxFloatPromoted] = {
+        "%xmm8", "%xmm9", "%xmm10", "%xmm11", "%xmm12", "%xmm13", "%xmm14", "%xmm15"};
+    std::vector<int> float_local_reg_;              // local -> float promotion index or -1
+    std::vector<LocalId> promoted_floats_;          // float promotion index -> local
+    std::map<int, LocalId> promoted_float_slot_;    // slot offset -> local
+    std::vector<int> float_save_slot_;              // float promotion index -> save slot
     mutable int promo_conflict_local_ = -1; // local hit by a raw slot use
     int scratch_ = 0;
     int frame_ = 0;
