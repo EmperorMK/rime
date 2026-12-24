@@ -102,55 +102,349 @@ bool parse_movq_reg(const std::string& line, std::string& dst, std::string& src)
     return is_reg(src) && is_reg(dst);
 }
 
-// Drops a reload that immediately follows a store of the same register to the
-// same stack slot, and redundant adjacent register moves. Adjacent lines only,
-// so no branch can target a removed instruction.
-std::string peephole_text(const std::string& in) {
-    std::string out;
-    std::string prev;
-    bool has_prev = false;
-    bool prev_nl = false;
+bool fits_int32(long long v) { return v >= -2147483648LL && v <= 2147483647LL; }
+
+// Parses "    movq $<imm>, %reg" or "    movabsq $<imm>, %reg" (decimal).
+bool parse_movq_imm(const std::string& line, std::string& reg, long long& imm) {
+    static const std::string kMovq = "    movq $";
+    static const std::string kMovabsq = "    movabsq $";
     size_t start = 0;
-    auto flush_prev = [&]() {
-        out += prev;
-        if (prev_nl) out += '\n';
-        has_prev = false;
+    if (line.compare(0, kMovq.size(), kMovq) == 0) start = kMovq.size();
+    else if (line.compare(0, kMovabsq.size(), kMovabsq) == 0) start = kMovabsq.size();
+    else return false;
+    size_t comma = line.find(", %", start);
+    if (comma == std::string::npos) return false;
+    std::string num = line.substr(start, comma - start);
+    size_t j = 0;
+    bool neg = false;
+    if (j < num.size() && (num[j] == '-' || num[j] == '+')) { neg = num[j] == '-'; j++; }
+    if (j == num.size()) return false;
+    long long v = 0;
+    for (; j < num.size(); ++j) {
+        if (num[j] < '0' || num[j] > '9') return false;
+        v = v * 10 + (num[j] - '0');
+    }
+    imm = neg ? -v : v;
+    reg = "%" + line.substr(comma + 3);
+    return true;
+}
+
+// Parses "<off>(%rbp)" into off.
+bool parse_stack_slot(const std::string& s, long& off) {
+    if (s.size() < 7 || s.compare(s.size() - 6, 6, "(%rbp)") != 0) return false;
+    std::string o = s.substr(0, s.size() - 6);
+    size_t j = 0;
+    bool neg = false;
+    if (j < o.size() && (o[j] == '-' || o[j] == '+')) { neg = o[j] == '-'; j++; }
+    if (j == o.size()) return false;
+    long v = 0;
+    for (; j < o.size(); ++j) {
+        if (o[j] < '0' || o[j] > '9') return false;
+        v = v * 10 + (o[j] - '0');
+    }
+    off = neg ? -v : v;
+    return true;
+}
+
+// Parses "    movb %reg8, off(%rbp)" (byte store to a stack slot).
+bool parse_movb_slot(const std::string& line, std::string& reg, long& off) {
+    const std::string prefix = "    movb %";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    reg = "%" + line.substr(prefix.size(), comma - prefix.size());
+    return parse_stack_slot(line.substr(comma + 2), off);
+}
+
+// Parses "    movsd off(%rbp), %reg" (zero-extending byte load from a slot).
+bool parse_movzbq_slot(const std::string& line, std::string& reg, long& off) {
+    const std::string prefix = "    movzbq ";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", %", prefix.size());
+    if (comma == std::string::npos) return false;
+    if (!parse_stack_slot(line.substr(prefix.size(), comma - prefix.size()), off)) return false;
+    reg = "%" + line.substr(comma + 3);
+    return true;
+}
+
+// Parses "    movsd %xmmN, off(%rbp)" / "    movsd off(%rbp), %xmmN"
+// (and movss). `op` receives the mnemonic so store/reload widths must match.
+bool parse_movs_slot(const std::string& line, bool& is_store, std::string& reg,
+                      long& off, std::string& op) {
+    if (line.compare(0, 10, "    movsd ") == 0) op = "movsd";
+    else if (line.compare(0, 10, "    movss ") == 0) op = "movss";
+    else return false;
+    auto is_xmm = [](const std::string& r) {
+        if (r.compare(0, 4, "%xmm") != 0 || r.size() <= 4) return false;
+        for (size_t i = 4; i < r.size(); ++i)
+            if (r[i] < '0' || r[i] > '9') return false;
+        return true;
     };
+    size_t comma = line.find(", ", 10);
+    if (comma == std::string::npos) return false;
+    std::string lhs = line.substr(10, comma - 10);
+    std::string rhs = line.substr(comma + 2);
+    if (is_xmm(lhs)) {
+        if (!parse_stack_slot(rhs, off)) return false;
+        reg = lhs;
+        is_store = true;
+        return true;
+    }
+    if (!is_xmm(rhs)) return false;
+    if (!parse_stack_slot(lhs, off)) return false;
+    reg = rhs;
+    is_store = false;
+    return true;
+}
+
+// Parses "    j<cc> <target>" where cc is a conditional jump suffix.
+bool parse_jcc_line(const std::string& line, std::string& cc, std::string& target) {
+    const std::string prefix = "    j";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t sp = line.find(' ', prefix.size());
+    if (sp == std::string::npos) return false;
+    cc = line.substr(prefix.size(), sp - prefix.size());
+    if (cc.empty() || cc == "mp") return false;
+    for (char ch : cc)
+        if (ch < 'a' || ch > 'z') return false;
+    target = line.substr(sp + 1);
+    return !target.empty() && target.find(' ') == std::string::npos;
+}
+
+bool invert_jcc(const std::string& cc, std::string& out) {
+    static const char* const kPairs[][2] = {
+        {"e", "ne"}, {"ne", "e"}, {"l", "ge"}, {"ge", "l"}, {"le", "g"},
+        {"g", "le"}, {"b", "ae"}, {"ae", "b"}, {"be", "a"}, {"a", "be"},
+        {"s", "ns"}, {"ns", "s"}, {"o", "no"}, {"no", "o"}, {"p", "np"}, {"np", "p"},
+    };
+    for (const auto& pair : kPairs) {
+        if (cc == pair[0]) { out = pair[1]; return true; }
+    }
+    return false;
+}
+
+// Counts references to the stack slot "<off>(%rbp)" in the whole assembly
+// text, ignoring matches embedded in a longer offset (e.g. "10(%rbp)" for 0).
+int count_slot_uses(const std::string& text, long off) {
+    const std::string token = std::to_string(off) + "(%rbp)";
+    int count = 0;
+    size_t pos = 0;
+    while ((pos = text.find(token, pos)) != std::string::npos) {
+        char before = pos > 0 ? text[pos - 1] : '\0';
+        bool ok_before = !(before >= '0' && before <= '9') && before != '-' && before != '+';
+        char after = pos + token.size() < text.size() ? text[pos + token.size()] : '\0';
+        bool ok_after = !(after >= '0' && after <= '9');
+        if (ok_before && ok_after) count++;
+        pos += token.size();
+    }
+    return count;
+}
+
+// True when the line zero-extends %al into %rax/eax.
+bool is_zero_extend_al(const std::string& line) {
+    return line == "    movzbq %al, %rax" || line == "    movzbl %al, %eax";
+}
+
+// Drops a reload that immediately follows a store of the same register to the
+// same stack slot, redundant adjacent register moves, fallthrough jumps,
+// inverted branch sequences and small movabsq constants. Adjacent lines only,
+// so no branch can target a removed instruction, and labels are never removed.
+std::string peephole_text(const std::string& in) {
+    std::vector<std::string> lines;
+    const bool trailing_nl = !in.empty() && in.back() == '\n';
+    size_t start = 0;
     while (start < in.size()) {
         size_t nl = in.find('\n', start);
-        bool has_nl = nl != std::string::npos;
-        std::string line = in.substr(start, has_nl ? nl - start : std::string::npos);
-        start = has_nl ? nl + 1 : in.size();
-        if (has_prev) {
-            bool p_store = false, c_store = false;
-            std::string p_reg, c_reg;
-            long p_off = 0, c_off = 0;
-            if (parse_movq_slot(prev, p_store, p_reg, p_off) &&
-                parse_movq_slot(line, c_store, c_reg, c_off) &&
-                p_store && !c_store && p_reg == c_reg && p_off == c_off) {
+        if (nl == std::string::npos) {
+            lines.push_back(in.substr(start));
+            break;
+        }
+        lines.push_back(in.substr(start, nl - start));
+        start = nl + 1;
+    }
+    if (lines.empty()) return in;
+
+    // Rewrites only ever inspect adjacent lines and never drop a label, so a
+    // branch can never target a removed instruction. Repeat until stable so
+    // chained patterns (store/reload, then duplicate zero-extension) are
+    // caught; the pass count is capped to guarantee termination.
+    for (size_t pass = 0; pass < 4; ++pass) {
+        bool changed = false;
+        std::vector<std::string> next;
+        next.reserve(lines.size());
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string& line = lines[i];
+
+            // movabsq $imm, %reg -> movq $imm, %reg when imm fits in int32
+            // (movq sign-extends the 32-bit immediate, same 64-bit value).
+            {
+                std::string reg;
+                long long imm = 0;
+                static const std::string kMovabsq = "    movabsq $";
+                if (line.compare(0, kMovabsq.size(), kMovabsq) == 0 &&
+                    parse_movq_imm(line, reg, imm) && fits_int32(imm)) {
+                    next.push_back("    movq $" + std::to_string(imm) + ", " + reg);
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // Fallthrough jump: "jmp .Lx" directly before ".Lx:".
+            if (line.compare(0, 8, "    jmp ") == 0 && i + 1 < lines.size() &&
+                lines[i + 1] == line.substr(8) + ":") {
+                changed = true;
                 continue;
             }
-            std::string d1, s1, d2, s2;
-            if (parse_movq_reg(prev, d1, s1) && parse_movq_reg(line, d2, s2)) {
-                // mov X,X, or mov A,B; mov B,A: the second move is redundant.
-                if (d2 == s2 || (d2 == s1 && s2 == d1)) {
-                    flush_prev();
-                    continue;
-                }
-                // mov A,B; mov C,B (C != B): the first move is dead.
-                if (d2 == d1 && s2 != d2) {
-                    prev = line;
-                    prev_nl = has_nl;
+
+            // Conditional branch over an unconditional jump:
+            //   jCC L1 / jmp L2 / L1:  ->  j!CC L2 / L1:
+            {
+                std::string cc, target, inv;
+                if (parse_jcc_line(line, cc, target) && i + 2 < lines.size() &&
+                    lines[i + 1].compare(0, 8, "    jmp ") == 0 &&
+                    lines[i + 2] == target + ":" && invert_jcc(cc, inv)) {
+                    next.push_back("    j" + inv + " " + lines[i + 1].substr(8));
+                    changed = true;
+                    ++i;  // skip the unconditional jump
                     continue;
                 }
             }
-            flush_prev();
+
+            // Store followed by reload of the same slot: forward the stored
+            // value through the register instead of reloading from memory.
+            if (i + 1 < lines.size()) {
+                bool p_store = false, c_store = false;
+                std::string p_reg, c_reg;
+                long p_off = 0, c_off = 0;
+                if (parse_movq_slot(line, p_store, p_reg, p_off) &&
+                    parse_movq_slot(lines[i + 1], c_store, c_reg, c_off) &&
+                    p_store && !c_store && p_off == c_off) {
+                    // The slot has exactly these two references: forward the
+                    // register and drop the store as well.
+                    const bool single_use = count_slot_uses(in, p_off) == 2;
+                    if (p_reg == c_reg) {
+                        if (!single_use) next.push_back(line);
+                    } else if (single_use) {
+                        next.push_back("    movq %" + p_reg + ", %" + c_reg);
+                    } else {
+                        next.push_back(line);
+                        next.push_back("    movq %" + p_reg + ", %" + c_reg);
+                    }
+                    changed = true;
+                    ++i;
+                    continue;
+                }
+                std::string b_reg, z_reg;
+                long b_off = 0, z_off = 0;
+                if (parse_movb_slot(line, b_reg, b_off) &&
+                    parse_movzbq_slot(lines[i + 1], z_reg, z_off) && b_off == z_off) {
+                    if (count_slot_uses(in, b_off) != 2) next.push_back(line);
+                    next.push_back("    movzbq " + b_reg + ", " + z_reg);
+                    changed = true;
+                    ++i;
+                    continue;
+                }
+                bool xs_store = false, ys_store = false;
+                std::string xs_reg, ys_reg, xs_op, ys_op;
+                long xs_off = 0, ys_off = 0;
+                if (parse_movs_slot(line, xs_store, xs_reg, xs_off, xs_op) &&
+                    parse_movs_slot(lines[i + 1], ys_store, ys_reg, ys_off, ys_op) &&
+                    xs_store && !ys_store && xs_off == ys_off && xs_op == ys_op) {
+                    const bool single_use = count_slot_uses(in, xs_off) == 2;
+                    if (xs_reg == ys_reg) {
+                        if (!single_use) next.push_back(line);
+                    } else if (single_use) {
+                        next.push_back("    movaps " + xs_reg + ", " + ys_reg);
+                    } else {
+                        next.push_back(line);
+                        next.push_back("    movaps " + xs_reg + ", " + ys_reg);
+                    }
+                    changed = true;
+                    ++i;
+                    continue;
+                }
+            }
+
+            // Reload of a slot into %rax/%xmm0 that is already there: the
+            // previous line moves the register to a scratch register and the
+            // line before it loaded the same slot, with no store in between
+            // (e.g. x * x or x + x).
+            if (i >= 2) {
+                std::string p_reg, q_reg;
+                long p_off = 0, q_off = 0;
+                bool p_store = false, q_store = false;
+                bool dup = false;
+                if (parse_movq_slot(line, p_store, p_reg, p_off) && !p_store &&
+                    p_reg == "rax" && lines[i - 1] == "    movq %rax, %r10" &&
+                    parse_movq_slot(lines[i - 2], q_store, q_reg, q_off) &&
+                    !q_store && q_reg == "rax" && p_off == q_off) {
+                    dup = true;
+                }
+                bool xs_store = false, ys_store = false;
+                std::string xs_reg, ys_reg, xs_op, ys_op;
+                long xs_off = 0, ys_off = 0;
+                if (!dup && parse_movs_slot(line, xs_store, xs_reg, xs_off, xs_op) &&
+                    !xs_store && xs_reg == "%xmm0" &&
+                    lines[i - 1] == "    movaps %xmm0, %xmm1" &&
+                    parse_movs_slot(lines[i - 2], ys_store, ys_reg, ys_off, ys_op) &&
+                    !ys_store && ys_reg == "%xmm0" && xs_off == ys_off && xs_op == ys_op) {
+                    dup = true;
+                }
+                if (dup) {
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // Redundant adjacent register moves:
+            //   mov X,X  or  mov A,B; mov B,A  -> drop the second move
+            //   mov A,B; mov C,B (C != B)     -> drop the first move
+            if (i + 1 < lines.size()) {
+                std::string d1, s1, d2, s2;
+                if (parse_movq_reg(line, d1, s1) && parse_movq_reg(lines[i + 1], d2, s2)) {
+                    if (d2 == s2 || (d2 == s1 && s2 == d1)) {
+                        next.push_back(line);
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+                    if (d2 == d1 && s2 != d2) {
+                        next.push_back(lines[i + 1]);
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+                }
+            }
+
+            // Redundant zero-extension of %al when %rax already holds the
+            // zero-extended %al and only byte stores of %al happened since.
+            if (is_zero_extend_al(line)) {
+                size_t j = i;
+                bool dup = false;
+                while (j > 0) {
+                    const std::string& p = lines[j - 1];
+                    if (p.compare(0, 14, "    movb %al, ") == 0) { --j; continue; }
+                    if (is_zero_extend_al(p)) dup = true;
+                    break;
+                }
+                if (dup) {
+                    changed = true;
+                    continue;
+                }
+            }
+
+            next.push_back(line);
         }
-        prev = line;
-        prev_nl = has_nl;
-        has_prev = true;
+        lines.swap(next);
+        if (!changed) break;
     }
-    if (has_prev) flush_prev();
+
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out += lines[i];
+        if (i + 1 < lines.size() || trailing_nl) out += '\n';
+    }
     return out;
 }
 
@@ -1468,9 +1762,6 @@ private:
             }
             case MirStmtKind::CompoundAssign: {
                 if (!load_place(st.lhs)) return false;
-                if (is_float(kind(st.op.type_id))) text_ << "    movaps %xmm0, %xmm1\n";
-                else text_ << "    movq %rax, %r10\n";
-                if (!eval_operand(st.op)) return false;
                 BinOp op = st.compound_op;
                 switch (op) {
                     case BinOp::AddAssign: op = BinOp::Add; break;
@@ -1480,6 +1771,15 @@ private:
                     case BinOp::ModAssign: op = BinOp::Mod; break;
                     default: break;
                 }
+                // Constant integer right operand: use the immediate form on %rax.
+                if (!is_float(kind(st.op.type_id)) && st.op.kind == MirOperandKind::Const &&
+                    (st.op.constant.kind == MirConstKind::Int ||
+                     st.op.constant.kind == MirConstKind::Char) &&
+                    emit_binop_imm(op, st.op.constant.int_val, kind(st.op.type_id)))
+                    return store_lhs(st.lhs);
+                if (is_float(kind(st.op.type_id))) text_ << "    movaps %xmm0, %xmm1\n";
+                else text_ << "    movq %rax, %r10\n";
+                if (!eval_operand(st.op)) return false;
                 if (!emit_binop(op, kind(st.op.type_id))) return false;
                 return store_lhs(st.lhs);
             }
@@ -1718,9 +2018,40 @@ private:
                     return true;
                 }
                 const TypeKind opk = kind(rv.a.type_id);
-                if (!eval_operand(rv.a)) return false;
-                if (is_float(opk)) text_ << "    movaps %xmm0, %xmm1\n";
-                else text_ << "    movq %rax, %r10\n";
+                if (is_float(opk)) {
+                    if (!eval_operand(rv.a)) return false;
+                    text_ << "    movaps %xmm0, %xmm1\n";
+                } else {
+                    auto const_imm = [](const MirOperand& o, int64_t& imm) {
+                        if (o.kind != MirOperandKind::Const) return false;
+                        if (o.constant.kind != MirConstKind::Int &&
+                            o.constant.kind != MirConstKind::Char)
+                            return false;
+                        imm = o.constant.int_val;
+                        return true;
+                    };
+                    const bool commutative =
+                        rv.bin_op == BinOp::Add || rv.bin_op == BinOp::Mul ||
+                        rv.bin_op == BinOp::BitAnd || rv.bin_op == BinOp::And ||
+                        rv.bin_op == BinOp::BitOr || rv.bin_op == BinOp::Or ||
+                        rv.bin_op == BinOp::BitXor ||
+                        rv.bin_op == BinOp::Eq || rv.bin_op == BinOp::Ne;
+                    int64_t imm_a = 0, imm_b = 0;
+                    const bool a_const = const_imm(rv.a, imm_a);
+                    const bool b_const = const_imm(rv.b, imm_b);
+                    // Constant left operand of a commutative op: evaluate the
+                    // right operand and use the immediate form (same result).
+                    if (a_const && !b_const && commutative && fits_int32(imm_a)) {
+                        if (!eval_operand(rv.b)) return false;
+                        if (!emit_binop_imm(rv.bin_op, imm_a, opk))
+                            return fail("native backend: missing immediate form for operator");
+                        return true;
+                    }
+                    if (!eval_operand(rv.a)) return false;
+                    // Constant right operand: apply it as an immediate on %rax.
+                    if (b_const && emit_binop_imm(rv.bin_op, imm_b, opk)) return true;
+                    text_ << "    movq %rax, %r10\n";
+                }
                 // Strength-reduce division and remainder by a positive power
                 // of two into shifts and masks (exact for signed and unsigned).
                 if (rv.b.kind == MirOperandKind::Const && !is_float(opk) &&
@@ -1991,7 +2322,10 @@ private:
                 return true;
             case MirConstKind::Int:
             case MirConstKind::Char:
-                text_ << "    movabsq $" << c.int_val << ", %rax\n";
+                if (fits_int32(c.int_val))
+                    text_ << "    movq $" << c.int_val << ", %rax\n";
+                else
+                    text_ << "    movabsq $" << c.int_val << ", %rax\n";
                 return true;
             case MirConstKind::Float: {
                 if (kind(c.type_id) == TypeKind::F32) {
@@ -2016,10 +2350,14 @@ private:
                 text_ << "    movq $" << lbl << "_len, %rdx\n";
                 return true;
             }
-            case MirConstKind::EnumUnitTag:
-                text_ << "    movabsq $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
-                      << ", %rax\n";
+            case MirConstKind::EnumUnitTag: {
+                const auto tag = sem_.enums[c.enum_idx].variants[c.variant_idx].tag;
+                if (fits_int32(tag))
+                    text_ << "    movq $" << tag << ", %rax\n";
+                else
+                    text_ << "    movabsq $" << tag << ", %rax\n";
                 return true;
+            }
             case MirConstKind::FnAddr:
                 return fail("native backend: function pointers are not supported");
             default:
@@ -2450,6 +2788,58 @@ private:
                 return true;
             default:
                 return fail("native backend: unsupported binary operator");
+        }
+    }
+
+    // Immediate right operand form of emit_binop: the left operand is in %rax.
+    // Returns false when there is no immediate form (Div/Mod, non-integer
+    // kinds, or an immediate outside the signed 32-bit range) so the caller
+    // falls back to the general register path.
+    bool emit_binop_imm(BinOp op, int64_t imm, TypeKind k) {
+        if (is_float(k) || !fits_int32(imm)) return false;
+        const bool sgn = is_signed(k);
+        const std::string v = std::to_string(imm);
+        switch (op) {
+            case BinOp::Add:
+                text_ << "    addq $" << v << ", %rax\n";
+                return true;
+            case BinOp::Sub:
+                text_ << "    subq $" << v << ", %rax\n";
+                return true;
+            case BinOp::Mul:
+                text_ << "    imulq $" << v << ", %rax\n";
+                return true;
+            case BinOp::BitAnd:
+            case BinOp::And:
+                text_ << "    andq $" << v << ", %rax\n";
+                return true;
+            case BinOp::BitOr:
+            case BinOp::Or:
+                text_ << "    orq $" << v << ", %rax\n";
+                return true;
+            case BinOp::BitXor:
+                text_ << "    xorq $" << v << ", %rax\n";
+                return true;
+            case BinOp::Eq:
+                text_ << "    cmpq $" << v << ", %rax\n    sete %al\n    movzbq %al, %rax\n";
+                return true;
+            case BinOp::Ne:
+                text_ << "    cmpq $" << v << ", %rax\n    setne %al\n    movzbq %al, %rax\n";
+                return true;
+            case BinOp::Lt:
+                text_ << "    cmpq $" << v << ", %rax\n    set" << (sgn ? "l" : "b") << " %al\n    movzbq %al, %rax\n";
+                return true;
+            case BinOp::Le:
+                text_ << "    cmpq $" << v << ", %rax\n    set" << (sgn ? "le" : "be") << " %al\n    movzbq %al, %rax\n";
+                return true;
+            case BinOp::Gt:
+                text_ << "    cmpq $" << v << ", %rax\n    set" << (sgn ? "g" : "a") << " %al\n    movzbq %al, %rax\n";
+                return true;
+            case BinOp::Ge:
+                text_ << "    cmpq $" << v << ", %rax\n    set" << (sgn ? "ge" : "ae") << " %al\n    movzbq %al, %rax\n";
+                return true;
+            default:
+                return false;
         }
     }
 
