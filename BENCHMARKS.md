@@ -449,6 +449,81 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: compare/load fusion, direct call-argument loading and in-place promoted-register updates (2026-12-24)
+
+Changes in `compiler/backend/x86_64_backend.cpp`:
+
+- **Compare/load fusion.** `peephole_text` now takes a `function_text` flag
+  (enabled by `optimize_function_text`, which runs on each function's own
+  emitted slice). Inside a function, `%rax` is scratch at MIR statement
+  boundaries, so adjacent compare sequences are folded when the line after the
+  compare consumes the flags (`setcc` or `jcc`):
+  - `movq X, %rax; cmpq Y, %rax` -> `cmpq Y, X` (X register or stack slot,
+    Y register/immediate/stack, never two memory operands).
+  - `movq X, %rax; cmpq %rax, %rD` -> `cmpq X, %rD`.
+  - Four-line form `movq X, %rax; movq %rax, %r10; movq Y, %rax; cmpq %rax, %r10`
+    -> `cmpq Y, X`, or the two-line fallback when both X and Y are memory.
+  - `movslq X, %rax; cmpq $imm, %rax` -> `cmpl $imm, X` for an int32
+    immediate (signed 32-bit comparison flags are identical).
+- **Direct call-argument loading.** In the `Call` terminator, `Staged` gained a
+  `direct` flag and a `bare_value_local` check (Copy/Move with no projections,
+  not inout/arena/concurrency scope). Bare-local arguments are loaded straight
+  into the SysV argument registers instead of going through scratch stack slots:
+  64-bit integer and pointer-handle kinds, `f32`/`f64`, `str` (both halves),
+  and aggregate register-class parts (loaded via `mem_at`/`mem_at_float`, so
+  promoted locals load from their promoted register). Constants, projections,
+  `AddrOf` and stack-overflow arguments keep the existing staging path.
+- **In-place updates of promoted integer registers.** A chain
+  `movq %rX, %rax; <op> ..., %rax; movq %rax, %rX` (one or more
+  `addq/subq/andq/orq/xorq/imulq/shlq/sarq/shrq` operations whose source does
+  not mention `%rax`, ending in a store back to the same `%rX` for
+  `%rbx`/`%r12`-`%r15`) is rewritten to `<op> ..., %rX`, provided the following
+  line does not read `%rax`/`%al`. This covers multi-op chains such as
+  collatz's `imulq $3` + `addq $1`.
+- **Load followed by store into a promoted register.**
+  `movq X, %rax; movq %rax, %rY` -> `movq X, %rY` (X int32 immediate,
+  register or stack slot; the pair is dropped when X is already `%rY`), guarded
+  by the next line not reading `%rax`/`%al`.
+
+Method: same harness; the pre-change compiler was built from commit `994b0e9`,
+the post-change compiler from the working tree; 11 runs per workload, medians
+and min; outputs identical across the C99 path, old native and new native for
+all five workloads. All five workloads emit different assembly (changed lines
+vs base: `fib` 3, `primes` 36, `collatz` 49, `mandelbrot` 40, `match_eval` 70).
+Representative changes: `fib` folds `movq -8(%rbp), %rax; cmpq $2, %rax` into
+`cmpq $2, -8(%rbp)`; `collatz` turns the inner loop update into
+`imulq $3, %rbx; addq $1, %rbx`; `match_eval` removes the scratch staging
+copies around the call arguments and turns the enum tag tests into
+`cmpl $0/1/2, -16(%rbp)`.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.55 ms | 11.97 ms | 16.54 ms | 10.32 ms | 13.23 ms |
+| `primes` | 7.01 ms | 7.16 ms | 7.12 ms | 6.38 ms | 6.26 ms |
+| `collatz` | 252.86 ms | 318.84 ms | 320.04 ms | 302.85 ms | 290.88 ms |
+| `mandelbrot` | 9.08 ms | 20.78 ms | 21.41 ms | 20.32 ms | 20.54 ms |
+| `match_eval` | 1.44 ms | 11.06 ms | 9.51 ms | 9.69 ms | 9.00 ms |
+
+The 11-run harness medians for `fib` and `collatz` are visibly noisy (an
+earlier 11-run harness pass on the same binaries gave `fib` 11.05 -> 11.28 ms
+and `collatz` 325.54 -> 356.12 ms). Pinned interleaved check (`taskset -c 0`,
+alternating old/new, 101 runs per workload, medians):
+
+- `fib` 15.34 -> 14.73 ms (-4.0%), min 11.81 -> 12.06 ms
+- `primes` 8.42 -> 8.21 ms (-2.6%), min 6.52 -> 6.48 ms
+- `collatz` 358.59 -> 315.36 ms (-12.1%), min 315.42 -> 284.65 ms
+- `mandelbrot` 20.86 -> 21.14 ms (+1.3%), min 19.41 -> 19.43 ms
+- `match_eval` 11.75 -> 9.93 ms (-15.5%), min 10.21 -> 8.93 ms
+
+Honest conclusion: the clearest, repeatable gains are `match_eval` (about
+-15%, mostly from removing the call-argument scratch staging and fusing the
+enum tag compares) and `collatz` (about -12%, from the in-place promoted
+register update and compare fusion), with smaller gains on `fib` and `primes`.
+`mandelbrot` is within run-to-run noise (its assembly still changes, but the
+hot floating-point loop barely uses the new integer rules). The native backend
+remains slower than the C99 -O3 path because non-promoted statements still
+round-trip through `%rax`/`%xmm0` and stack slots.
+
 ### Shared cross-project binary cache (2026-12-22)
 
 Content-addressed binary cache shared across all projects

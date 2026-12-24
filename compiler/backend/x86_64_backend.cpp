@@ -338,11 +338,107 @@ bool is_zero_extend_al(const std::string& line) {
     return line == "    movzbq %al, %rax" || line == "    movzbl %al, %eax";
 }
 
+// True for a plain register operand like "%rax" or "%xmm0".
+bool is_reg_operand(const std::string& s) {
+    if (s.size() < 2 || s[0] != '%') return false;
+    for (size_t i = 1; i < s.size(); ++i)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9')))
+            return false;
+    return true;
+}
+
+bool is_stack_operand(const std::string& s) {
+    long off = 0;
+    return parse_stack_slot(s, off);
+}
+
+bool is_promo_reg(const std::string& s) {
+    return s == "%rbx" || s == "%r12" || s == "%r13" || s == "%r14" ||
+           s == "%r15";
+}
+
+// Parses "    movq <src>, %<reg>" where src is an int32 immediate, a register
+// or a stack slot. Returns the source in assembly syntax and the destination
+// register including '%'.
+bool parse_movq_to_reg(const std::string& line, std::string& src,
+                        std::string& dst) {
+    std::string reg;
+    long long imm = 0;
+    if (parse_movq_imm(line, reg, imm)) {
+        if (!fits_int32(imm)) return false;
+        src = "$" + std::to_string(imm);
+        dst = reg;
+        return true;
+    }
+    bool is_store = false;
+    long off = 0;
+    if (parse_movq_slot(line, is_store, reg, off)) {
+        if (is_store) return false;
+        src = std::to_string(off) + "(%rbp)";
+        dst = "%" + reg;
+        return true;
+    }
+    return parse_movq_reg(line, dst, src);
+}
+
+// Parses "    movslq <src>, %<reg>".
+bool parse_movslq_to_reg(const std::string& line, std::string& src,
+                          std::string& dst) {
+    bool from_slot = false;
+    std::string s;
+    long off = 0;
+    if (!parse_movslq(line, from_slot, s, off, dst)) return false;
+    src = from_slot ? (std::to_string(off) + "(%rbp)") : s;
+    return true;
+}
+
+// Parses "    cmpq <src>, <dst>".
+bool parse_cmpq_line(const std::string& line, std::string& src,
+                      std::string& dst) {
+    const std::string prefix = "    cmpq ";
+    if (line.compare(0, prefix.size(), prefix) != 0) return false;
+    size_t comma = line.find(", ", prefix.size());
+    if (comma == std::string::npos) return false;
+    src = line.substr(prefix.size(), comma - prefix.size());
+    dst = line.substr(comma + 2);
+    return !src.empty() && !dst.empty();
+}
+
+// True when the line consumes the flags set by a preceding compare.
+bool line_consumes_flags(const std::string& line) {
+    if (line.compare(0, 8, "    set") == 0) return true;
+    std::string cc, target;
+    return parse_jcc_line(line, cc, target);
+}
+
+// Parses a two-operand ALU instruction on %rax: "    <op> <src>, %rax".
+bool parse_alu_rax(const std::string& line, std::string& op,
+                    std::string& src) {
+    static const char* const kOps[] = {"addq",  "subq", "andq", "orq",  "xorq",
+                                         "imulq", "shlq", "sarq", "shrq"};
+    for (const char* cand : kOps) {
+        std::string prefix = std::string("    ") + cand + " ";
+        if (line.compare(0, prefix.size(), prefix) == 0 && line.size() > 6 &&
+            line.compare(line.size() - 6, 6, ", %rax") == 0) {
+            op = cand;
+            src = line.substr(prefix.size(), line.size() - prefix.size() - 6);
+            if (src.empty() || src.find("%rax") != std::string::npos ||
+                src.find("%al") != std::string::npos)
+                return false;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Drops a reload that immediately follows a store of the same register to the
 // same stack slot, redundant adjacent register moves, fallthrough jumps,
 // inverted branch sequences and small movabsq constants. Adjacent lines only,
 // so no branch can target a removed instruction, and labels are never removed.
-std::string peephole_text(const std::string& in) {
+// When `function_text` is true the input is a single MIR-emitted function
+// body, so %rax is scratch at statement boundaries and extra compare/ALU
+// forwarding rules are safe.
+std::string peephole_text(const std::string& in, bool function_text = false) {
     std::vector<std::string> lines;
     const bool trailing_nl = !in.empty() && in.back() == '\n';
     size_t start = 0;
@@ -434,6 +530,143 @@ std::string peephole_text(const std::string& in) {
                         next.push_back("    j" + want + " " + target);
                         changed = true;
                         i += 4;
+                        continue;
+                    }
+                }
+            }
+
+            if (function_text) {
+                // Compare through %rax: fold the load into the compare. The
+                // line after the compare must consume the flags, and %rax is
+                // scratch at MIR statement boundaries.
+                std::string x, d0, csrc, cdst;
+                // Four-line register compare:
+                //   movq X, %rax; movq %rax, %r10; movq Y, %rax;
+                //   cmpq %rax, %r10
+                // -> cmpq Y, X (or two lines when both are memory)
+                if (i + 4 < lines.size() &&
+                    line_consumes_flags(lines[i + 4])) {
+                    std::string y, d1;
+                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                        lines[i + 1] == "    movq %rax, %r10" &&
+                        parse_movq_to_reg(lines[i + 2], y, d1) &&
+                        d1 == "%rax" &&
+                        parse_cmpq_line(lines[i + 3], csrc, cdst) &&
+                        csrc == "%rax" && cdst == "%r10" &&
+                        (is_reg_operand(x) || is_stack_operand(x))) {
+                        if (is_reg_operand(x) || !is_stack_operand(y)) {
+                            next.push_back("    cmpq " + y + ", " + x);
+                        } else {
+                            next.push_back("    movq " + y + ", %rax");
+                            next.push_back("    cmpq %rax, " + x);
+                        }
+                        changed = true;
+                        i += 3;
+                        continue;
+                    }
+                }
+                // Two-line compare through %rax:
+                //   movq X, %rax; cmpq Y, %rax   -> cmpq Y, X
+                //   movq X, %rax; cmpq %rax, %rD -> cmpq X, %rD
+                if (i + 2 < lines.size() &&
+                    line_consumes_flags(lines[i + 2]) &&
+                    parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                    parse_cmpq_line(lines[i + 1], csrc, cdst)) {
+                    if (cdst == "%rax" && csrc != "%rax" &&
+                        (is_reg_operand(x) ||
+                         (is_stack_operand(x) &&
+                          !is_stack_operand(csrc)))) {
+                        next.push_back("    cmpq " + csrc + ", " + x);
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+                    if (csrc == "%rax" && cdst != "%rax" &&
+                        is_reg_operand(cdst) &&
+                        (is_reg_operand(x) || is_stack_operand(x) ||
+                         x[0] == '$')) {
+                        next.push_back("    cmpq " + x + ", " + cdst);
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+                }
+                // movslq X, %rax; cmpq $imm, %rax -> cmpl $imm, X
+                if (i + 2 < lines.size() &&
+                    line_consumes_flags(lines[i + 2])) {
+                    std::string msrc, mdst, tmp_reg;
+                    long long tmp_imm = 0;
+                    if (parse_movslq_to_reg(line, msrc, mdst) &&
+                        mdst == "%rax" &&
+                        parse_cmpq_line(lines[i + 1], csrc, cdst) &&
+                        cdst == "%rax" && !csrc.empty() && csrc[0] == '$' &&
+                        parse_movq_imm("    movq " + csrc + ", %rax", tmp_reg,
+                                        tmp_imm) &&
+                        fits_int32(tmp_imm) &&
+                        (is_reg_operand(msrc) || is_stack_operand(msrc))) {
+                        next.push_back("    cmpl " + csrc + ", " + msrc);
+                        changed = true;
+                        ++i;
+                        continue;
+                    }
+                }
+                // In-place update of a promoted integer register:
+                //   movq %rX, %rax; <alu> ..., %rax; movq %rax, %rX
+                // -> <alu> ..., %rX
+                {
+                    std::string src, dst;
+                    if (parse_movq_to_reg(line, src, dst) && dst == "%rax" &&
+                        is_promo_reg(src)) {
+                        size_t j = i + 1;
+                        std::vector<std::string> body;
+                        bool closed = false;
+                        while (j < lines.size()) {
+                            std::string op, alu_src;
+                            if (parse_alu_rax(lines[j], op, alu_src)) {
+                                body.push_back(lines[j]);
+                                ++j;
+                                continue;
+                            }
+                            if (lines[j] == "    movq %rax, " + src) {
+                                closed = !body.empty();
+                                break;
+                            }
+                            break;
+                        }
+                        if (closed) {
+                            const bool next_reads_rax =
+                                j + 1 < lines.size() &&
+                                (lines[j + 1].find("%rax") !=
+                                     std::string::npos ||
+                                 lines[j + 1].find("%al") !=
+                                     std::string::npos);
+                            if (!next_reads_rax) {
+                                for (const std::string& b : body) {
+                                    std::string rewritten = b;
+                                    rewritten.replace(rewritten.size() - 6, 6,
+                                                       ", " + src);
+                                    next.push_back(rewritten);
+                                }
+                                changed = true;
+                                i = j;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                // Load followed by store into a promoted register:
+                //   movq X, %rax; movq %rax, %rY -> movq X, %rY
+                if (i + 2 < lines.size()) {
+                    std::string x, d0, d1, st;
+                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                        parse_movq_reg(lines[i + 1], st, d1) &&
+                        d1 == "%rax" && is_promo_reg(st) &&
+                        lines[i + 2].find("%rax") == std::string::npos &&
+                        lines[i + 2].find("%al") == std::string::npos) {
+                        if (x != st)
+                            next.push_back("    movq " + x + ", " + st);
+                        changed = true;
+                        ++i;
                         continue;
                     }
                 }
@@ -1553,9 +1786,9 @@ private:
     void optimize_function_text(size_t text_mark) {
         const std::string full = text_.str();
         if (text_mark > full.size()) return;
-        std::string body = peephole_text(full.substr(text_mark));
+        std::string body = peephole_text(full.substr(text_mark), true);
         body = eliminate_dead_stack_stores(body);
-        body = peephole_text(body);
+        body = peephole_text(body, true);
         text_.str(full.substr(0, text_mark) + body);
         text_.seekp(0, std::ios::end);
     }
@@ -3627,8 +3860,18 @@ private:
             case MirTermKind::Call: {
                 const FnSig& sig = sem_.functions[t.fn_idx];
                 struct StackItem { int size; int kind; int src; int64_t tag; };  // kind: 0 scratch, 1 local, 2 zero, 3 tag
-                struct Staged { int off; int reg; int kind; };  // kind: 0 int, 1 str, 2 f32, 3 f64, 4 sse eightbyte
+                struct Staged { int off; int reg; int kind; bool direct; };  // kind: 0 int, 1 str, 2 f32, 3 f64, 4 sse eightbyte
                 std::vector<Staged> staged;
+                // True for a bare local value operand (not address-taken, not an
+                // inout pointer) that can be loaded straight into an argument register.
+                auto bare_value_local = [&](const MirOperand& a) {
+                    if (a.kind != MirOperandKind::Copy &&
+                        a.kind != MirOperandKind::Move)
+                        return false;
+                    if (!a.place.proj.empty()) return false;
+                    const MirLocal& loc = fn_.locals[a.place.local];
+                    return !loc.is_inout && !loc.is_arena && !loc.is_conc_scope;
+                };
                 std::vector<StackItem> stack_items;
                 const bool sret = is_memory_aggregate(sig.ret_type);
                 if (sret && (!t.has_call_dest || !t.call_dest.proj.empty()))
@@ -3654,37 +3897,50 @@ private:
                         ++scratch_slots;
                         text_ << "    movq %rax, " << mem(off) << "\n";
                         if (regs_used < 6) {
-                            staged.push_back({off, regs_used, 0});
+                            staged.push_back({off, regs_used, 0, false});
                             ++regs_used;
                         } else {
                             stack_items.push_back({8, 0, off, 0});
                         }
                     } else if (is_float(ak)) {
-                        if (!eval_operand(arg)) return false;
-                        int off = scratch_ + scratch_slots * 8;
-                        ++scratch_slots;
-                        text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
-                              << mem(off) << "\n";
-                        if (xregs_used < 8) {
-                            staged.push_back({off, xregs_used, ak == TypeKind::F32 ? 2 : 3});
+                        if (xregs_used < 8 && bare_value_local(arg)) {
+                            staged.push_back({slot_[arg.place.local], xregs_used,
+                                               ak == TypeKind::F32 ? 2 : 3, true});
                             ++xregs_used;
                         } else {
-                            stack_items.push_back({8, 0, off, 0});
+                            if (!eval_operand(arg)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
+                                  << mem(off) << "\n";
+                            if (xregs_used < 8) {
+                                staged.push_back({off, xregs_used, ak == TypeKind::F32 ? 2 : 3, false});
+                                ++xregs_used;
+                            } else {
+                                stack_items.push_back({8, 0, off, 0});
+                            }
                         }
                     } else if (ak == TypeKind::Str) {
-                        int off0 = scratch_ + scratch_slots * 8;
-                        int off1 = scratch_ + (scratch_slots + 1) * 8;
-                        scratch_slots += 2;
-                        if (!eval_operand(arg)) return false;
-                        text_ << "    movq %rax, " << mem(off0) << "\n";
-                        text_ << "    movq %rdx, " << mem(off1) << "\n";
-                        const int halves[2] = {off0, off1};
-                        for (int h = 0; h < 2; ++h) {
-                            if (regs_used < 6) {
-                                staged.push_back({halves[h], regs_used, 1});
-                                ++regs_used;
-                            } else {
-                                stack_items.push_back({8, 0, halves[h], 0});
+                        if (regs_used + 2 <= 6 && bare_value_local(arg)) {
+                            const int base = slot_[arg.place.local];
+                            staged.push_back({base, regs_used, 1, true});
+                            staged.push_back({base + 8, regs_used + 1, 1, true});
+                            regs_used += 2;
+                        } else {
+                            int off0 = scratch_ + scratch_slots * 8;
+                            int off1 = scratch_ + (scratch_slots + 1) * 8;
+                            scratch_slots += 2;
+                            if (!eval_operand(arg)) return false;
+                            text_ << "    movq %rax, " << mem(off0) << "\n";
+                            text_ << "    movq %rdx, " << mem(off1) << "\n";
+                            const int halves[2] = {off0, off1};
+                            for (int h = 0; h < 2; ++h) {
+                                if (regs_used < 6) {
+                                    staged.push_back({halves[h], regs_used, 1, false});
+                                    ++regs_used;
+                                } else {
+                                    stack_items.push_back({8, 0, halves[h], 0});
+                                }
                             }
                         }
                     } else if (is_aggregate_kind(ak)) {
@@ -3694,34 +3950,47 @@ private:
                                               regs_used + count_int(parts) <= 6 &&
                                               xregs_used + count_sse(parts) <= 8;
                         if (in_regs) {
-                            for (const AbiPart& part : parts) {
-                                int off = scratch_ + scratch_slots * 8;
-                                ++scratch_slots;
-                                if (arg.kind == MirOperandKind::Const &&
-                                    (arg.constant.kind == MirConstKind::EnumUnitTag ||
-                                     arg.constant.kind == MirConstKind::OptionNone)) {
-                                    int64_t val = 0;
-                                    if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
-                                        val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
-                                    text_ << "    movq $" << val << ", " << mem(off) << "\n";
-                                } else if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
-                                    if (arg.place.proj.empty()) {
-                                        LocalId lid = arg.place.local;
-                                        text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                            if (bare_value_local(arg)) {
+                                const int base = slot_[arg.place.local];
+                                for (const AbiPart& part : parts) {
+                                    if (part.sse) {
+                                        staged.push_back({base + part.offset, xregs_used, 4, true});
+                                        ++xregs_used;
                                     } else {
-                                        if (!emit_addr_of_reg(arg.place, "%r11")) return false;
-                                        text_ << "    movq " << part.offset << "(%r11), %rax\n";
+                                        staged.push_back({base + part.offset, regs_used, 0, true});
+                                        ++regs_used;
                                     }
-                                    text_ << "    movq %rax, " << mem(off) << "\n";
-                                } else {
-                                    return fail("native backend: unsupported aggregate call argument");
                                 }
-                                if (part.sse) {
-                                    staged.push_back({off, xregs_used, 4});
-                                    ++xregs_used;
-                                } else {
-                                    staged.push_back({off, regs_used, 0});
-                                    ++regs_used;
+                            } else {
+                                for (const AbiPart& part : parts) {
+                                    int off = scratch_ + scratch_slots * 8;
+                                    ++scratch_slots;
+                                    if (arg.kind == MirOperandKind::Const &&
+                                        (arg.constant.kind == MirConstKind::EnumUnitTag ||
+                                         arg.constant.kind == MirConstKind::OptionNone)) {
+                                        int64_t val = 0;
+                                        if (arg.constant.kind == MirConstKind::EnumUnitTag && part.offset == 0)
+                                            val = sem_.enums[arg.constant.enum_idx].variants[arg.constant.variant_idx].tag;
+                                        text_ << "    movq $" << val << ", " << mem(off) << "\n";
+                                    } else if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
+                                        if (arg.place.proj.empty()) {
+                                            LocalId lid = arg.place.local;
+                                            text_ << "    movq " << mem(slot_[lid] + part.offset) << ", %rax\n";
+                                        } else {
+                                            if (!emit_addr_of_reg(arg.place, "%r11")) return false;
+                                            text_ << "    movq " << part.offset << "(%r11), %rax\n";
+                                        }
+                                        text_ << "    movq %rax, " << mem(off) << "\n";
+                                    } else {
+                                        return fail("native backend: unsupported aggregate call argument");
+                                    }
+                                    if (part.sse) {
+                                        staged.push_back({off, xregs_used, 4, false});
+                                        ++xregs_used;
+                                    } else {
+                                        staged.push_back({off, regs_used, 0, false});
+                                        ++regs_used;
+                                    }
                                 }
                             }
                         } else {
@@ -3758,15 +4027,25 @@ private:
                             }
                         }
                     } else {
-                        if (!eval_operand(arg)) return false;
-                        int off = scratch_ + scratch_slots * 8;
-                        ++scratch_slots;
-                        text_ << "    movq %rax, " << mem(off) << "\n";
-                        if (regs_used < 6) {
-                            staged.push_back({off, regs_used, 0});
+                        const bool direct_scalar =
+                            bare_value_local(arg) &&
+                            (ak == TypeKind::I64 || ak == TypeKind::U64 ||
+                             ak == TypeKind::Isize || ak == TypeKind::Usize ||
+                             is_pointer_local_kind(ak));
+                        if (regs_used < 6 && direct_scalar) {
+                            staged.push_back({slot_[arg.place.local], regs_used, 0, true});
                             ++regs_used;
                         } else {
-                            stack_items.push_back({8, 0, off, 0});
+                            if (!eval_operand(arg)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    movq %rax, " << mem(off) << "\n";
+                            if (regs_used < 6) {
+                                staged.push_back({off, regs_used, 0, false});
+                                ++regs_used;
+                            } else {
+                                stack_items.push_back({8, 0, off, 0});
+                            }
                         }
                     }
                 }
@@ -3804,11 +4083,19 @@ private:
                     }
                 }
                 for (const Staged& a : staged) {
-                    if (a.kind == 0 || a.kind == 1)
-                        text_ << "    movq " << mem(a.off) << ", " << kArgRegs64[a.reg] << "\n";
-                    else
-                        text_ << "    mov" << (a.kind == 2 ? "ss" : "sd") << " " << mem(a.off)
+                    if (a.kind == 0 || a.kind == 1) {
+                        text_ << "    movq "
+                              << (a.direct ? mem_at(a.off, false) : mem(a.off))
+                              << ", " << kArgRegs64[a.reg] << "\n";
+                    } else if (a.kind == 4) {
+                        text_ << "    movsd "
+                              << (a.direct ? mem_at(a.off, false) : mem(a.off))
                               << ", %xmm" << a.reg << "\n";
+                    } else {
+                        text_ << "    mov" << (a.kind == 2 ? "ss" : "sd") << " "
+                              << (a.direct ? mem_at_float(a.off, false) : mem(a.off))
+                              << ", %xmm" << a.reg << "\n";
+                    }
                 }
                 if (sret) text_ << "    leaq " << mem(slot_[t.call_dest.local]) << ", %rdi\n";
                 if (sig.is_extern) text_ << "    movl $" << xregs_used << ", %eax\n";
