@@ -2769,6 +2769,10 @@ private:
                 if (k != TypeKind::F32 && k != TypeKind::F64) continue;
                 if (cnt[loc.id] < 2) continue;
                 if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
+                // A local written once and read once is just a temporary:
+                // promoting it burns a caller-saved register and its store for
+                // a single access pair, matching the integer rule above.
+                if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
                 // Float parameters are saved/restored around every call, so
                 // require the same real reuse as integer parameters.
                 if (loc.is_param && !loop_use[loc.id] &&

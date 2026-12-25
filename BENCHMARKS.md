@@ -449,6 +449,63 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: skip single-use float temporaries when promoting (2026-12-25)
+
+Change in `compiler/backend/x86_64_backend.cpp` (`select_promotions`, float
+promotion loop, ~line 2769): a float local written once and read once is now
+skipped, mirroring the existing integer rule:
+
+```cpp
+if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
+```
+
+Previously only integer locals had this rule, so after increment 16 freed two
+xmm registers in `mandelbrot`, float promotion filled the free slots with
+single-use temporaries, adding `movsd %xmm0, %xmmN` stores and extending the
+inner loop from 37 to 39 instructions. With the filter, mandelbrot's main
+function drops from 131 to 103 lines (frame 496 -> 416 bytes): 10 fewer float
+locals are promoted (`%xmm2`-`%xmm7`, `%xmm12`-`%xmm15`), removing 10 prologue
+saves and 10 reloads around `printf`, 10 stores of single-use temporaries, and
+reducing the inner loop from 39 to 33 instructions. The other four benchmarks
+are byte-identical in release assembly (0 diff lines).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical to C99;
+release-mode native vs C99 outputs identical on all 50 integration/example
+programs and on the edge-case program.
+
+Method: same harness with base `870eebd`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.75 ms | 12.42 ms | 12.67 ms | 9.91 ms | 9.58 ms |
+| `primes` | 6.30 ms | 6.44 ms | 6.72 ms | 5.70 ms | 6.28 ms |
+| `collatz` | 251.58 ms | 295.30 ms | 318.68 ms | 280.52 ms | 274.54 ms |
+| `mandelbrot` | 9.92 ms | 19.23 ms | 17.95 ms | 17.30 ms | 16.58 ms |
+| `match_eval` | 0.79 ms | 2.08 ms | 2.47 ms | 1.41 ms | 1.97 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `mandelbrot` 18.55 -> 17.28 ms (-6.8%) and 19.39 -> 17.97 ms (-7.3%); min
+  16.62 -> 14.76 ms and 17.07 -> 15.63 ms
+- `fib` 12.97 -> 12.91 ms (-0.4%) and 12.92 -> 13.21 ms (+2.3%) (identical
+  binaries: noise)
+- `primes` 7.96 -> 8.03 ms (+0.8%) and 7.71 -> 7.79 ms (+1.0%) (identical
+  binaries: noise)
+- `collatz` 288.43 -> 286.81 ms (-0.6%) and 291.01 -> 290.45 ms (-0.2%)
+  (identical binaries: noise)
+- `match_eval` 2.49 -> 2.60 ms (+4.5%) and 3.10 -> 3.14 ms (+1.3%) (identical
+  binaries: noise)
+
+Honest conclusion: the repeatable win is `mandelbrot`, about -7% in both
+trials, because the promotion pass no longer burns registers on single-use float
+temporaries. The other four benchmarks are byte-identical binaries and their
+deltas are container noise. Native still trails C99 -O3 on all five workloads
+(`match_eval` ~2.4x, `fib` ~2.4x, `mandelbrot` ~1.8x, `collatz` ~1.2x,
+`primes` ~1.1x).
+
 ### Native backend: post-inline MIR cleanup (copy propagation, block threading, dead assignment removal) (2026-12-25)
 
 Changes in `compiler/backend/x86_64_backend.cpp` (native-only, operating on the
