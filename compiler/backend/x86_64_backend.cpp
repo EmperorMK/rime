@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -5069,7 +5070,397 @@ bool remap_operand_place(MirOperand& op, const std::map<LocalId, LocalId>& lmap)
     return true;
 }
 
-bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
+// --- Constant argument specialization -------------------------------------
+// When a call site passes known constants (especially enum variants), the
+// cloned body can be specialized: enum discriminants become constant tags,
+// tag comparisons become constant booleans, branches collapse, payload
+// projections resolve to the payload operand, unreachable cloned blocks are
+// dropped, dead stores in the clone are removed and unread parameter bindings
+// are skipped.
+
+struct InlineKnown {
+    enum class Kind : uint8_t { None, Int, Bool, Variant };
+    Kind kind = Kind::None;
+    int64_t int_val = 0;
+    bool bool_val = false;
+    uint32_t enum_idx = 0;
+    uint32_t variant_idx = 0;
+    bool has_payload = false;
+    MirOperand payload;
+
+    bool same_value(const InlineKnown& o) const {
+        if (kind != o.kind) return false;
+        if (kind == Kind::Int) return int_val == o.int_val;
+        if (kind == Kind::Bool) return bool_val == o.bool_val;
+        if (kind == Kind::Variant)
+            return enum_idx == o.enum_idx && variant_idx == o.variant_idx &&
+                   has_payload == o.has_payload;
+        return true;
+    }
+};
+
+bool enum_variant_tag(const SemanticInfo& sem, uint32_t enum_idx,
+                       uint32_t variant_idx, int64_t& out) {
+    if (enum_idx >= sem.enums.size()) return false;
+    const EnumInfo& en = sem.enums[enum_idx];
+    if (variant_idx >= en.variants.size()) return false;
+    out = static_cast<int64_t>(en.variants[variant_idx].tag);
+    return true;
+}
+
+bool operand_int_value(const MirOperand& op,
+                         const std::map<LocalId, InlineKnown>& known,
+                         const SemanticInfo& sem, int64_t& out) {
+    if (op.kind == MirOperandKind::Const) {
+        if (op.constant.kind == MirConstKind::Int) {
+            out = op.constant.int_val;
+            return true;
+        }
+        if (op.constant.kind == MirConstKind::EnumUnitTag)
+            return enum_variant_tag(sem, op.constant.enum_idx,
+                                     op.constant.variant_idx, out);
+        return false;
+    }
+    if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+        op.place.is_bare_local()) {
+        auto it = known.find(op.place.local);
+        if (it == known.end()) return false;
+        if (it->second.kind == InlineKnown::Kind::Int) {
+            out = it->second.int_val;
+            return true;
+        }
+        if (it->second.kind == InlineKnown::Kind::Variant)
+            return enum_variant_tag(sem, it->second.enum_idx,
+                                     it->second.variant_idx, out);
+    }
+    return false;
+}
+
+bool operand_bool_value(const MirOperand& op,
+                          const std::map<LocalId, InlineKnown>& known, bool& out) {
+    if (op.kind == MirOperandKind::Const) {
+        if (op.constant.kind == MirConstKind::Bool) {
+            out = op.constant.bool_val;
+            return true;
+        }
+        return false;
+    }
+    if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+        op.place.is_bare_local()) {
+        auto it = known.find(op.place.local);
+        if (it != known.end() && it->second.kind == InlineKnown::Kind::Bool) {
+            out = it->second.bool_val;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool stmt_writes_local(const MirStmt& st, LocalId lid) {
+    if (st.kind == MirStmtKind::Assign || st.kind == MirStmtKind::CompoundAssign)
+        return st.lhs.local == lid;
+    if (st.kind == MirStmtKind::ScopeSpawn) return st.spawn_dest == lid;
+    return false;
+}
+
+bool fn_takes_address_of(const MirFn& fn, LocalId lid) {
+    auto addr_of = [&](const MirOperand& op) {
+        return op.kind == MirOperandKind::AddrOf && op.place.local == lid;
+    };
+    for (const MirBasicBlock& bb : fn.blocks) {
+        if (!bb.alive) continue;
+        for (const MirStmt& st : bb.stmts) {
+            if (addr_of(st.rhs.a) || addr_of(st.rhs.b) || addr_of(st.rhs.c) ||
+                addr_of(st.op))
+                return true;
+            for (const MirFieldInit& fi : st.rhs.fields)
+                if (addr_of(fi.value)) return true;
+        }
+        if (bb.term.kind == MirTermKind::Branch && addr_of(bb.term.cond))
+            return true;
+        if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val &&
+            addr_of(bb.term.ret_val))
+            return true;
+        if (bb.term.kind == MirTermKind::Call) {
+            for (const MirOperand& a : bb.term.args)
+                if (addr_of(a)) return true;
+        }
+    }
+    return false;
+}
+
+InlineKnown eval_known_rvalue(const MirRvalue& rv,
+                                const std::map<LocalId, InlineKnown>& known,
+                                const SemanticInfo& sem) {
+    InlineKnown out;
+    switch (rv.kind) {
+        case MirRvalueKind::Use: {
+            if (rv.a.kind == MirOperandKind::Const) {
+                const MirConst& c = rv.a.constant;
+                if (c.kind == MirConstKind::Int) {
+                    out.kind = InlineKnown::Kind::Int;
+                    out.int_val = c.int_val;
+                } else if (c.kind == MirConstKind::Bool) {
+                    out.kind = InlineKnown::Kind::Bool;
+                    out.bool_val = c.bool_val;
+                } else if (c.kind == MirConstKind::EnumUnitTag &&
+                           enum_variant_tag(sem, c.enum_idx, c.variant_idx, out.int_val)) {
+                    out.kind = InlineKnown::Kind::Int;
+                }
+                return out;
+            }
+            if ((rv.a.kind == MirOperandKind::Copy || rv.a.kind == MirOperandKind::Move) &&
+                rv.a.place.is_bare_local()) {
+                auto it = known.find(rv.a.place.local);
+                if (it != known.end()) return it->second;
+            }
+            return out;
+        }
+        case MirRvalueKind::EnumTag: {
+            if ((rv.a.kind == MirOperandKind::Copy || rv.a.kind == MirOperandKind::Move) &&
+                rv.a.place.is_bare_local()) {
+                auto it = known.find(rv.a.place.local);
+                if (it != known.end() && it->second.kind == InlineKnown::Kind::Variant) {
+                    int64_t tag = 0;
+                    if (enum_variant_tag(sem, it->second.enum_idx, it->second.variant_idx,
+                                          tag)) {
+                        out.kind = InlineKnown::Kind::Int;
+                        out.int_val = tag;
+                    }
+                }
+            }
+            return out;
+        }
+        case MirRvalueKind::Binary: {
+            if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne) return out;
+            int64_t ai = 0, bi = 0;
+            if (operand_int_value(rv.a, known, sem, ai) &&
+                operand_int_value(rv.b, known, sem, bi)) {
+                out.kind = InlineKnown::Kind::Bool;
+                out.bool_val = (rv.bin_op == BinOp::Eq) ? (ai == bi) : (ai != bi);
+                return out;
+            }
+            bool ab = false, bb = false;
+            if (operand_bool_value(rv.a, known, ab) &&
+                operand_bool_value(rv.b, known, bb)) {
+                out.kind = InlineKnown::Kind::Bool;
+                out.bool_val = (rv.bin_op == BinOp::Eq) ? (ab == bb) : (ab != bb);
+            }
+            return out;
+        }
+        case MirRvalueKind::VariantCtor: {
+            if (rv.target_id >= sem.enums.size()) return out;
+            const EnumInfo& en = sem.enums[rv.target_id];
+            if (rv.variant_idx >= en.variants.size()) return out;
+            out.kind = InlineKnown::Kind::Variant;
+            out.enum_idx = rv.target_id;
+            out.variant_idx = rv.variant_idx;
+            const EnumInfo::Variant& v = en.variants[rv.variant_idx];
+            if (v.payload_type != kInvalidId && v.payload_type != sem.unit_type() &&
+                rv.a.kind == MirOperandKind::Const && sem.is_copy(v.payload_type)) {
+                out.has_payload = true;
+                out.payload = rv.a;
+            }
+            return out;
+        }
+        default:
+            return out;
+    }
+}
+
+bool call_arg_known(const MirFn& caller, BlockId site_block, const MirOperand& arg,
+                     const SemanticInfo& sem, InlineKnown& out) {
+    if (arg.kind == MirOperandKind::Const) {
+        const MirConst& c = arg.constant;
+        if (c.kind == MirConstKind::Int) {
+            out.kind = InlineKnown::Kind::Int;
+            out.int_val = c.int_val;
+            return true;
+        }
+        if (c.kind == MirConstKind::Bool) {
+            out.kind = InlineKnown::Kind::Bool;
+            out.bool_val = c.bool_val;
+            return true;
+        }
+        if (c.kind == MirConstKind::EnumUnitTag) {
+            if (c.enum_idx >= sem.enums.size() ||
+                c.variant_idx >= sem.enums[c.enum_idx].variants.size())
+                return false;
+            out.kind = InlineKnown::Kind::Variant;
+            out.enum_idx = c.enum_idx;
+            out.variant_idx = c.variant_idx;
+            return true;
+        }
+        return false;
+    }
+    if ((arg.kind != MirOperandKind::Copy && arg.kind != MirOperandKind::Move) ||
+        !arg.place.is_bare_local())
+        return false;
+    const LocalId lid = arg.place.local;
+    if (lid >= caller.locals.size()) return false;
+    if (fn_takes_address_of(caller, lid)) return false;
+    const MirBasicBlock& bb = caller.blocks[site_block];
+    int def_idx = -1;
+    for (int i = static_cast<int>(bb.stmts.size()) - 1; i >= 0; --i) {
+        if (stmt_writes_local(bb.stmts[i], lid)) {
+            def_idx = i;
+            break;
+        }
+    }
+    if (def_idx < 0) return false;
+    const MirStmt& def = bb.stmts[def_idx];
+    if (def.kind != MirStmtKind::Assign || !def.lhs.is_bare_local()) return false;
+    if (def.rhs.kind == MirRvalueKind::VariantCtor) {
+        if (def.rhs.target_id >= sem.enums.size()) return false;
+        const EnumInfo& en = sem.enums[def.rhs.target_id];
+        if (def.rhs.variant_idx >= en.variants.size()) return false;
+        out.kind = InlineKnown::Kind::Variant;
+        out.enum_idx = def.rhs.target_id;
+        out.variant_idx = def.rhs.variant_idx;
+        const EnumInfo::Variant& v = en.variants[def.rhs.variant_idx];
+        if (v.payload_type == kInvalidId || v.payload_type == sem.unit_type())
+            return true;
+        if (def.rhs.a.type_id == 0 || def.rhs.a.kind == MirOperandKind::AddrOf)
+            return true;
+        if (!sem.is_copy(v.payload_type)) return true;
+        bool safe = true;
+        if (def.rhs.a.kind == MirOperandKind::Copy ||
+            def.rhs.a.kind == MirOperandKind::Move) {
+            const LocalId src = def.rhs.a.place.local;
+            if (src >= caller.locals.size() || fn_takes_address_of(caller, src)) {
+                safe = false;
+            } else {
+                for (int i = def_idx + 1; i < static_cast<int>(bb.stmts.size()); ++i) {
+                    if (stmt_writes_local(bb.stmts[i], src)) {
+                        safe = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (safe) {
+            out.has_payload = true;
+            out.payload = def.rhs.a;
+        }
+        return true;
+    }
+    if (def.rhs.kind == MirRvalueKind::Use && def.rhs.a.kind == MirOperandKind::Const) {
+        const MirConst& c = def.rhs.a.constant;
+        if (c.kind == MirConstKind::Int) {
+            out.kind = InlineKnown::Kind::Int;
+            out.int_val = c.int_val;
+            return true;
+        }
+        if (c.kind == MirConstKind::Bool) {
+            out.kind = InlineKnown::Kind::Bool;
+            out.bool_val = c.bool_val;
+            return true;
+        }
+        if (c.kind == MirConstKind::EnumUnitTag) {
+            if (c.enum_idx >= sem.enums.size() ||
+                c.variant_idx >= sem.enums[c.enum_idx].variants.size())
+                return false;
+            out.kind = InlineKnown::Kind::Variant;
+            out.enum_idx = c.enum_idx;
+            out.variant_idx = c.variant_idx;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool single_write_reaches_all_reads(const std::vector<MirBasicBlock>& blocks,
+                                     BlockId entry, BlockId write_block,
+                                     size_t write_stmt_idx, LocalId lid) {
+    std::map<BlockId, size_t> bidx;
+    for (size_t i = 0; i < blocks.size(); ++i) bidx[blocks[i].id] = i;
+
+    std::set<BlockId> reach;
+    std::vector<BlockId> stack{entry};
+    while (!stack.empty()) {
+        BlockId cur = stack.back();
+        stack.pop_back();
+        if (!reach.insert(cur).second) continue;
+        auto it = bidx.find(cur);
+        if (it == bidx.end()) continue;
+        const MirTerminator& t = blocks[it->second].term;
+        if (t.kind == MirTermKind::Goto) {
+            stack.push_back(t.target);
+        } else if (t.kind == MirTermKind::Branch) {
+            stack.push_back(t.target);
+            stack.push_back(t.else_target);
+        }
+    }
+
+    std::map<BlockId, std::set<BlockId>> dom;
+    for (BlockId b : reach) dom[b] = reach;
+    dom[entry] = {entry};
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (BlockId b : reach) {
+            if (b == entry) continue;
+            std::set<BlockId> nd;
+            bool first = true;
+            for (BlockId p : reach) {
+                auto pit = bidx.find(p);
+                if (pit == bidx.end()) continue; // exits to the caller continuation
+                const MirTerminator& t = blocks[pit->second].term;
+                const bool pred =
+                    (t.kind == MirTermKind::Goto && t.target == b) ||
+                    (t.kind == MirTermKind::Branch && (t.target == b || t.else_target == b));
+                if (!pred) continue;
+                if (first) {
+                    nd = dom[p];
+                    first = false;
+                } else {
+                    std::set<BlockId> inter;
+                    for (BlockId d : nd)
+                        if (dom[p].count(d)) inter.insert(d);
+                    nd.swap(inter);
+                }
+            }
+            if (first) continue;
+            nd.insert(b);
+            if (nd != dom[b]) {
+                dom[b] = std::move(nd);
+                changed = true;
+            }
+        }
+    }
+
+    auto reads_local = [&](const MirOperand& op) {
+        return (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move ||
+                op.kind == MirOperandKind::AddrOf) && op.place.local == lid;
+    };
+    for (BlockId b : reach) {
+        auto bit = bidx.find(b);
+        if (bit == bidx.end()) continue; // caller continuation outside the clone
+        const MirBasicBlock& bb = blocks[bit->second];
+        for (size_t i = 0; i < bb.stmts.size(); ++i) {
+            const MirStmt& st = bb.stmts[i];
+            bool reads = reads_local(st.rhs.a) || reads_local(st.rhs.b) ||
+                         reads_local(st.rhs.c) || reads_local(st.op);
+            for (const MirFieldInit& fi : st.rhs.fields)
+                if (reads_local(fi.value)) reads = true;
+            if (!reads) continue;
+            if (!dom[b].count(write_block)) return false;
+            if (b == write_block && i <= write_stmt_idx) return false;
+        }
+        bool term_reads =
+            (bb.term.kind == MirTermKind::Branch && reads_local(bb.term.cond)) ||
+            (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val &&
+             reads_local(bb.term.ret_val));
+        if (bb.term.kind == MirTermKind::Call)
+            for (const MirOperand& a : bb.term.args)
+                if (reads_local(a)) term_reads = true;
+        if (term_reads && !dom[b].count(write_block)) return false;
+    }
+    return true;
+}
+
+bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block,
+                        const SemanticInfo& sem) {
     MirTerminator call_term = caller.blocks[site_block].term;
     if (!call_term.has_call_dest || !call_term.call_dest.is_bare_local())
         return false;
@@ -5080,6 +5471,11 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
     if (call_term.args.size() != callee.param_locals.size()) return false;
     for (const MirOperand& a : call_term.args)
         if (a.kind == MirOperandKind::AddrOf) return false;
+
+    // Known constant values for the arguments at this call site (caller space).
+    std::vector<InlineKnown> arg_known(callee.param_locals.size());
+    for (size_t k = 0; k < callee.param_locals.size(); ++k)
+        call_arg_known(caller, site_block, call_term.args[k], sem, arg_known[k]);
 
     std::map<LocalId, LocalId> lmap;
     const LocalId lbase = static_cast<LocalId>(caller.locals.size());
@@ -5153,6 +5549,245 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
         new_blocks.push_back(std::move(dst));
     }
 
+    // --- Specialize the cloned body with the known argument values --------
+    std::set<LocalId> cloned_ids;
+    for (const auto& kv : lmap) cloned_ids.insert(kv.second);
+    std::set<LocalId> param_cloned;
+    for (LocalId p : callee.param_locals) {
+        auto it = lmap.find(p);
+        if (it != lmap.end()) param_cloned.insert(it->second);
+    }
+
+    std::map<LocalId, int> write_count;
+    std::map<LocalId, std::pair<BlockId, size_t>> single_write;
+    for (const MirBasicBlock& bb : new_blocks) {
+        for (size_t si = 0; si < bb.stmts.size(); ++si) {
+            const MirStmt& st = bb.stmts[si];
+            if (st.kind != MirStmtKind::Assign &&
+                st.kind != MirStmtKind::CompoundAssign)
+                continue;
+            if (!cloned_ids.count(st.lhs.local)) continue;
+            write_count[st.lhs.local] += 1;
+            if (st.kind == MirStmtKind::Assign && st.lhs.is_bare_local())
+                single_write[st.lhs.local] = {bb.id, si};
+            else
+                single_write.erase(st.lhs.local);
+        }
+    }
+
+    const BlockId temp_entry = bmap.at(callee.entry);
+    std::map<LocalId, InlineKnown> known;
+    for (size_t k = 0; k < callee.param_locals.size(); ++k) {
+        auto it = lmap.find(callee.param_locals[k]);
+        if (it == lmap.end()) continue;
+        if (arg_known[k].kind == InlineKnown::Kind::None) continue;
+        auto wc = write_count.find(it->second);
+        if (wc != write_count.end() && wc->second != 0) continue;
+        known[it->second] = arg_known[k];
+    }
+
+    const int max_prop_iters =
+        std::max(8, static_cast<int>(callee.locals.size()) + 2);
+    for (int iter = 0; iter < max_prop_iters; ++iter) {
+        bool changed = false;
+        for (const auto& kv : write_count) {
+            const LocalId lid = kv.first;
+            if (kv.second != 1) continue;
+            if (param_cloned.count(lid)) continue;
+            auto sw = single_write.find(lid);
+            if (sw == single_write.end()) continue;
+            if (!single_write_reaches_all_reads(new_blocks, temp_entry,
+                                                 sw->second.first,
+                                                 sw->second.second, lid))
+                continue;
+            const MirBasicBlock* wb = nullptr;
+            for (const MirBasicBlock& bb : new_blocks)
+                if (bb.id == sw->second.first) {
+                    wb = &bb;
+                    break;
+                }
+            if (!wb || sw->second.second >= wb->stmts.size()) continue;
+            InlineKnown nv =
+                eval_known_rvalue(wb->stmts[sw->second.second].rhs, known, sem);
+            auto cur = known.find(lid);
+            if (nv.kind == InlineKnown::Kind::None) {
+                if (cur != known.end()) {
+                    known.erase(cur);
+                    changed = true;
+                }
+            } else if (cur == known.end()) {
+                known[lid] = nv;
+                changed = true;
+            } else if (!cur->second.same_value(nv)) {
+                cur->second = nv;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+
+    // Fold statements and branch terminators that became constant.
+    for (MirBasicBlock& bb : new_blocks) {
+        for (MirStmt& st : bb.stmts) {
+            if (st.kind != MirStmtKind::Assign) continue;
+            if (st.rhs.kind == MirRvalueKind::EnumTag) {
+                if ((st.rhs.a.kind == MirOperandKind::Copy ||
+                     st.rhs.a.kind == MirOperandKind::Move) &&
+                    st.rhs.a.place.is_bare_local()) {
+                    auto it = known.find(st.rhs.a.place.local);
+                    int64_t tag = 0;
+                    if (it != known.end() &&
+                        it->second.kind == InlineKnown::Kind::Variant &&
+                        enum_variant_tag(sem, it->second.enum_idx,
+                                          it->second.variant_idx, tag)) {
+                        MirConst c;
+                        c.kind = MirConstKind::Int;
+                        c.type_id = st.rhs.type_id;
+                        c.int_val = tag;
+                        st.rhs.kind = MirRvalueKind::Use;
+                        st.rhs.a = MirOperand::cval(c);
+                    }
+                }
+            } else if (st.rhs.kind == MirRvalueKind::Binary) {
+                InlineKnown v = eval_known_rvalue(st.rhs, known, sem);
+                if (v.kind == InlineKnown::Kind::Bool) {
+                    MirConst c;
+                    c.kind = MirConstKind::Bool;
+                    c.type_id = st.rhs.type_id;
+                    c.bool_val = v.bool_val;
+                    st.rhs.kind = MirRvalueKind::Use;
+                    st.rhs.a = MirOperand::cval(c);
+                }
+            } else if (st.rhs.kind == MirRvalueKind::Use &&
+                       (st.rhs.a.kind == MirOperandKind::Copy ||
+                        st.rhs.a.kind == MirOperandKind::Move) &&
+                       st.rhs.a.place.proj.size() == 1 &&
+                       st.rhs.a.place.proj[0].kind ==
+                           MirProjection::Kind::EnumPayload) {
+                auto it = known.find(st.rhs.a.place.local);
+                if (it != known.end() &&
+                    it->second.kind == InlineKnown::Kind::Variant &&
+                    it->second.has_payload && it->second.enum_idx < sem.enums.size()) {
+                    const EnumInfo& en = sem.enums[it->second.enum_idx];
+                    if (it->second.variant_idx < en.variants.size()) {
+                        const std::string pname =
+                            "v_" + en.variants[it->second.variant_idx].name;
+                        if (st.rhs.a.place.proj[0].field_name == pname)
+                            st.rhs.a = it->second.payload;
+                    }
+                }
+            }
+        }
+        if (bb.term.kind == MirTermKind::Branch) {
+            bool bv = false;
+            if (operand_bool_value(bb.term.cond, known, bv)) {
+                bb.term.kind = MirTermKind::Goto;
+                bb.term.target = bv ? bb.term.target : bb.term.else_target;
+                bb.term.else_target = kInvalidMirId;
+                bb.term.cond = MirOperand();
+            }
+        }
+    }
+
+    // Drop cloned blocks unreachable from the cloned entry and compact ids.
+    std::set<BlockId> reach;
+    {
+        std::vector<BlockId> stack{temp_entry};
+        while (!stack.empty()) {
+            BlockId cur = stack.back();
+            stack.pop_back();
+            if (!reach.insert(cur).second) continue;
+            const MirBasicBlock* b = nullptr;
+            for (const MirBasicBlock& bb : new_blocks)
+                if (bb.id == cur) {
+                    b = &bb;
+                    break;
+                }
+            if (!b) {
+                if (cur == call_term.target) continue; // back to the caller
+                return false;
+            }
+            if (b->term.kind == MirTermKind::Goto) {
+                stack.push_back(b->term.target);
+            } else if (b->term.kind == MirTermKind::Branch) {
+                stack.push_back(b->term.target);
+                stack.push_back(b->term.else_target);
+            }
+        }
+    }
+    std::map<BlockId, BlockId> final_id;
+    for (const MirBasicBlock& nb : new_blocks) {
+        if (!reach.count(nb.id)) continue;
+        final_id[nb.id] = static_cast<BlockId>(bbase + final_id.size());
+    }
+    std::vector<MirBasicBlock> final_blocks;
+    final_blocks.reserve(final_id.size());
+    for (MirBasicBlock& nb : new_blocks) {
+        if (!reach.count(nb.id)) continue;
+        nb.id = final_id.at(nb.id);
+        if (nb.term.kind == MirTermKind::Goto) {
+            auto it = final_id.find(nb.term.target);
+            if (it == final_id.end()) {
+                // A return leaves the clone and jumps back into the caller.
+                if (nb.term.target != call_term.target) return false;
+            } else {
+                nb.term.target = it->second;
+            }
+        } else if (nb.term.kind == MirTermKind::Branch) {
+            auto it = final_id.find(nb.term.target);
+            auto jt = final_id.find(nb.term.else_target);
+            if (it == final_id.end() || jt == final_id.end()) return false;
+            nb.term.target = it->second;
+            nb.term.else_target = jt->second;
+        }
+        final_blocks.push_back(std::move(nb));
+    }
+
+    // Remove dead stores to cloned locals (all allowed rvalues are pure).
+    auto compute_used = [&]() {
+        std::set<LocalId> used;
+        auto mark = [&](const MirOperand& op) {
+            if (op.kind != MirOperandKind::Const) used.insert(op.place.local);
+        };
+        for (const MirBasicBlock& bb : final_blocks) {
+            for (const MirStmt& st : bb.stmts) {
+                mark(st.rhs.a);
+                mark(st.rhs.b);
+                mark(st.rhs.c);
+                mark(st.op);
+                for (const MirFieldInit& fi : st.rhs.fields) mark(fi.value);
+                if (st.kind == MirStmtKind::Assign && !st.lhs.is_bare_local())
+                    used.insert(st.lhs.local);
+                if (st.kind == MirStmtKind::CompoundAssign) used.insert(st.lhs.local);
+            }
+            if (bb.term.kind == MirTermKind::Branch) mark(bb.term.cond);
+            if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val)
+                mark(bb.term.ret_val);
+            if (bb.term.kind == MirTermKind::Call)
+                for (const MirOperand& a : bb.term.args) mark(a);
+        }
+        return used;
+    };
+    for (int iter = 0; iter < 128; ++iter) {
+        const std::set<LocalId> used = compute_used();
+        bool removed = false;
+        for (MirBasicBlock& bb : final_blocks) {
+            std::vector<MirStmt> kept;
+            kept.reserve(bb.stmts.size());
+            for (MirStmt& st : bb.stmts) {
+                if (st.kind == MirStmtKind::Assign && st.lhs.is_bare_local() &&
+                    cloned_ids.count(st.lhs.local) && !used.count(st.lhs.local)) {
+                    removed = true;
+                    continue;
+                }
+                kept.push_back(std::move(st));
+            }
+            bb.stmts = std::move(kept);
+        }
+        if (!removed) break;
+    }
+    const std::set<LocalId> used_final = compute_used();
+
     std::vector<MirStmt> binds;
     binds.reserve(callee.param_locals.size());
     for (size_t k = 0; k < callee.param_locals.size(); ++k) {
@@ -5161,6 +5796,12 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
         TypeId ptype = 0;
         for (const MirLocal& l : callee.locals)
             if (l.id == callee.param_locals[k]) { ptype = l.type_id; break; }
+        // Skip bindings for parameters the specialized body no longer reads.
+        // Types with drop glue keep their binding so ownership is untouched.
+        if (!used_final.count(it->second) &&
+            (call_term.args[k].kind == MirOperandKind::Const ||
+             sem.lookup_drop(ptype) == kInvalidId))
+            continue;
         MirStmt b;
         b.kind = MirStmtKind::Assign;
         b.lhs.local = it->second;
@@ -5179,14 +5820,14 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block) {
         nl.is_param = false;
         caller.locals.push_back(std::move(nl));
     }
-    for (MirBasicBlock& nb : new_blocks)
+    for (MirBasicBlock& nb : final_blocks)
         caller.blocks.push_back(std::move(nb));
     MirBasicBlock& site = caller.blocks[site_block];
     for (MirStmt& b : binds)
         site.stmts.push_back(std::move(b));
     MirTerminator nt;
     nt.kind = MirTermKind::Goto;
-    nt.target = bmap.at(callee.entry);
+    nt.target = final_id.at(temp_entry);
     site.term = nt;
     return true;
 }
@@ -5210,7 +5851,7 @@ void inline_small_leaf_calls(MirProgram& prog, const SemanticInfo& sem) {
             if (prog.functions[fi].fn_idx == caller.fn_idx) continue; // no self-call
             const MirFn& callee = prog.functions[fi];
             if (!small_leaf_ok(callee, sem)) continue;
-            if (inline_call_site(caller, callee, static_cast<BlockId>(bi)))
+            if (inline_call_site(caller, callee, static_cast<BlockId>(bi), sem))
                 ++sites;
         }
     }
