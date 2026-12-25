@@ -449,6 +449,70 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: merge single-predecessor basic blocks (2026-12-25)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only post-inline MIR
+cleanup, so the C99 path and driver-visible MIR are untouched):
+
+- **Single-predecessor block merging:** added `native_merge_linear_blocks`,
+  called from `cleanup_mir_after_inline` right after `native_thread_empty_gotos`.
+  When a live block `A` ends in an unconditional `Goto` to a live block `B`
+  (`B != A`, `B != entry`) and `B` has exactly one predecessor in the live CFG
+  (counting `Goto`/`Call` targets and both `Branch` targets), `B`'s statements
+  are appended to `A`, `A` takes `B`'s terminator, and `B` is marked dead. The
+  merge repeats to a fixed point, so whole chains of single-predecessor blocks
+  collapse into one block. This removes the block-splitting overhead left by
+  small-leaf inlining (each inlined continuation became its own block with an
+  unconditional jump) and exposes adjacent store/reload and copy patterns to
+  the text peephole.
+
+Effect (release assembly diff vs increment 19 `94e22bf`): `fib` and
+`mandelbrot` are byte-identical (0 diff lines). `match_eval` 1331 -> 1317 lines
+(diff 34): `rm_fn_main`'s loop body collapses from 18 instructions in a
+six-block jump chain (`.L1_1 -> .L1_9 -> .L1_4 -> .L1_13 -> .L1_5 -> .L1_18 ->
+.L1_6 -> .L1_1`) to 10 instructions in one block, and the stack round-trip at
+`-456(%rbp)` (store in `.L1_18`, reload in `.L1_6`) becomes adjacent and is
+forwarded, leaving `movq %r14, %rbx; imulq $2, %rbx`. `collatz` 1358 -> 1355
+lines (diff 15) and `primes` 1356 -> 1355 lines (diff 7): in each `main`, a
+small block reachable only through an unconditional jump merges into its
+predecessor and a few jumps/labels disappear.
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical to C99;
+release-mode native vs C99 outputs identical on all 50 integration/example
+programs and on the edge-case program.
+
+Method: same harness with base `94e22bf`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.13 ms | 14.02 ms | 13.27 ms | 11.75 ms | 11.13 ms |
+| `primes` | 7.39 ms | 7.13 ms | 7.81 ms | 6.56 ms | 6.51 ms |
+| `collatz` | 299.54 ms | 287.20 ms | 260.28 ms | 255.43 ms | 239.37 ms |
+| `mandelbrot` | 8.98 ms | 12.20 ms | 11.81 ms | 11.02 ms | 11.12 ms |
+| `match_eval` | 0.70 ms | 2.19 ms | 1.36 ms | 1.41 ms | 1.07 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `match_eval` 2.55 -> 1.73 ms (-32.3%) and 2.78 -> 1.87 ms (-32.6%); min
+  1.49 -> 0.99 ms and 1.46 -> 0.86 ms
+- `fib` 15.09 -> 15.16 ms (+0.5%) and 13.75 -> 13.70 ms (-0.3%) (identical
+  binaries: noise)
+- `primes` 7.35 -> 7.27 ms (-1.1%) and 7.92 -> 7.75 ms (-2.2%)
+- `collatz` 249.25 -> 248.30 ms (-0.4%) and 266.18 -> 256.87 ms (-3.5%)
+- `mandelbrot` 12.42 -> 12.52 ms (+0.8%) and 14.60 -> 14.71 ms (+0.7%)
+  (identical binaries: noise)
+
+Honest conclusion: the repeatable win is `match_eval`, about -32% in both
+trials, from collapsing the six-block loop jump chain and eliminating the
+`-456(%rbp)` stack round-trip. `primes` and `collatz` main functions changed
+only by removing a jump/label (small or noise-level deltas); `fib` and
+`mandelbrot` are byte-identical binaries. Native still trails C99 -O3 on
+`fib` (~2.4x), `match_eval` (~2.2x), `mandelbrot` (~1.3x) and `primes`
+(~1.0x), with `collatz` near parity.
+
 ### Native backend: signed power-of-two remainder zero test folded into a bit test (2026-12-25)
 
 Change in `compiler/backend/x86_64_backend.cpp` (inside `peephole_text`,
