@@ -2895,39 +2895,113 @@ private:
         float_local_reg_.assign(fn_.locals.size(), -1);
         promoted_.clear();
         promoted_floats_.clear();
-        // Blocks that are part of a CFG cycle (loops): locals used there are
-        // accessed many times per call, so promotion still pays off even when
-        // the local is only referenced from a single block.
-        std::vector<bool> in_loop(fn_.blocks.size(), false);
+        // Natural loop nesting depth of each block: blocks in a CFG cycle have
+        // depth >= 1 and nested loops get higher depth. Accesses in deeper
+        // loops are weighted more when choosing promoted locals, because a
+        // counter inside an inner loop executes far more often than a local
+        // used once per outer iteration.
+        std::vector<int> loop_depth(fn_.blocks.size(), 0);
         {
-            std::vector<std::vector<BlockId>> succ(fn_.blocks.size());
+            const size_t nb = fn_.blocks.size();
+            std::vector<std::vector<BlockId>> succ(nb), pred(nb);
             for (const MirBasicBlock& bb : fn_.blocks) {
                 if (!bb.alive) continue;
                 auto add = [&](BlockId t) {
-                    if (t != kInvalidMirId && t < fn_.blocks.size() && fn_.blocks[t].alive)
+                    if (t != kInvalidMirId && t < nb && fn_.blocks[t].alive) {
                         succ[bb.id].push_back(t);
+                        pred[t].push_back(bb.id);
+                    }
                 };
                 add(bb.term.target);
                 add(bb.term.else_target);
             }
-            for (const MirBasicBlock& start_bb : fn_.blocks) {
-                if (!start_bb.alive) continue;
-                std::vector<bool> seen(fn_.blocks.size(), false);
-                std::vector<BlockId> stack = succ[start_bb.id];
-                while (!stack.empty()) {
-                    BlockId cur = stack.back();
-                    stack.pop_back();
-                    if (seen[cur]) continue;
-                    seen[cur] = true;
-                    if (cur == start_bb.id) {
-                        in_loop[start_bb.id] = true;
+            BlockId entry = (fn_.entry != kInvalidMirId && fn_.entry < nb &&
+                              fn_.blocks[fn_.entry].alive)
+                                 ? fn_.entry
+                                 : kInvalidMirId;
+            if (entry == kInvalidMirId) {
+                for (const MirBasicBlock& bb : fn_.blocks)
+                    if (bb.alive) {
+                        entry = bb.id;
                         break;
                     }
-                    for (BlockId nx : succ[cur]) stack.push_back(nx);
+            }
+            if (entry != kInvalidMirId) {
+                // Dominator sets by iterative intersection over alive blocks.
+                std::vector<std::vector<bool>> dom(nb, std::vector<bool>(nb, false));
+                for (const MirBasicBlock& bb : fn_.blocks) {
+                    if (!bb.alive) continue;
+                    if (bb.id == entry) {
+                        dom[bb.id][bb.id] = true;
+                    } else {
+                        for (const MirBasicBlock& o : fn_.blocks)
+                            if (o.alive) dom[bb.id][o.id] = true;
+                    }
+                }
+                bool changed = true;
+                while (changed) {
+                    changed = false;
+                    for (const MirBasicBlock& bb : fn_.blocks) {
+                        if (!bb.alive || bb.id == entry) continue;
+                        std::vector<bool> nd(nb, true);
+                        if (pred[bb.id].empty()) {
+                            std::fill(nd.begin(), nd.end(), false);
+                        } else {
+                            for (BlockId p : pred[bb.id]) {
+                                for (size_t k = 0; k < nb; ++k)
+                                    nd[k] = nd[k] && dom[p][k];
+                            }
+                        }
+                        nd[bb.id] = true;
+                        if (nd != dom[bb.id]) {
+                            dom[bb.id] = nd;
+                            changed = true;
+                        }
+                    }
+                }
+                // Natural loops: for each header, the union of every back
+                // edge's body (blocks that reach a back-edge source without
+                // passing through the header).
+                std::map<BlockId, std::vector<BlockId>> back_edges;
+                for (const MirBasicBlock& bb : fn_.blocks) {
+                    if (!bb.alive) continue;
+                    for (BlockId t : succ[bb.id])
+                        if (dom[bb.id][t]) back_edges[t].push_back(bb.id);
+                }
+                for (const auto& kv : back_edges) {
+                    const BlockId h = kv.first;
+                    std::vector<bool> body(nb, false);
+                    body[h] = true;
+                    std::vector<BlockId> stack;
+                    for (BlockId src : kv.second) {
+                        if (!body[src]) {
+                            body[src] = true;
+                            stack.push_back(src);
+                        }
+                    }
+                    while (!stack.empty()) {
+                        BlockId cur = stack.back();
+                        stack.pop_back();
+                        for (BlockId p : pred[cur]) {
+                            if (!body[p]) {
+                                body[p] = true;
+                                stack.push_back(p);
+                            }
+                        }
+                    }
+                    for (size_t b = 0; b < nb; ++b)
+                        if (body[b]) ++loop_depth[b];
                 }
             }
         }
+        auto block_weight = [&](BlockId id) -> int {
+            int d = (id < loop_depth.size()) ? loop_depth[id] : 0;
+            if (d > 4) d = 4;
+            return 1 << d;
+        };
         std::vector<int> cnt(fn_.locals.size(), 0);
+        // Loop-depth weighted access count used to rank promotion candidates.
+        std::vector<int> weighted(fn_.locals.size(), 0);
         // Number of distinct basic blocks each local is referenced in, and
         // whether it is referenced from a block inside a loop.
         std::vector<int> bb_cnt(fn_.locals.size(), 0);
@@ -2940,7 +3014,8 @@ private:
         auto note_local = [&](LocalId lid, BlockId bb_id) {
             if (lid >= cnt.size()) return;
             ++cnt[lid];
-            if (bb_id < in_loop.size() && in_loop[bb_id]) loop_use[lid] = true;
+            weighted[lid] += block_weight(bb_id);
+            if (bb_id < loop_depth.size() && loop_depth[bb_id] > 0) loop_use[lid] = true;
             if (last_bb[lid] != bb_id) {
                 last_bb[lid] = bb_id;
                 ++bb_cnt[lid];
@@ -3031,7 +3106,7 @@ private:
                 // one adds a callee-saved save/restore, so require real reuse.
                 if (loc.is_param && !loop_use[loc.id] &&
                     reads[loc.id] < 3 && writes[loc.id] < 2) continue;
-                if (best == kInvalidMirId || cnt[loc.id] > cnt[best]) best = loc.id;
+                if (best == kInvalidMirId || weighted[loc.id] > weighted[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
             local_reg_[best] = pick;
