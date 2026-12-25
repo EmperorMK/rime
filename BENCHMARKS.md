@@ -449,6 +449,86 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: signed power-of-two remainder zero test folded into a bit test (2026-12-25)
+
+Change in `compiler/backend/x86_64_backend.cpp` (inside `peephole_text`,
+guarded by `function_text`, so the C99 path and driver-visible MIR are
+untouched):
+
+- **Power-of-two remainder zero test:** recognizes the signed remainder
+sequence emitted for `x % 2^k` followed by a zero comparison and an equality
+branch:
+  ```
+  movq X, %rax
+  movq %rax, %rcx
+  shrq $63, %rcx            (k == 1)   or   sarq $63, %rcx; andq $M, %rcx (k > 1)
+  addq %rcx, %rax
+  andq $M, %rax
+  subq %rcx, %rax
+  cmpq $0, %rax  (or testq %rax, %rax)
+  je/jne L
+  ```
+  and rewrites it to `testq $M, X; je/jne L` when `X` is a register (or
+  `movq X, %rax; testq $M, %rax; je/jne L` when `X` is a stack slot), where
+  `M = 2^k - 1`. Only equality-to-zero branches (`je`/`jne`) are folded;
+  ordering comparisons on the remainder (`jl`, `jg`, ...) are not equivalent
+  to a bit test and are left alone. The rewrite requires `%rcx` dead after the
+  branch and, when `%rax` is not reloaded from a slot, `%rax` dead after the
+  branch.
+
+Correctness: for two's-complement values, divisibility of a signed integer by
+`2^k` is determined by its low `k` bits, so `x % 2^k == 0` iff
+`(x & (2^k - 1)) == 0` even when the remainder is negative (e.g. `-4 % 2 == 0`
+and `-4 & 1 == 0`; `-3 % 2 == -1` and `-3 & 1 == 1`). The sign adjustment in
+the emitted sequence only affects the remainder's sign and is irrelevant once
+the remainder is tested against zero.
+
+Effect (release assembly diff vs increment 18 `5fae081`): `fib`, `primes`,
+`mandelbrot` and `match_eval` are byte-identical (0 diff lines). `collatz`
+1370 -> 1358 lines (diff 16): both `% 2 == 0` sites in `rm_fn_steps` fold, and
+the hot loop block `.L0_2` shrinks from 9 instructions to 3
+(`movq %rbx, %rax; movq %rax, %rcx; shrq $63, %rcx; addq %rcx, %rax; andq
+$1, %rax; subq %rcx, %rax; cmpq $0, %rax` -> `testq $1, %rbx`).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical to C99;
+release-mode native vs C99 outputs identical on all 50 integration/example
+programs and on the edge-case program.
+
+Method: same harness with base `5fae081`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.83 ms | 12.47 ms | 13.74 ms | 10.37 ms | 11.51 ms |
+| `primes` | 7.44 ms | 7.44 ms | 7.86 ms | 6.86 ms | 7.04 ms |
+| `collatz` | 256.62 ms | 318.23 ms | 304.65 ms | 301.64 ms | 275.63 ms |
+| `mandelbrot` | 9.98 ms | 13.71 ms | 12.58 ms | 12.54 ms | 11.85 ms |
+| `match_eval` | 0.81 ms | 1.75 ms | 2.68 ms | 1.27 ms | 1.71 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `collatz` 291.47 -> 258.67 ms (-11.3%) and 290.82 -> 257.85 ms (-11.3%); min
+  254.22 -> 213.47 ms and 256.77 -> 213.68 ms
+- `fib` 14.58 -> 14.61 ms (+0.2%) and 13.04 -> 13.42 ms (+2.9%) (identical
+  binaries: noise)
+- `primes` 8.79 -> 8.78 ms (-0.1%) and 7.39 -> 7.34 ms (-0.7%) (identical
+  binaries: noise)
+- `mandelbrot` 12.47 -> 12.68 ms (+1.7%) and 13.52 -> 13.59 ms (+0.5%)
+  (identical binaries: noise)
+- `match_eval` 2.51 -> 2.49 ms (-0.7%) and 3.05 -> 3.05 ms (-0.2%) (identical
+  binaries: noise)
+
+Honest conclusion: the repeatable win is `collatz`, about -11% in both trials
+(median and min both drop by roughly 35 ms), from removing six instructions per
+loop iteration in the parity test. The other four benchmarks are byte-identical
+binaries and their deltas are container noise. Native narrows its gap to C99 on
+`collatz` (pinned new median 257.85 ms vs the ~256.6 ms unpinned harness C99
+median; C99 was not pinned in these trials, so only the old-vs-new delta is
+authoritative). Native still trails C99 -O3 on `fib` (~2.4x), `match_eval`
+(~2.4x), `mandelbrot` (~1.4x) and `primes` (~1.1x) in harness medians.
+
 ### Native backend: float comparison branch fusion and dest-directed in-place float updates (2026-12-25)
 
 Changes in `compiler/backend/x86_64_backend.cpp` (all inside the text
