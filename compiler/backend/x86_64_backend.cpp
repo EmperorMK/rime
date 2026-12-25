@@ -6412,6 +6412,44 @@ bool native_thread_empty_gotos(MirFn& fn) {
     return changed;
 }
 
+bool native_merge_linear_blocks(MirFn& fn) {
+    const size_t n = fn.blocks.size();
+    bool any = false;
+    for (;;) {
+        bool merged = false;
+        for (size_t ai = 0; ai < n && !merged; ++ai) {
+            MirBasicBlock& a = fn.blocks[ai];
+            if (!a.alive || a.term.kind != MirTermKind::Goto) continue;
+            const BlockId b = a.term.target;
+            if (b == kInvalidMirId || b >= n || b == ai) continue;
+            if (b == fn.entry || !fn.blocks[b].alive) continue;
+            int preds = 0;
+            for (const MirBasicBlock& p : fn.blocks) {
+                if (!p.alive) continue;
+                if (p.term.kind == MirTermKind::Goto ||
+                    p.term.kind == MirTermKind::Call) {
+                    if (p.term.target == b) ++preds;
+                } else if (p.term.kind == MirTermKind::Branch) {
+                    if (p.term.target == b) ++preds;
+                    if (p.term.else_target == b) ++preds;
+                }
+            }
+            if (preds != 1) continue;
+            MirBasicBlock& target = fn.blocks[b];
+            a.stmts.reserve(a.stmts.size() + target.stmts.size());
+            for (auto& st : target.stmts) a.stmts.push_back(std::move(st));
+            a.term = target.term;
+            target.stmts.clear();
+            target.term = MirTerminator{};
+            target.alive = false;
+            merged = true;
+            any = true;
+        }
+        if (!merged) break;
+    }
+    return any;
+}
+
 bool native_prune_unreachable(MirFn& fn) {
     std::vector<bool> vis(fn.blocks.size(), false);
     if (fn.entry >= fn.blocks.size()) return false;
@@ -6511,6 +6549,7 @@ void cleanup_mir_after_inline(MirProgram& prog, const SemanticInfo& sem) {
                 changed = true;
             }
             changed |= native_thread_empty_gotos(fn);
+            changed |= native_merge_linear_blocks(fn);
             changed |= native_eliminate_dead_assigns(fn);
             changed |= native_prune_unreachable(fn);
             if (!changed) break;
