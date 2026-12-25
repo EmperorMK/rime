@@ -449,6 +449,85 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: post-inline MIR cleanup (copy propagation, block threading, dead assignment removal) (2026-12-25)
+
+Changes in `compiler/backend/x86_64_backend.cpp` (native-only, operating on the
+private `MirProgram work` copy in `X86_64Backend::emit_mir`, so the C99 path
+and the driver-visible MIR are untouched):
+
+- **Cross-block copy propagation** (`native_propagate_copy_move_alias_once`):
+  for a bare-local `Assign` of the form `dst = copy/move src`, the pass
+  rewrites every read of `dst` into `src` and turns the copy into `Nop`. It
+  requires `dst` to have exactly one write, no address-taken/drop/aggregate/
+  non-bare writes, a copyable type without drop glue, and identical types. The
+  source must have no address-taken/drop/aggregate writes and at most one write;
+  if the source has one write, that write must dominate the copy and precede it
+  when both are in the same block. The copy must dominate every read of `dst`,
+  and same-block reads must come after it. This generalizes the shared MIR
+  optimizer's enum-only alias pass to every copyable scalar and runs it across
+  blocks, which is where the inliner's cloned locals live.
+- **Empty-block threading** (`native_thread_empty_gotos`): redirects `Goto`,
+  `Branch` and `Call` continuation targets through chains of statement-free
+  blocks that only jump, and collapses a `Branch` whose two targets become the
+  same block into a `Goto`.
+- **Dead assignment elimination** (`native_eliminate_dead_assigns`): removes
+  assignments to bare non-parameter, non-arena, non-concurrency locals that are
+  never read anywhere in the function, when the rvalue is pure (side-effecting
+  kinds and integer `Div`/`Mod` are kept). This removes the caller-side enum
+  constructors left behind after increment 15 skipped the corresponding
+  parameter bindings, plus dead clone temporaries.
+- **Unreachable block pruning** (`native_prune_unreachable`) and a fixed-point
+  driver (`cleanup_mir_after_inline`) run before the existing `verify_mir`
+  fallback check.
+
+Effect (release assembly diff vs increment 15 `d403066`): `fib` and `primes`
+are byte-identical; `collatz` removes a stack spill/reload pair for one promoted
+local; `mandelbrot` removes the `_18 = copy _17` / `_20 = copy _19` copies in
+the inner loop and frees two xmm registers (its inner loop grows from 37 to 39
+instructions because the two freed promoted slots are filled by single-use float
+temporaries, since float promotion does not yet filter single-use temporaries;
+measured neutral); `match_eval` main drops from 53 to 33 instructions (jump
+chains collapse and the dead `Op.Lit`/`Op.Add`/`Op.Mul` constructor stores are
+gone).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99 and native; release-mode native vs C99 outputs identical on all 50
+integration/example programs and on the edge-case program.
+
+Method: same harness with base `d403066`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.14 ms | 10.22 ms | 11.00 ms | 9.31 ms | 9.93 ms |
+| `primes` | 6.56 ms | 6.74 ms | 7.11 ms | 6.31 ms | 6.41 ms |
+| `collatz` | 250.63 ms | 300.42 ms | 328.23 ms | 283.21 ms | 293.29 ms |
+| `mandelbrot` | 9.14 ms | 18.45 ms | 20.19 ms | 17.28 ms | 18.21 ms |
+| `match_eval` | 0.77 ms | 3.01 ms | 1.85 ms | 2.39 ms | 1.46 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `match_eval` 3.81 -> 2.71 ms (-28.8%) and 3.91 -> 2.66 ms (-31.8%); min
+  1.95 -> 1.28 ms and 2.29 -> 1.54 ms
+- `fib` 13.80 -> 13.51 ms (-2.1%) and 12.93 -> 12.50 ms (-3.3%) (identical
+  binaries: noise)
+- `primes` 8.12 -> 8.12 ms (+0.0%) and 7.49 -> 7.59 ms (+1.4%) (identical
+  binaries: noise)
+- `collatz` 290.40 -> 290.09 ms (-0.1%) and 291.81 -> 291.85 ms (+0.0%)
+- `mandelbrot` 18.78 -> 18.87 ms (+0.5%) and 18.79 -> 18.79 ms (-0.0%)
+
+Honest conclusion: the repeatable win is `match_eval`, about -30%, because the
+inlined `apply` clones lose their jump chains, copy chains and dead constructor
+stores. The 12-run harness medians for the millisecond workloads are noisy and
+occasionally show regressions on unchanged or neutral binaries; the 201-run
+pinned trials are the arbiter and show no real regression on the other four (the
+mandelbrot inner loop grew by two instructions but measured flat). The native
+backend remains slower than the C99 -O3 path on all five workloads
+(`match_eval` ~2.4x, `fib` ~2.4x, `mandelbrot` ~2.1x, `collatz` ~1.2x,
+`primes` ~1.1x).
+
 ### Native backend: constant enum and constant argument specialization for inlined calls (2026-12-25)
 
 Changes in `compiler/backend/x86_64_backend.cpp` (all inside the native-only

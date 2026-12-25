@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <queue>
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rime {
@@ -5857,6 +5859,517 @@ void inline_small_leaf_calls(MirProgram& prog, const SemanticInfo& sem) {
     }
 }
 
+// --- Post-inline MIR cleanup ---------------------------------------------
+// Inlining pastes cloned blocks and locals into the caller after the shared
+// MIR optimizer has already run, so the cloned bodies can still contain
+// copies of copies, jump-only blocks and assignments whose results are no
+// longer read. These passes clean that up on the native backend's private
+// copy only; the driver's MIR and the C99 path are untouched.
+
+bool native_rvalue_uses_a(MirRvalueKind k) {
+    return k != MirRvalueKind::RegionNew &&
+           k != MirRvalueKind::StructLit &&
+           k != MirRvalueKind::ScopeNew &&
+           k != MirRvalueKind::ScopeIsCancelled &&
+           k != MirRvalueKind::StdinReadLine &&
+           k != MirRvalueKind::StdinReadAll &&
+           k != MirRvalueKind::StringNew;
+}
+
+bool native_rvalue_uses_b(MirRvalueKind k) {
+    return k == MirRvalueKind::Binary ||
+           k == MirRvalueKind::ChanSend ||
+           k == MirRvalueKind::AtomicAdd ||
+           k == MirRvalueKind::ArgsGet ||
+           k == MirRvalueKind::ArgsIndex ||
+           k == MirRvalueKind::FileOpen ||
+           k == MirRvalueKind::FileWrite ||
+           k == MirRvalueKind::TcpConnect ||
+           k == MirRvalueKind::TcpSend ||
+           k == MirRvalueKind::TcpRecv ||
+           k == MirRvalueKind::TcpListen ||
+           k == MirRvalueKind::TlsConnect ||
+           k == MirRvalueKind::TlsConnectInsecure ||
+           k == MirRvalueKind::TlsSend ||
+           k == MirRvalueKind::TlsRecv ||
+           k == MirRvalueKind::VecGet ||
+           k == MirRvalueKind::VecIndex ||
+           k == MirRvalueKind::VecSet ||
+           k == MirRvalueKind::VecSlice ||
+           k == MirRvalueKind::StrSlice ||
+           k == MirRvalueKind::StrFind ||
+           k == MirRvalueKind::StrRFind ||
+           k == MirRvalueKind::StrContains ||
+           k == MirRvalueKind::StrStartsWith ||
+           k == MirRvalueKind::StrEndsWith ||
+           k == MirRvalueKind::SliceGet ||
+           k == MirRvalueKind::MapGet ||
+           k == MirRvalueKind::MapContains ||
+           k == MirRvalueKind::MapRemove;
+}
+
+bool native_rvalue_uses_c(MirRvalueKind k) {
+    return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
+           k == MirRvalueKind::StrSlice;
+}
+
+// Applies `fn` to every operand read by a statement, mirroring the shared MIR
+// optimizer's for_each_stmt_read.
+template <typename Stmt, typename Fn>
+void native_for_each_stmt_read(Stmt& st, Fn&& fn) {
+    switch (st.kind) {
+        case MirStmtKind::Nop:
+            return;
+        case MirStmtKind::Assign:
+            if (native_rvalue_uses_a(st.rhs.kind) &&
+                !(st.rhs.kind == MirRvalueKind::VariantCtor && st.rhs.a.type_id == 0))
+                fn(st.rhs.a);
+            if (native_rvalue_uses_b(st.rhs.kind)) fn(st.rhs.b);
+            if (native_rvalue_uses_c(st.rhs.kind)) fn(st.rhs.c);
+            for (auto& fi : st.rhs.fields) fn(fi.value);
+            return;
+        case MirStmtKind::CompoundAssign:
+        case MirStmtKind::Print:
+        case MirStmtKind::ChanClose:
+        case MirStmtKind::FileFlush:
+        case MirStmtKind::FileClose:
+        case MirStmtKind::StringClear:
+        case MirStmtKind::VecClear:
+        case MirStmtKind::MapClear:
+        case MirStmtKind::TcpClose:
+        case MirStmtKind::TcpListenerClose:
+        case MirStmtKind::TlsClose:
+            fn(st.op);
+            return;
+        case MirStmtKind::RegionWrite:
+        case MirStmtKind::AtomicStore:
+        case MirStmtKind::StringPush:
+        case MirStmtKind::StringPushChar:
+        case MirStmtKind::VecPush:
+            fn(st.rhs.a);
+            fn(st.rhs.b);
+            return;
+        case MirStmtKind::MapInsert:
+            fn(st.rhs.a);
+            fn(st.rhs.b);
+            fn(st.rhs.c);
+            return;
+        case MirStmtKind::ScopeSpawn:
+            for (auto& a : st.spawn_args) fn(a);
+            return;
+        default:
+            return;
+    }
+}
+
+bool native_pure_rvalue(const MirRvalue& rv) {
+    switch (rv.kind) {
+        case MirRvalueKind::RegionNew:
+        case MirRvalueKind::RegionAlloc:
+        case MirRvalueKind::RegionRead:
+        case MirRvalueKind::ScopeNew:
+        case MirRvalueKind::ScopeIsCancelled:
+        case MirRvalueKind::TaskJoin:
+        case MirRvalueKind::ChanNew:
+        case MirRvalueKind::ChanSend:
+        case MirRvalueKind::ChanRecv:
+        case MirRvalueKind::AtomicNew:
+        case MirRvalueKind::AtomicLoad:
+        case MirRvalueKind::AtomicAdd:
+        case MirRvalueKind::StdinReadLine:
+        case MirRvalueKind::StdinReadAll:
+        case MirRvalueKind::FileOpen:
+        case MirRvalueKind::FileReadLine:
+        case MirRvalueKind::FileReadAll:
+        case MirRvalueKind::FileWrite:
+        case MirRvalueKind::StringNew:
+        case MirRvalueKind::StringFrom:
+        case MirRvalueKind::StringLen:
+        case MirRvalueKind::StringIsEmpty:
+        case MirRvalueKind::StringAsStr:
+            return false;
+        case MirRvalueKind::Binary:
+            // Avoid eliminating potentially trapping integer div/mod.
+            if (rv.bin_op == BinOp::Div || rv.bin_op == BinOp::Mod) return false;
+            return true;
+        default:
+            return true;
+    }
+}
+
+bool native_block_dominates(const MirFn& fn, BlockId def, BlockId target) {
+    if (def == target) return true;
+    if (fn.entry >= fn.blocks.size() || def >= fn.blocks.size() ||
+        target >= fn.blocks.size())
+        return false;
+    auto reachable = [&](BlockId goal, bool stop_at_def) {
+        std::vector<bool> vis(fn.blocks.size(), false);
+        std::queue<BlockId> q;
+        if (fn.entry >= fn.blocks.size() || !fn.blocks[fn.entry].alive) return false;
+        vis[fn.entry] = true;
+        q.push(fn.entry);
+        while (!q.empty()) {
+            BlockId cur = q.front();
+            q.pop();
+            if (cur == goal) return true;
+            if (stop_at_def && cur == def) continue;
+            const auto& t = fn.blocks[cur].term;
+            auto push = [&](BlockId tgt) {
+                if (tgt != kInvalidMirId && tgt < fn.blocks.size() &&
+                    fn.blocks[tgt].alive && !vis[tgt]) {
+                    vis[tgt] = true;
+                    q.push(tgt);
+                }
+            };
+            if (t.kind == MirTermKind::Goto || t.kind == MirTermKind::Call) push(t.target);
+            else if (t.kind == MirTermKind::Branch) {
+                push(t.target);
+                push(t.else_target);
+            }
+        }
+        return false;
+    };
+    if (!reachable(def, false) || !reachable(target, false)) return false;
+    return !reachable(target, true);
+}
+
+// Propagates a one-write copy/move alias such as `_3c = copy _6c` or
+// `_18 = copy _17` by rewriting every read of the destination to the source.
+// The source may be a parameter (naturally single-valued) or itself have a
+// single write that dominates the copy; the destination must have exactly one
+// write, no address-taken/drop/aggregate writes, and its definition must
+// dominate every read. Returns true after rewriting one alias.
+bool native_propagate_copy_move_alias_once(MirFn& fn, const SemanticInfo& sem) {
+    const size_t n = fn.locals.size();
+    if (n == 0) return false;
+    std::vector<int> write_cnt(n, 0);
+    std::vector<int> read_cnt(n, 0);
+    std::vector<int> other_cnt(n, 0);
+    struct WriteLoc {
+        BlockId bb = kInvalidMirId;
+        size_t stmt = 0;
+    };
+    std::vector<WriteLoc> write_loc(n);
+    struct Def {
+        size_t bb;
+        size_t stmt;
+        LocalId dst;
+        LocalId src;
+    };
+    std::vector<Def> defs;
+
+    auto note_read = [&](const MirOperand& op) {
+        if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) {
+            if (op.place.local < n) ++read_cnt[op.place.local];
+        } else if (op.kind == MirOperandKind::AddrOf) {
+            if (op.place.local < n) ++other_cnt[op.place.local];
+        }
+    };
+    auto note_write = [&](LocalId lid, BlockId bb, size_t stmt) {
+        if (lid >= n) return;
+        ++write_cnt[lid];
+        write_loc[lid] = {bb, stmt};
+    };
+    for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+        const MirBasicBlock& bb = fn.blocks[bi];
+        if (!bb.alive) continue;
+        for (size_t si = 0; si < bb.stmts.size(); ++si) {
+            const MirStmt& st = bb.stmts[si];
+            if (st.kind == MirStmtKind::Nop) continue;
+            if (st.kind == MirStmtKind::Assign) {
+                if (st.lhs.local < n) {
+                    note_write(st.lhs.local, bb.id, si);
+                    if (!st.lhs.is_bare_local()) ++other_cnt[st.lhs.local];
+                }
+                if (st.rhs.arena_local != kInvalidMirId && st.rhs.arena_local < n)
+                    ++other_cnt[st.rhs.arena_local];
+                if (st.lhs.is_bare_local() && st.rhs.kind == MirRvalueKind::Use &&
+                    (st.rhs.a.kind == MirOperandKind::Copy ||
+                     st.rhs.a.kind == MirOperandKind::Move) &&
+                    st.rhs.a.place.is_bare_local() &&
+                    st.lhs.local != st.rhs.a.place.local) {
+                    defs.push_back({bb.id, si, st.lhs.local, st.rhs.a.place.local});
+                }
+            } else if (st.kind == MirStmtKind::CompoundAssign) {
+                if (st.lhs.local < n) {
+                    note_write(st.lhs.local, bb.id, si);
+                    ++other_cnt[st.lhs.local];
+                }
+            } else if (st.kind == MirStmtKind::ScopeSpawn) {
+                if (st.spawn_dest < n) note_write(st.spawn_dest, bb.id, si);
+                if (st.spawn_scope_local < n) ++other_cnt[st.spawn_scope_local];
+            } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
+                       st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
+                       st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                       st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
+                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
+                       st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                if (st.local < n) ++other_cnt[st.local];
+            } else if (st.kind == MirStmtKind::RegionWrite) {
+                if (st.lhs.local < n) ++other_cnt[st.lhs.local];
+            }
+            native_for_each_stmt_read(st, note_read);
+        }
+        if (bb.term.kind == MirTermKind::Branch) note_read(bb.term.cond);
+        else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val)
+            note_read(bb.term.ret_val);
+        else if (bb.term.kind == MirTermKind::Call) {
+            for (const auto& a : bb.term.args) note_read(a);
+            if (bb.term.has_call_dest) note_write(bb.term.call_dest.local, bb.id, bb.stmts.size());
+        }
+    }
+
+    for (const Def& d : defs) {
+        if (d.dst >= n || d.src >= n) continue;
+        const MirLocal& dl = fn.locals[d.dst];
+        const MirLocal& sl = fn.locals[d.src];
+        if (dl.is_param || dl.is_inout || dl.is_arena || dl.is_conc_scope) continue;
+        if (sl.is_inout || sl.is_arena || sl.is_conc_scope) continue;
+        if (write_cnt[d.dst] != 1 || other_cnt[d.dst] != 0) continue;
+        if (read_cnt[d.dst] == 0) continue;
+        if (other_cnt[d.src] != 0) continue;
+        if (write_cnt[d.src] > 1) continue;
+        if (dl.type_id == 0 || dl.type_id != sl.type_id) continue;
+        if (dl.type_id >= sem.types.size()) continue;
+        if (!sem.is_copy(dl.type_id)) continue;
+        if (sem.lookup_drop(dl.type_id) != kInvalidId) continue;
+        // A single write to the source must dominate the copy and precede it
+        // when both live in the same block.
+        if (write_cnt[d.src] == 1) {
+            const WriteLoc& w = write_loc[d.src];
+            if (!native_block_dominates(fn, w.bb, static_cast<BlockId>(d.bb))) continue;
+            if (w.bb == static_cast<BlockId>(d.bb) && w.stmt >= d.stmt) continue;
+        }
+        // The copy must dominate every read, and same-block reads must come
+        // after it.
+        bool reads_ok = true;
+        for (size_t bi = 0; bi < fn.blocks.size() && reads_ok; ++bi) {
+            const MirBasicBlock& bb = fn.blocks[bi];
+            if (!bb.alive) continue;
+            bool has_read = false;
+            for (size_t si = 0; si < bb.stmts.size() && !has_read; ++si) {
+                if (bb.stmts[si].kind == MirStmtKind::Nop) continue;
+                native_for_each_stmt_read(bb.stmts[si], [&](const MirOperand& op) {
+                    if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                        op.place.local == d.dst) {
+                        has_read = true;
+                        if (bb.id == static_cast<BlockId>(d.bb) && si < d.stmt)
+                            reads_ok = false;
+                    }
+                });
+            }
+            bool term_reads = false;
+            if (bb.term.kind == MirTermKind::Branch) {
+                const MirOperand& op = bb.term.cond;
+                if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                    op.place.local == d.dst)
+                    term_reads = true;
+            } else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val) {
+                const MirOperand& op = bb.term.ret_val;
+                if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                    op.place.local == d.dst)
+                    term_reads = true;
+            } else if (bb.term.kind == MirTermKind::Call) {
+                for (const auto& op : bb.term.args) {
+                    if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                        op.place.local == d.dst)
+                        term_reads = true;
+                }
+            }
+            if ((has_read || term_reads) &&
+                !native_block_dominates(fn, static_cast<BlockId>(d.bb), bb.id))
+                reads_ok = false;
+        }
+        if (!reads_ok) continue;
+        auto rewrite_op = [&](MirOperand& op) {
+            if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                op.place.local == d.dst)
+                op.place.local = d.src;
+        };
+        for (auto& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            for (auto& st : bb.stmts) {
+                if (st.kind == MirStmtKind::Nop) continue;
+                native_for_each_stmt_read(st, [&](MirOperand& op) { rewrite_op(op); });
+            }
+            if (bb.term.kind == MirTermKind::Branch) rewrite_op(bb.term.cond);
+            else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val)
+                rewrite_op(bb.term.ret_val);
+            else if (bb.term.kind == MirTermKind::Call)
+                for (auto& a : bb.term.args) rewrite_op(a);
+        }
+        fn.blocks[d.bb].stmts[d.stmt].kind = MirStmtKind::Nop;
+        return true;
+    }
+    return false;
+}
+
+bool native_thread_empty_gotos(MirFn& fn) {
+    bool changed = false;
+    auto resolve = [&](BlockId start) -> BlockId {
+        BlockId cur = start;
+        for (int depth = 0; depth < 16; ++depth) {
+            if (cur >= fn.blocks.size() || !fn.blocks[cur].alive) break;
+            const auto& bb = fn.blocks[cur];
+            bool empty = true;
+            for (const auto& st : bb.stmts) {
+                if (st.kind != MirStmtKind::Nop) {
+                    empty = false;
+                    break;
+                }
+            }
+            if (empty && bb.term.kind == MirTermKind::Goto && bb.term.target != cur)
+                cur = bb.term.target;
+            else
+                break;
+        }
+        return cur;
+    };
+    for (auto& bb : fn.blocks) {
+        if (!bb.alive) continue;
+        if (bb.term.kind == MirTermKind::Goto || bb.term.kind == MirTermKind::Call) {
+            BlockId nt = resolve(bb.term.target);
+            if (nt != bb.term.target) {
+                bb.term.target = nt;
+                changed = true;
+            }
+        } else if (bb.term.kind == MirTermKind::Branch) {
+            BlockId nt = resolve(bb.term.target);
+            BlockId ne = resolve(bb.term.else_target);
+            if (nt != bb.term.target) {
+                bb.term.target = nt;
+                changed = true;
+            }
+            if (ne != bb.term.else_target) {
+                bb.term.else_target = ne;
+                changed = true;
+            }
+            if (bb.term.target == bb.term.else_target) {
+                bb.term.kind = MirTermKind::Goto;
+                bb.term.else_target = kInvalidMirId;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+bool native_prune_unreachable(MirFn& fn) {
+    std::vector<bool> vis(fn.blocks.size(), false);
+    if (fn.entry >= fn.blocks.size()) return false;
+    std::queue<BlockId> q;
+    vis[fn.entry] = true;
+    q.push(fn.entry);
+    while (!q.empty()) {
+        BlockId id = q.front();
+        q.pop();
+        const auto& t = fn.blocks[id].term;
+        auto push = [&](BlockId target) {
+            if (target < fn.blocks.size() && !vis[target]) {
+                vis[target] = true;
+                q.push(target);
+            }
+        };
+        if (t.kind == MirTermKind::Goto || t.kind == MirTermKind::Call) push(t.target);
+        else if (t.kind == MirTermKind::Branch) {
+            push(t.target);
+            push(t.else_target);
+        }
+    }
+    bool changed = false;
+    for (size_t i = 0; i < fn.blocks.size(); ++i) {
+        if (fn.blocks[i].alive && !vis[i]) {
+            fn.blocks[i].alive = false;
+            fn.blocks[i].stmts.clear();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+bool native_eliminate_dead_assigns(MirFn& fn) {
+    std::unordered_set<LocalId> used;
+    auto mark = [&](const MirOperand& op) {
+        if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move ||
+            op.kind == MirOperandKind::AddrOf)
+            used.insert(op.place.local);
+    };
+    for (const MirBasicBlock& bb : fn.blocks) {
+        if (!bb.alive) continue;
+        for (const MirStmt& st : bb.stmts) {
+            if (st.kind == MirStmtKind::Nop) continue;
+            if (st.kind == MirStmtKind::Assign) {
+                if (!st.lhs.is_bare_local()) used.insert(st.lhs.local);
+            } else if (st.kind == MirStmtKind::CompoundAssign) {
+                used.insert(st.lhs.local);
+            } else if (st.kind == MirStmtKind::Drop || st.kind == MirStmtKind::RegionFree ||
+                       st.kind == MirStmtKind::ScopeCancel || st.kind == MirStmtKind::ScopeFree ||
+                       st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
+                       st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
+                       st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
+                       st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                used.insert(st.local);
+            } else if (st.kind == MirStmtKind::ScopeSpawn) {
+                used.insert(st.spawn_scope_local);
+                used.insert(st.spawn_dest);
+            }
+            native_for_each_stmt_read(st, mark);
+        }
+        if (bb.term.kind == MirTermKind::Branch) mark(bb.term.cond);
+        else if (bb.term.kind == MirTermKind::Return && bb.term.has_ret_val)
+            mark(bb.term.ret_val);
+        else if (bb.term.kind == MirTermKind::Call) {
+            for (const auto& a : bb.term.args) mark(a);
+            if (bb.term.has_call_dest && !bb.term.call_dest.is_bare_local())
+                used.insert(bb.term.call_dest.local);
+        }
+    }
+    bool changed = false;
+    for (auto& bb : fn.blocks) {
+        if (!bb.alive) continue;
+        for (auto& st : bb.stmts) {
+            if (st.kind == MirStmtKind::Assign && st.lhs.is_bare_local() &&
+                st.lhs.local < fn.locals.size() &&
+                !fn.locals[st.lhs.local].is_param &&
+                !fn.locals[st.lhs.local].is_arena &&
+                !fn.locals[st.lhs.local].is_conc_scope &&
+                !used.count(st.lhs.local) && native_pure_rvalue(st.rhs)) {
+                st.kind = MirStmtKind::Nop;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+void cleanup_mir_after_inline(MirProgram& prog, const SemanticInfo& sem) {
+    for (MirFn& fn : prog.functions) {
+        if (fn.is_extern || fn.blocks.empty()) continue;
+        for (int iter = 0; iter < 32; ++iter) {
+            bool changed = false;
+            for (int p = 0; p < 32; ++p) {
+                if (!native_propagate_copy_move_alias_once(fn, sem)) break;
+                changed = true;
+            }
+            changed |= native_thread_empty_gotos(fn);
+            changed |= native_eliminate_dead_assigns(fn);
+            changed |= native_prune_unreachable(fn);
+            if (!changed) break;
+        }
+        for (auto& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            std::vector<MirStmt> kept;
+            kept.reserve(bb.stmts.size());
+            for (auto& st : bb.stmts) {
+                if (st.kind != MirStmtKind::Nop) kept.push_back(std::move(st));
+            }
+            bb.stmts = std::move(kept);
+        }
+    }
+}
+
 } // namespace
 
 CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo& sem,
@@ -5874,6 +6387,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     // rewrite fails structural verification, fall back to the original.
     MirProgram work = mir;
     inline_small_leaf_calls(work, sem);
+    cleanup_mir_after_inline(work, sem);
     {
         std::string verr;
         if (!verify_mir(work, sem, verr)) work = mir;
