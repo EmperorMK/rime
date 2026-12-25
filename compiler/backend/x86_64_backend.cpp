@@ -1054,6 +1054,76 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         }
                     }
                 }
+                // Signed division by two on a value already known even:
+                //   testq $1, X
+                //   je L
+                //   ...
+                // L:
+                //   movq X, %rax
+                //   movq %rax, %rcx
+                //   shrq $63, %rcx
+                //   addq %rcx, %rax
+                //   sarq $1, %rax
+                // -> movq X, %rax; sarq $1, %rax
+                // For even x, x / 2 equals the arithmetic shift exactly, so the
+                // sign fixup is a no-op. Only fires when L is referenced solely
+                // by that je and cannot be entered by fallthrough.
+                if (!line.empty() && line.back() == ':' && i > 0 &&
+                    line.compare(0, 2, ".L") == 0 &&
+                    i + 5 < lines.size()) {
+                    const std::string label = line.substr(0, line.size() - 1);
+                    size_t ref = std::string::npos;
+                    int refs = 0;
+                    for (size_t k = 0; k < lines.size(); ++k) {
+                        if (k == i) continue;
+                        const std::string& l = lines[k];
+                        if (l.size() > label.size() + 1 &&
+                            l.compare(l.size() - label.size(),
+                                       label.size(), label) == 0 &&
+                            l[l.size() - label.size() - 1] == ' ') {
+                            ++refs;
+                            ref = k;
+                        }
+                    }
+                    if (refs == 1 && ref > 0 &&
+                        lines[ref] == "    je " + label &&
+                        (lines[i - 1].compare(0, 8, "    jmp ") == 0 ||
+                         lines[i - 1] == "    ret") &&
+                        lines[ref - 1].compare(0, 14,
+                                                 "    testq $1, ") == 0) {
+                        const std::string test_op =
+                            lines[ref - 1].substr(14);
+                        bool even_branch = false;
+                        if (is_reg_operand(test_op) &&
+                            test_op != "%rax") {
+                            even_branch =
+                                lines[i + 1] == "    movq " + test_op +
+                                                      ", %rax";
+                        } else if (test_op == "%rax" && ref >= 2) {
+                            std::string src, dst;
+                            even_branch =
+                                parse_movq_to_reg(lines[ref - 2], src,
+                                                   dst) &&
+                                dst == "%rax" &&
+                                is_stack_operand(src) &&
+                                lines[i + 1] == "    movq " + src +
+                                                      ", %rax";
+                        }
+                        if (even_branch &&
+                            lines[i + 2] == "    movq %rax, %rcx" &&
+                            lines[i + 3] == "    shrq $63, %rcx" &&
+                            lines[i + 4] == "    addq %rcx, %rax" &&
+                            lines[i + 5] == "    sarq $1, %rax" &&
+                            gp_reg_dead_from(lines, i + 6, "%rcx")) {
+                            next.push_back(line);
+                            next.push_back(lines[i + 1]);
+                            next.push_back("    sarq $1, %rax");
+                            changed = true;
+                            i += 5;
+                            continue;
+                        }
+                    }
+                }
                 // Load followed by store into a register or stack slot:
                 //   movq X, %rax; movq %rax, %rY -> movq X, %rY
                 //   movq X, %rax; movq %rax, off(%rbp)

@@ -449,6 +449,20 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: even division by two folded into arithmetic shift (2026-12-25)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only text peephole in `peephole_text`, inside the `function_text` guard, so the C99 path and shared MIR optimizer are untouched):
+
+- **Even `/ 2` fold:** when a branch tests a value's low bit (`testq $1, X; je L`) and `L` has exactly one reference (that `je`), receives no fallthrough (the line before `L:` is an unconditional `jmp` or `ret`), and starts with the signed division-by-two sequence (`movq X, %rax; movq %rax, %rcx; shrq $63, %rcx; addq %rcx, %rax; sarq $1, %rax`), the sign fixup is dropped and the block becomes `movq X, %rax; sarq $1, %rax`; `%rcx` must be dead after the sequence. Both register `X` (`testq $1, %rbx`) and stack-slot `X` (`movq X, %rax; testq $1, %rax`) forms are matched. For an even two's-complement value, truncating `x / 2` equals the arithmetic shift right by 1, so the sign adjustment is a no-op. The existing in-place ALU update rule then folds load/shift/store into a single `sarq $1, %rbx`.
+- Effect (release assembly diff vs increment 20 `e270ef2`): `fib`, `primes`, `mandelbrot`, `match_eval` byte-identical. `collatz` 1355 -> 1355 lines (diff 14): both division sites (`rm_fn_steps` and the inlined loop in `rm_fn_main`) replace six instructions with `sarq $1, %rbx`.
+- Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===` (`/tmp/test22.log`); strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99 (`/tmp/v5/c99_*.out`); release parity 50/50 plus `/tmp/inc15_edge.rime` OK; negative even/odd test `/tmp/inc22_edge.rime` matches C99.
+- Harness (`/tmp/harness22.txt`, base `e270ef2`, 12 runs): fib c99 4.89 | old 13.28 (10.10) | new 12.99 (10.38); primes 6.87 | 7.41 (6.30) | 7.09 (6.18); collatz 257.00 | 293.13 (251.83) | 303.16 (244.42); mandelbrot 9.03 | 14.36 (12.35) | 13.85 (12.02); match_eval 1.07 | 1.88 (1.34) | 1.50 (0.94). All outputs identical True. (Short-run harness medians are noisy; pinned trials below are the arbiter.)
+- Pinned 201-run trials (`/tmp/pinned_bench22.py`, old `/tmp/v20`, new `/tmp/v22`, c99 `/tmp/v5`):
+  - Trial 1 (`/tmp/pinned22_trial1.txt`): collatz 251.17 -> 242.09 ms (-3.6%, min 214.13 -> 206.48), outputs_ok=True; other four binaries byte-identical (fib -1.0%, primes -0.4%, mandelbrot -0.2%, match_eval -3.7%, all noise).
+  - Trial 2 (`/tmp/pinned22_trial2.txt`): collatz 263.11 -> 256.94 ms (-2.3%, min 234.35 -> 225.91), outputs_ok=True; fib -1.1%, primes +1.0%, mandelbrot -0.2%, match_eval -1.0%.
+  - Trial 3 (`/tmp/pinned22_trial3.txt`): collatz 262.05 -> 258.01 ms (-1.5%, min 228.94 -> 214.97), outputs_ok=True; fib -1.1%, primes -1.1%, mandelbrot -0.2%, match_eval -4.5%.
+- Rejected candidate (not shipped): fall-through block emission ordering in `FnEmitter::emit()` (place each block's preferred successor next to eliminate branch-over-jump pairs). Release asm shrunk (collatz/primes/mandelbrot/match_eval), but both pinned 201-run trials agreed collatz regressed (+8.9% and +5.6%), so it was reverted.
+
 ### Native backend: merge single-predecessor basic blocks (2026-12-25)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only post-inline MIR
