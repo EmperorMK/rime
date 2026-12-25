@@ -449,6 +449,72 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: float comparison branch fusion and dest-directed in-place float updates (2026-12-25)
+
+Changes in `compiler/backend/x86_64_backend.cpp` (all inside the text
+`peephole_text` pass, so the C99 path and driver-visible MIR are untouched):
+
+- **Float comparison branch fusion:** the existing materialized-bool rule now
+also accepts `ucomiss`/`ucomisd` as the flags producer (`parse_ucomi`). For
+example `ucomisd .Lfconst2(%rip), %xmm0; seta %al; movzbl %al, %eax;
+testq %rax, %rax; je L` becomes `ucomisd .Lfconst2(%rip), %xmm0; jbe L`. This
+is exact for ordered and unordered (NaN) results because the condition is
+inverted from the original `setcc` suffix (`a` -> `be`, `ae` -> `b`).
+- **Dest-directed in-place float update:** `movs A, %xmm0; <fop> B, %xmm0;
+movs/movaps %xmm0, C` becomes `movs A, C; <fop> B, C` when `%xmm0` is dead
+afterwards. If `A == C` the load is dropped; if `B == C` and the operation is
+commutative (`add`/`mul`) the operation updates `C` directly
+(`movsd A, %xmm0; mulsd C, %xmm0; movaps %xmm0, C` -> `mulsd A, C`). Added
+`is_xmm_reg` and `parse_xmm_copy_from_xmm0` helpers; `parse_movs_reg` now uses
+`is_xmm_reg`.
+
+Effect (release assembly diff vs increment 17 `cd7c51e`): `fib`, `primes`,
+`collatz` and `match_eval` are byte-identical (0 diff lines). `mandelbrot`
+1358 -> 1347 lines (diff 45), main function 103 -> 92 lines; the inner loop
+drops from 30 to 19 instructions (`movsd`/`mulsd` square pairs 6 -> 4
+instructions, bool materialization 4 -> 1 instruction, and the 15-instruction
+body becomes 9 instructions: `movsd .Lfconst3(%rip), %xmm1; mulsd %xmm8,
+%xmm1; mulsd %xmm9, %xmm1; movsd -96(%rbp), %xmm9; addsd %xmm1, %xmm9; movsd
+%xmm10, %xmm1; subsd %xmm11, %xmm1; movsd -72(%rbp), %xmm8; addsd %xmm1,
+%xmm8`).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical to C99;
+release-mode native vs C99 outputs identical on all 50 integration/example
+programs and on the edge-case program.
+
+Method: same harness with base `cd7c51e`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 5.56 ms | 13.31 ms | 15.54 ms | 11.36 ms | 11.10 ms |
+| `primes` | 7.63 ms | 7.60 ms | 8.44 ms | 7.01 ms | 6.78 ms |
+| `collatz` | 273.43 ms | 378.91 ms | 326.22 ms | 323.27 ms | 295.79 ms |
+| `mandelbrot` | 9.20 ms | 19.63 ms | 13.73 ms | 15.91 ms | 12.41 ms |
+| `match_eval` | 0.64 ms | 2.39 ms | 1.99 ms | 1.68 ms | 1.82 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `mandelbrot` 18.40 -> 14.50 ms (-21.2%) and 17.46 -> 13.66 ms (-21.8%); min
+  16.18 -> 12.23 ms and 15.51 -> 11.48 ms
+- `fib` 15.11 -> 15.50 ms (+2.6%) and 14.48 -> 14.58 ms (+0.7%) (identical
+  binaries: noise)
+- `primes` 8.60 -> 8.52 ms (-0.9%) and 8.46 -> 8.73 ms (+3.1%) (identical
+  binaries: noise)
+- `collatz` 300.14 -> 305.65 ms (+1.8%) and 295.07 -> 294.65 ms (-0.1%)
+  (identical binaries: noise)
+- `match_eval` 3.00 -> 2.88 ms (-3.8%) and 2.69 -> 2.77 ms (+3.0%) (identical
+  binaries: noise)
+
+Honest conclusion: the repeatable win is `mandelbrot`, about -21% in both
+trials, because its inner loop loses four bool-materialization instructions and
+six SSE round-trip instructions per iteration. The other four benchmarks are
+byte-identical binaries and their deltas are container noise. Native still
+trails C99 -O3 on all five workloads (mandelbrot now ~1.5x in the harness,
+`match_eval` ~2.4x, `fib` ~2.4x, `collatz` ~1.2x, `primes` ~1.1x).
+
 ### Native backend: skip single-use float temporaries when promoting (2026-12-25)
 
 Change in `compiler/backend/x86_64_backend.cpp` (`select_promotions`, float
