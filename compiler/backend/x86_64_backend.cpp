@@ -106,7 +106,15 @@ bool parse_movq_reg(const std::string& line, std::string& dst, std::string& src)
     return is_reg(src) && is_reg(dst);
 }
 
-// Parses "movsd %xmmA, %xmmB" / "movss %xmmA, %xmmB" (register moves only).
+// True for an xmm register name like "%xmm0" or "%xmm15".
+bool is_xmm_reg(const std::string& r) {
+    if (r.compare(0, 4, "%xmm") != 0 || r.size() <= 4) return false;
+    for (size_t i = 4; i < r.size(); ++i)
+        if (r[i] < '0' || r[i] > '9') return false;
+    return true;
+}
+
+// Parses "    movsd %xmmA, %xmmB" / "movss %xmmA, %xmmB" (register moves only).
 bool parse_movs_reg(const std::string& line, std::string& dst, std::string& src,
                      std::string& op) {
     if (line.compare(0, 10, "    movsd ") == 0) op = "movsd";
@@ -114,15 +122,27 @@ bool parse_movs_reg(const std::string& line, std::string& dst, std::string& src,
     else return false;
     size_t comma = line.find(", ", 10);
     if (comma == std::string::npos) return false;
-    auto is_xmm = [](const std::string& r) {
-        if (r.compare(0, 4, "%xmm") != 0 || r.size() <= 4) return false;
-        for (size_t i = 4; i < r.size(); ++i)
-            if (r[i] < '0' || r[i] > '9') return false;
-        return true;
-    };
     src = line.substr(10, comma - 10);
     dst = line.substr(comma + 2);
-    return is_xmm(src) && is_xmm(dst);
+    return is_xmm_reg(src) && is_xmm_reg(dst);
+}
+
+// Parses a register copy out of the scratch register: "movsd/movss %xmm0, %xmmN"
+// or "movaps/movapd %xmm0, %xmmN". Returns the destination xmm register.
+bool parse_xmm_copy_from_xmm0(const std::string& line, std::string& dst) {
+    std::string src, op;
+    if (parse_movs_reg(line, dst, src, op)) {
+        return src == "%xmm0" && is_xmm_reg(dst);
+    }
+    if (line.compare(0, 11, "    movaps ") == 0 ||
+        line.compare(0, 11, "    movapd ") == 0) {
+        size_t comma = line.find(", ", 11);
+        if (comma == std::string::npos) return false;
+        src = line.substr(11, comma - 11);
+        dst = line.substr(comma + 2);
+        return src == "%xmm0" && is_xmm_reg(dst);
+    }
+    return false;
 }
 
 bool fits_int32(long long v) { return v >= -2147483648LL && v <= 2147483647LL; }
@@ -743,17 +763,19 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
             }
 
             // Materialized bool compared by a branch:
-            //   cmp/test flags; setCC %al; movzbq %al, %rax;
+            //   cmp/test/ucomi flags; setCC %al; movzbq %al, %rax;
             //   testq %rax, %rax; jne L
-            // -> cmp/test flags; jCC L   (je L -> j!CC L)
-            // setcc and movzbq do not touch flags, so the cmp/test flags are
-            // still live; %rax is scratch across MIR statements.
+            // -> cmp/test/ucomi flags; jCC L   (je L -> j!CC L)
+            // setcc and movzbq do not touch flags, so the flags are still
+            // live; %rax is scratch across MIR statements.
             if (i + 4 < lines.size()) {
+                std::string uop, usrc, udst;
                 const bool flags =
                     lines[i].compare(0, 9, "    cmpq ") == 0 ||
                     lines[i].compare(0, 9, "    cmpl ") == 0 ||
                     lines[i].compare(0, 10, "    testq ") == 0 ||
-                    lines[i].compare(0, 10, "    testl ") == 0;
+                    lines[i].compare(0, 10, "    testl ") == 0 ||
+                    parse_ucomi(lines[i], uop, usrc, udst);
                 std::string cc, jcc, target;
                 if (flags && parse_setcc_al(lines[i + 1], cc) &&
                     (lines[i + 2] == "    movzbq %al, %rax" ||
@@ -1239,6 +1261,45 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         xmm_dead_from(lines, i + 3, "%xmm0")) {
                         next.push_back(line);
                         next.push_back("    " + uop + " " + s2 + ", %xmm1");
+                        changed = true;
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+
+            // Dest-directed in-place float update:
+            //   movs A, %xmm0; <fop> B, %xmm0; movs/movaps %xmm0, C
+            //     -> movs A, C; <fop> B, C   (when %xmm0 is dead afterwards)
+            // When A == C the load is dropped; when B == C and the operation
+            // is commutative (add/mul) the operation directly updates C.
+            if (i + 2 < lines.size() &&
+                xmm_dead_from(lines, i + 3, "%xmm0")) {
+                std::string a_dst, a_src, a_op, b_op, b_src, b_dst, c_dst;
+                if (parse_movs_any(line, a_dst, a_src, a_op) &&
+                    a_dst == "%xmm0" && a_src != "%xmm0" &&
+                    parse_float_binop(lines[i + 1], b_op, b_src, b_dst) &&
+                    b_dst == "%xmm0" && b_src != "%xmm0" &&
+                    a_op.substr(3) == b_op.substr(3) &&
+                    parse_xmm_copy_from_xmm0(lines[i + 2], c_dst) &&
+                    c_dst != "%xmm0") {
+                    const bool commutative =
+                        b_op == "addss" || b_op == "addsd" ||
+                        b_op == "mulss" || b_op == "mulsd";
+                    if (b_src == c_dst) {
+                        if (commutative) {
+                            next.push_back("    " + b_op + " " + a_src + ", " +
+                                            c_dst);
+                            changed = true;
+                            i += 2;
+                            continue;
+                        }
+                    } else {
+                        if (a_src != c_dst)
+                            next.push_back("    " + a_op + " " + a_src + ", " +
+                                            c_dst);
+                        next.push_back("    " + b_op + " " + b_src + ", " +
+                                        c_dst);
                         changed = true;
                         i += 2;
                         continue;
