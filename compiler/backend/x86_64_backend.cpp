@@ -962,6 +962,98 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                         }
                     }
                 }
+                // Zero test of a signed power-of-two remainder:
+                //   movq X, %rax
+                //   movq %rax, %rcx
+                //   shrq $63, %rcx             (k == 1)
+                //   addq %rcx, %rax
+                //   andq $M, %rax
+                //   subq %rcx, %rax
+                //   cmpq $0, %rax  (or testq %rax, %rax)
+                //   jcc L
+                // -> testq $M, X; jcc L
+                // where M = 2^k - 1. For two's-complement x,
+                // x % 2^k == 0 iff (x & M) == 0, so the sign fixup is not
+                // needed for an equality test against zero. The k > 1 form
+                // masks the sign bits into %rcx with andq $M, %rcx first.
+                // Only je/jne are folded; ordering comparisons on the
+                // remainder are not equivalent to a bit test.
+                if (i + 8 < lines.size()) {
+                    auto parse_andq_imm_reg = [](const std::string& l,
+                                                  const std::string& reg,
+                                                  long long& imm) {
+                        const std::string prefix = "    andq $";
+                        const std::string suffix = ", " + reg;
+                        if (l.compare(0, prefix.size(), prefix) != 0 ||
+                            l.size() <= prefix.size() + suffix.size() ||
+                            l.compare(l.size() - suffix.size(), suffix.size(),
+                                       suffix) != 0)
+                            return false;
+                        const std::string num =
+                            l.substr(prefix.size(),
+                                     l.size() - prefix.size() - suffix.size());
+                        if (num.empty()) return false;
+                        size_t pos = 0;
+                        if (num[0] == '-') pos = 1;
+                        if (pos >= num.size()) return false;
+                        for (size_t k = pos; k < num.size(); ++k)
+                            if (num[k] < '0' || num[k] > '9') return false;
+                        imm = std::stoll(num);
+                        return true;
+                    };
+                    std::string x, d0, cc, target;
+                    long long mask = 0;
+                    if (parse_movq_to_reg(line, x, d0) && d0 == "%rax" &&
+                        x != "%rax" &&
+                        (is_reg_operand(x) || is_stack_operand(x)) &&
+                        lines[i + 1] == "    movq %rax, %rcx") {
+                        size_t j = i + 2;
+                        bool matched_mask = false;
+                        if (lines[j] == "    shrq $63, %rcx") {
+                            mask = 1;
+                            ++j;
+                            matched_mask = true;
+                        } else if (lines[j] == "    sarq $63, %rcx" &&
+                                   parse_andq_imm_reg(lines[j + 1], "%rcx",
+                                                       mask)) {
+                            j += 2;
+                            matched_mask = true;
+                        }
+                        long long mask2 = 0;
+                        if (matched_mask && mask > 0 &&
+                            j + 4 < lines.size() &&
+                            lines[j] == "    addq %rcx, %rax" &&
+                            parse_andq_imm_reg(lines[j + 1], "%rax", mask2) &&
+                            mask2 == mask &&
+                            lines[j + 2] == "    subq %rcx, %rax" &&
+                            (lines[j + 3] == "    cmpq $0, %rax" ||
+                             lines[j + 3] == "    testq %rax, %rax") &&
+                            parse_jcc_line(lines[j + 4], cc, target) &&
+                            (cc == "e" || cc == "ne")) {
+                            const size_t after = j + 5;
+                            const bool rax_ok =
+                                is_stack_operand(x) ||
+                                rax_dead_from(lines, after);
+                            if (rax_ok &&
+                                gp_reg_dead_from(lines, after, "%rcx")) {
+                                if (is_stack_operand(x)) {
+                                    next.push_back("    movq " + x + ", %rax");
+                                    next.push_back("    testq $" +
+                                                    std::to_string(mask) +
+                                                    ", %rax");
+                                } else {
+                                    next.push_back("    testq $" +
+                                                    std::to_string(mask) +
+                                                    ", " + x);
+                                }
+                                next.push_back(lines[j + 4]);
+                                changed = true;
+                                i = j + 4;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 // Load followed by store into a register or stack slot:
                 //   movq X, %rax; movq %rax, %rY -> movq X, %rY
                 //   movq X, %rax; movq %rax, off(%rbp)
