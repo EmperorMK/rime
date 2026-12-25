@@ -449,6 +449,82 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: constant enum and constant argument specialization for inlined calls (2026-12-25)
+
+Changes in `compiler/backend/x86_64_backend.cpp` (all inside the native-only
+`inline_small_leaf_calls` pass, so the C99 path and the driver-visible MIR are
+untouched):
+
+- **Known call-site arguments:** for each inlined call site, arguments that
+  are constants (`Int`, `Bool`, `EnumUnitTag`) or bare locals whose last write
+  in the call block is a bare-local `Assign` of a `VariantCtor` (or a
+  constant) are captured as known values. Address-taken locals are skipped, and
+  the payload operand is carried along only when it is a constant or its source
+  local is never written after the constructor (and the payload type is
+  copyable).
+- **Known-value propagation in the clone:** cloned parameter locals are seeded
+  with the known arguments when the clone never writes them; other cloned
+  locals are derived when they have exactly one bare-local `Assign`, the write
+  block dominates every read and no read precedes the write in its block.
+  Iterated to a fixed point.
+- **Rewrites:** an `EnumTag` (discriminant) of a known variant becomes the
+  integer tag; `Binary` `Eq`/`Ne` between known integers, enum tags or booleans
+  becomes a boolean constant; a `Use` of an enum payload projection
+  (`x.v_<Variant>`) becomes the payload operand when the variant and payload
+  are known; a `Branch` on a known boolean becomes a `Goto`.
+- **Pruning, compaction and dead stores:** cloned blocks unreachable from the
+  cloned entry are dropped and surviving blocks renumbered densely; `Assign`
+  statements to bare cloned locals that are never read are removed to a fixed
+  point (all allowed rvalues are pure; the return assign to the caller's call
+  destination is never touched).
+- **Parameter bindings** are emitted only for parameters the surviving clone
+  still reads (bindings for types with drop glue are kept).
+
+Effect: in `match_eval` the three inlined `apply` clones specialize to
+straight-line code: the `Op.Lit` clone reads the payload, the `Op.Add` clone
+computes `acc + 3`, the `Op.Mul` clone computes `acc * 2`; no discriminant
+loads, tag comparisons or dispatch branches remain in the clones. Release
+assembly 1215 -> 1173 instructions (107 diff lines); `fib`, `primes`,
+`collatz` and `mandelbrot` are byte-identical (0 diff lines).
+
+Verification: `make clean && make -j1 && make test` -> 256 passed, 0 failed;
+strict-C `modules_stdlib` check OK; all five benchmark outputs identical across
+C99, previous native (`3e6100f`) and new native.
+
+Method: same harness with base `3e6100f`; 12 runs per workload; medians and
+min.
+
+| Workload | C99 median | native before | native after | native before min | native after min |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 4.66 ms | 11.99 ms | 11.00 ms | 10.06 ms | 9.94 ms |
+| `primes` | 6.33 ms | 6.79 ms | 7.23 ms | 6.34 ms | 6.75 ms |
+| `collatz` | 254.37 ms | 301.45 ms | 298.52 ms | 279.62 ms | 276.90 ms |
+| `mandelbrot` | 8.07 ms | 16.72 ms | 17.19 ms | 15.77 ms | 16.39 ms |
+| `match_eval` | 0.75 ms | 2.84 ms | 3.31 ms | 2.39 ms | 2.13 ms |
+
+Pinned interleaved check (`taskset -c 0`, alternating old/new, 201 runs per
+workload, medians, two independent trials):
+
+- `match_eval` 4.05 -> 3.50 ms (-13.7%) and 3.36 -> 2.89 ms (-13.9%); min
+  2.53 -> 2.25 ms and 2.46 -> 2.06 ms
+- `fib` 12.69 -> 12.50 ms (-1.5%) and 11.88 -> 12.07 ms (+1.6%) (identical
+  binaries: noise)
+- `primes` 7.26 -> 7.34 ms (+1.0%) and 7.44 -> 7.42 ms (-0.3%) (identical
+  binaries: noise)
+- `collatz` 282.40 -> 280.72 ms (-0.6%) and 284.41 -> 283.33 ms (-0.4%)
+  (identical binaries: noise)
+- `mandelbrot` 17.28 -> 17.28 ms (+0.0%) and 18.89 -> 19.00 ms (+0.5%)
+  (identical binaries: noise)
+
+Honest conclusion: the repeatable win is `match_eval`, about -14%, because the
+three inlined `apply` clones no longer run dynamic tag dispatch. The 12-run
+harness medians for these millisecond workloads are noisy (for `match_eval` the
+harness median went up while its min improved and both 201-run pinned trials
+improved); the pinned trials are the arbiter. `fib` (recursive, not a leaf),
+`mandelbrot`, `primes` and `collatz` are unchanged binaries; the native backend
+remains slower than the C99 -O3 path (match_eval still ~4x, fib ~2.4x,
+mandelbrot ~2.1x, collatz ~1.2x, primes ~1.1x).
+
 ### Native backend: small-leaf inlining at MIR level (2026-12-24)
 
 Changes in `compiler/backend/x86_64_backend.cpp`:
