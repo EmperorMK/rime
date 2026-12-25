@@ -443,6 +443,44 @@ bool is_gp_target_reg(const std::string& s) {
     return is_reg_operand(s) && s != "%rax" && s != "%rsp" && s != "%rbp";
 }
 
+// Appends every spelling of a 64-bit GP register (e.g. %rbx, %ebx, %bx,
+// %bl, %bh) so text scans catch partial-register uses too.
+void gp_reg_aliases(const std::string& reg,
+                     std::vector<std::string>& aliases) {
+    aliases.clear();
+    aliases.push_back(reg);
+    if (reg == "%rax") {
+        aliases.insert(aliases.end(), {"%eax", "%ax", "%al", "%ah"});
+    } else if (reg == "%rbx") {
+        aliases.insert(aliases.end(), {"%ebx", "%bx", "%bl", "%bh"});
+    } else if (reg == "%rcx") {
+        aliases.insert(aliases.end(), {"%ecx", "%cx", "%cl", "%ch"});
+    } else if (reg == "%rdx") {
+        aliases.insert(aliases.end(), {"%edx", "%dx", "%dl", "%dh"});
+    } else if (reg == "%rsi") {
+        aliases.insert(aliases.end(), {"%esi", "%si", "%sil"});
+    } else if (reg == "%rdi") {
+        aliases.insert(aliases.end(), {"%edi", "%di", "%dil"});
+    } else if (reg == "%rbp") {
+        aliases.insert(aliases.end(), {"%ebp", "%bp", "%bpl"});
+    } else if (reg == "%rsp") {
+        aliases.insert(aliases.end(), {"%esp", "%sp", "%spl"});
+    } else if (reg.size() >= 3 && reg[0] == '%' && reg[1] == 'r' &&
+               reg[2] >= '0' && reg[2] <= '9') {
+        aliases.push_back(reg + "d");
+        aliases.push_back(reg + "w");
+        aliases.push_back(reg + "b");
+    }
+}
+
+bool mentions_gp_reg(const std::string& text, const std::string& reg) {
+    std::vector<std::string> aliases;
+    gp_reg_aliases(reg, aliases);
+    for (const std::string& a : aliases)
+        if (text.find(a) != std::string::npos) return true;
+    return false;
+}
+
 // Parses "    movq <src>, %<reg>" where src is an int32 immediate, a register
 // or a stack slot. Returns the source in assembly syntax and the destination
 // register including '%'.
@@ -1166,6 +1204,47 @@ std::string peephole_text(const std::string& in, bool function_text = false) {
                                 ++i;
                                 continue;
                             }
+                        }
+                    }
+                }
+                // Dead full-register store: a 64-bit write to a GP register
+                // that is overwritten before any read in the same straight-line
+                // run:
+                //   movq X, %rD
+                //   ... (no mention of %rD) ...
+                //   movq Y, %rD      (Y does not mention %rD)
+                // -> drop the first store. Stops at labels, directives and
+                // control transfers, so the overwrite is unconditional.
+                {
+                    std::string src, dst;
+                    if (parse_movq_to_reg(line, src, dst) &&
+                        is_gp_target_reg(dst) && src != dst &&
+                        !mentions_gp_reg(src, dst)) {
+                        bool drop = false;
+                        for (size_t j = i + 1;
+                             j < lines.size() && j <= i + 8; ++j) {
+                            const std::string& l = lines[j];
+                            size_t p = l.find_first_not_of(" \t");
+                            if (p == std::string::npos) continue;
+                            const std::string t = l.substr(p);
+                            if (t.back() == ':' || t[0] == '.') break;
+                            size_t sp = t.find_first_of(" \t");
+                            const std::string mn =
+                                sp == std::string::npos ? t : t.substr(0, sp);
+                            if (mn == "call" || mn == "ret" ||
+                                mn == "retq" || mn == "leave" ||
+                                (!mn.empty() && mn[0] == 'j'))
+                                break;
+                            if (!mentions_gp_reg(t, dst)) continue;
+                            std::string s2, d2;
+                            if (parse_movq_to_reg(l, s2, d2) && d2 == dst &&
+                                !mentions_gp_reg(s2, dst))
+                                drop = true;
+                            break;
+                        }
+                        if (drop) {
+                            changed = true;
+                            continue;
                         }
                     }
                 }

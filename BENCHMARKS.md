@@ -449,6 +449,19 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: dead register store elimination (2026-12-25)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only text peephole in `peephole_text`, inside the `function_text` guard, so the C99 path and shared MIR optimizer are untouched):
+
+- **Dead GP register store:** added `gp_reg_aliases` (all spellings such as `%rbx`/`%ebx`/`%bx`/`%bl`/`%bh`) and `mentions_gp_reg`. When a line is `movq X, %rD` with `%rD` a GP target register (`is_gp_target_reg`, i.e. not `%rax`, `%rsp`, `%rbp`), `X != %rD`, and `X` does not mention `%rD`, the rule scans up to 8 following lines. It stops without rewriting at any label, directive, `call`, `ret`/`retq`/`leave`, or branch/jump. Lines that do not mention `%rD` are skipped; if the first line that mentions `%rD` is a full 64-bit overwrite `movq Y, %rD` whose source does not mention `%rD`, the original store is dead and dropped. Any other mention (read, partial-register write, non-`movq` write) stops the scan with no rewrite.
+- Effect (release assembly diff vs increment 22 `d898abb`): `fib`, `primes`, `collatz`, `mandelbrot` byte-identical. `match_eval` diff 1 line: `rm_fn_main`'s loop drops the dead `movq %r13, %rbx` (overwritten by `movq %r14, %rbx` with no intervening read), shrinking the loop body from 8 to 7 instructions.
+- Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===` (`/tmp/test23.log`); strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99 (`/tmp/v5/c99_*.out`); release parity 50/50 plus `/tmp/inc15_edge.rime` and `/tmp/inc22_edge.rime` OK.
+- Harness (`/tmp/harness23.txt`, base `d898abb`, 12 runs): fib c99 4.37 | old 13.48 (11.80) | new 12.54 (9.82); primes 6.89 | 6.79 (6.45) | 7.63 (6.37); collatz 249.25 | 263.87 (229.75) | 255.04 (239.56); mandelbrot 9.48 | 12.83 (11.79) | 14.58 (12.43); match_eval 1.05 | 1.30 (0.71) | 1.10 (0.66). All outputs identical True. (Short-run harness medians are noisy; pinned trials below are the arbiter.)
+- Pinned 201-run trials (`/tmp/pinned_bench23.py`, old `/tmp/v22`, new `/tmp/v23`, c99 `/tmp/v5`):
+  - Trial 1 (`/tmp/pinned23_trial1.txt`): match_eval 1.70 -> 1.69 ms (-0.9%, min 0.92 -> 0.97), outputs_ok=True; other four binaries byte-identical (fib +1.8%, primes +0.9%, collatz -0.7%, mandelbrot +0.4%, all noise).
+  - Trial 2 (`/tmp/pinned23_trial2.txt`): match_eval 1.79 -> 1.73 ms (-3.3%, min 1.01 -> 0.97), outputs_ok=True; fib -4.6%, primes -0.7%, collatz -0.3%, mandelbrot -1.1% (byte-identical binaries, noise).
+  - Trial 3 (`/tmp/pinned23_trial3.txt`): match_eval 1.69 -> 1.65 ms (-2.4%, min 0.89 -> 0.93), outputs_ok=True; fib +0.4%, primes -2.6%, collatz -0.3%, mandelbrot -1.1%.
+
 ### Native backend: even division by two folded into arithmetic shift (2026-12-25)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only text peephole in `peephole_text`, inside the `function_text` guard, so the C99 path and shared MIR optimizer are untouched):
