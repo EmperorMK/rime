@@ -449,6 +449,21 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: single-use binary temporary forwarding (2026-12-26)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `native_forward_single_use_binary`, called in `emit_mir` after `optimize_self_tail_recursion`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- **Pattern matched:** an `Assign` of a compiler temporary `t` (`is_temp`, not a parameter, not `inout`/arena/conc-scope) whose right-hand side is an integer `Binary` with `op` in `Add`, `Sub`, `Mul`, `BitAnd`, `BitOr`, `BitXor`, where `t` has exactly one write and exactly one read in the whole function, the unique read is a later `Assign` `dst = copy t` in the same basic block, `dst` has the same type, and both operands are plain locals or integer constants (local operands not `inout`/arena/conc-scope, not address-taken, and not written between the definition and the use).
+- **Rewrite:** the use assignment takes the binary rvalue (`dst = A op B`) and the definition is replaced with `Nop`. Repeats to a fixed point (up to 32 iterations per function).
+- **Why:** after increment 34's tail-call rewrite, `fib`'s loop body contained `_4 = n - 2; acc = acc + _3; n = _4`, which emitted a stack store/load round-trip for `_4` on every one of the 3,524,578 loop iterations. Forwarding `_4` into the parameter update turns the body into `addq -32(%rbp), %r12; subq $2, %rbx` (2 instructions instead of 5, no stack traffic for `_4`). `fib` assembly changes by 8 diff lines; `primes`, `collatz`, `mandelbrot` and `match_eval` are byte-identical.
+- Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===` (`/tmp/test35.log`); strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99; release parity 50/50; edge program `/tmp/inc34/edge.rime` (9 lines) identical between C99 and native.
+- Pinned 201-run interleaved trials (`/tmp/inc34/pinned_bench.py`, old `/tmp/inc34/new/nat_fib` from `d273e7b`, new `/tmp/inc35/new/nat_fib`, `taskset -c 0`, outputs validated every run):
+  - Trial 1 (`/tmp/inc35/pinned_trial1.txt`): `fib` 13.461 -> 12.870 ms median (-4.39%), min 9.263 -> 8.473 ms, mean 14.325 -> 13.380 ms (-6.60%).
+  - Trial 2 (`/tmp/inc35/pinned_trial2.txt`): `fib` 12.241 -> 11.646 ms median (-4.87%), min 8.986 -> 8.654 ms, mean 12.919 -> 12.379 ms (-4.18%).
+  - Trial 3 (`/tmp/inc35/pinned_trial3.txt`): `fib` 13.755 -> 13.545 ms median (-1.53%), min 9.488 -> 8.787 ms, mean 14.836 -> 14.397 ms (-2.96%).
+- CPU-time rusage (`/tmp/inc34/cpu_bench.py`, 301 alternating runs, `os.wait4` user+sys, `/tmp/inc35/cpu_fib.txt`): median 10.857 -> 10.051 ms (-7.42%), min 8.338 -> 7.911 ms (-5.12%), mean 11.146 -> 10.383 ms (-6.84%), outputs_ok=True.
+- Honest conclusion: the win is concentrated in `fib` (about 2-5% median wall time and 7% median CPU time) from removing a stack store/load round-trip per tail-call loop iteration; the other four benchmark binaries are unchanged in assembly. The native backend remains slower than the C99 `-O3` path on `fib` and `mandelbrot`.
+
 ### Native backend: self-recursive tail-call accumulator rewrite (2026-12-26)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `optimize_self_tail_recursion`, called in `emit_mir` right after `cleanup_mir_after_inline`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):

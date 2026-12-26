@@ -6763,6 +6763,159 @@ bool native_eliminate_dead_assigns(MirFn& fn) {
     return changed;
 }
 
+// Increment 35: forward a single-use binary temporary into its only read.
+//   t = A op B ; ... ; dst = copy t
+// becomes
+//   ... ; dst = A op B
+// when t is a compiler temp with exactly one write and one read, both in the
+// same block with the read after the write, the operands are plain locals or
+// integer constants, no operand local is written in between and none is
+// address-taken anywhere in the function.
+bool native_forward_single_use_binary_once(MirFn& fn, const SemanticInfo& sem) {
+    const size_t n = fn.locals.size();
+    if (n == 0) return false;
+    auto is_local_stmt = [](MirStmtKind k) {
+        return k == MirStmtKind::Drop || k == MirStmtKind::RegionFree ||
+               k == MirStmtKind::ScopeCancel || k == MirStmtKind::ScopeFree ||
+               k == MirStmtKind::ChanFree || k == MirStmtKind::AtomicFree ||
+               k == MirStmtKind::FileFree || k == MirStmtKind::StringFree ||
+               k == MirStmtKind::VecFree || k == MirStmtKind::SliceFree ||
+               k == MirStmtKind::MapFree || k == MirStmtKind::TcpFree ||
+               k == MirStmtKind::TcpListenerFree || k == MirStmtKind::TlsFree;
+    };
+    struct ReadLoc { size_t bb = 0; size_t stmt = 0; };
+    std::vector<int> writes(n, 0), reads(n, 0);
+    std::vector<bool> addr_taken(n, false);
+    std::vector<ReadLoc> read_loc(n);
+    auto note_read = [&](const MirOperand& op, size_t bi, size_t si) {
+        if (op.place.local >= n) return;
+        if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) {
+            ++reads[op.place.local];
+            read_loc[op.place.local] = {bi, si};
+        } else if (op.kind == MirOperandKind::AddrOf) {
+            addr_taken[op.place.local] = true;
+        }
+    };
+    auto note_write = [&](LocalId lid) {
+        if (lid < n) ++writes[lid];
+    };
+    for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+        const MirBasicBlock& bb = fn.blocks[bi];
+        if (!bb.alive) continue;
+        for (size_t si = 0; si < bb.stmts.size(); ++si) {
+            const MirStmt& st = bb.stmts[si];
+            if (st.kind == MirStmtKind::Nop) continue;
+            if (st.kind == MirStmtKind::Assign || st.kind == MirStmtKind::CompoundAssign)
+                note_write(st.lhs.local);
+            else if (st.kind == MirStmtKind::ScopeSpawn)
+                note_write(st.spawn_dest);
+            else if (is_local_stmt(st.kind))
+                note_write(st.local);
+            native_for_each_stmt_read(st, [&](const MirOperand& op) {
+                note_read(op, bi, si);
+            });
+        }
+        const MirTerminator& tm = bb.term;
+        if (tm.kind == MirTermKind::Branch) {
+            note_read(tm.cond, bi, bb.stmts.size());
+        } else if (tm.kind == MirTermKind::Return && tm.has_ret_val) {
+            note_read(tm.ret_val, bi, bb.stmts.size());
+        } else if (tm.kind == MirTermKind::Call) {
+            for (const MirOperand& a : tm.args)
+                note_read(a, bi, bb.stmts.size());
+            if (tm.has_call_dest) note_write(tm.call_dest.local);
+        }
+    }
+    for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+        MirBasicBlock& bb = fn.blocks[bi];
+        if (!bb.alive) continue;
+        for (size_t si = 0; si < bb.stmts.size(); ++si) {
+            MirStmt& def = bb.stmts[si];
+            if (def.kind != MirStmtKind::Assign || !def.lhs.is_bare_local()) continue;
+            const LocalId t = def.lhs.local;
+            if (t >= n) continue;
+            const MirLocal& tloc = fn.locals[t];
+            if (!tloc.is_temp || tloc.is_param || tloc.is_inout ||
+                tloc.is_arena || tloc.is_conc_scope) continue;
+            if (writes[t] != 1 || reads[t] != 1) continue;
+            if (def.rhs.kind != MirRvalueKind::Binary) continue;
+            if (def.rhs.type_id != tloc.type_id || tloc.type_id >= sem.types.size()) continue;
+            const TypeKind tk = sem.types[tloc.type_id].kind;
+            if (!is_integer(tk) || tk == TypeKind::Bool || tk == TypeKind::Char) continue;
+            if (def.rhs.bin_op != BinOp::Add && def.rhs.bin_op != BinOp::Sub &&
+                def.rhs.bin_op != BinOp::Mul && def.rhs.bin_op != BinOp::BitAnd &&
+                def.rhs.bin_op != BinOp::BitOr && def.rhs.bin_op != BinOp::BitXor)
+                continue;
+            const ReadLoc rl = read_loc[t];
+            if (rl.bb != bi || rl.stmt <= si || rl.stmt >= bb.stmts.size()) continue;
+            MirStmt& use = bb.stmts[rl.stmt];
+            if (use.kind != MirStmtKind::Assign || !use.lhs.is_bare_local()) continue;
+            if (use.lhs.local >= n || use.lhs.local == t) continue;
+            if (fn.locals[use.lhs.local].type_id != tloc.type_id) continue;
+            if (use.rhs.kind != MirRvalueKind::Use) continue;
+            if ((use.rhs.a.kind != MirOperandKind::Copy &&
+                 use.rhs.a.kind != MirOperandKind::Move) ||
+                !use.rhs.a.place.is_bare_local() ||
+                use.rhs.a.place.local != t) continue;
+            bool ops_ok = true;
+            for (const MirOperand* o : {&def.rhs.a, &def.rhs.b}) {
+                if (o->kind == MirOperandKind::Copy || o->kind == MirOperandKind::Move) {
+                    if (!o->place.is_bare_local() || o->place.local >= n) {
+                        ops_ok = false;
+                        break;
+                    }
+                    const LocalId lid = o->place.local;
+                    const MirLocal& loc = fn.locals[lid];
+                    if (loc.is_inout || loc.is_arena || loc.is_conc_scope ||
+                        addr_taken[lid]) {
+                        ops_ok = false;
+                        break;
+                    }
+                    for (size_t k = si + 1; k < rl.stmt && ops_ok; ++k) {
+                        const MirStmt& mid = bb.stmts[k];
+                        if (mid.kind == MirStmtKind::Assign ||
+                            mid.kind == MirStmtKind::CompoundAssign) {
+                            if (mid.lhs.local == lid) ops_ok = false;
+                        } else if (mid.kind == MirStmtKind::ScopeSpawn) {
+                            if (mid.spawn_dest == lid) ops_ok = false;
+                        } else if (is_local_stmt(mid.kind)) {
+                            if (mid.local == lid) ops_ok = false;
+                        }
+                    }
+                    if (!ops_ok) break;
+                } else if (o->kind == MirOperandKind::Const) {
+                    if (o->constant.kind != MirConstKind::Int &&
+                        o->constant.kind != MirConstKind::Char) {
+                        ops_ok = false;
+                        break;
+                    }
+                } else {
+                    ops_ok = false;
+                    break;
+                }
+            }
+            if (!ops_ok) continue;
+            use.rhs = def.rhs;
+            def.kind = MirStmtKind::Nop;
+            def.rhs = MirRvalue();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool native_forward_single_use_binary(MirProgram& prog, const SemanticInfo& sem) {
+    bool any = false;
+    for (MirFn& fn : prog.functions) {
+        if (fn.is_extern || fn.blocks.empty()) continue;
+        for (int iter = 0; iter < 32; ++iter) {
+            if (!native_forward_single_use_binary_once(fn, sem)) break;
+            any = true;
+        }
+    }
+    return any;
+}
+
 void cleanup_mir_after_inline(MirProgram& prog, const SemanticInfo& sem) {
     for (MirFn& fn : prog.functions) {
         if (fn.is_extern || fn.blocks.empty()) continue;
@@ -7135,6 +7288,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     cleanup_mir_after_inline(work, sem);
     // Increment 34: self-recursive tail calls with an associative accumulator.
     optimize_self_tail_recursion(work, sem);
+    // Increment 35: forward single-use binary temporaries into their only read.
+    native_forward_single_use_binary(work, sem);
     {
         std::string verr;
         if (!verify_mir(work, sem, verr)) work = mir;
