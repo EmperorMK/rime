@@ -5767,7 +5767,7 @@ bool single_write_reaches_all_reads(const std::vector<MirBasicBlock>& blocks,
         auto it = bidx.find(cur);
         if (it == bidx.end()) continue;
         const MirTerminator& t = blocks[it->second].term;
-        if (t.kind == MirTermKind::Goto) {
+        if (t.kind == MirTermKind::Goto || t.kind == MirTermKind::Call) {
             stack.push_back(t.target);
         } else if (t.kind == MirTermKind::Branch) {
             stack.push_back(t.target);
@@ -5790,7 +5790,8 @@ bool single_write_reaches_all_reads(const std::vector<MirBasicBlock>& blocks,
                 if (pit == bidx.end()) continue; // exits to the caller continuation
                 const MirTerminator& t = blocks[pit->second].term;
                 const bool pred =
-                    (t.kind == MirTermKind::Goto && t.target == b) ||
+                    ((t.kind == MirTermKind::Goto || t.kind == MirTermKind::Call) &&
+                     t.target == b) ||
                     (t.kind == MirTermKind::Branch && (t.target == b || t.else_target == b));
                 if (!pred) continue;
                 if (first) {
@@ -5875,6 +5876,7 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block,
     std::vector<MirBasicBlock> new_blocks;
     new_blocks.reserve(callee.blocks.size());
     for (const MirBasicBlock& src : callee.blocks) {
+        if (!src.alive) continue;
         MirBasicBlock dst;
         dst.id = bmap.at(src.id);
         dst.alive = true;
@@ -5923,6 +5925,19 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block,
                 t = MirTerminator();
                 t.kind = MirTermKind::Goto;
                 t.target = call_term.target; // call continuation block
+                break;
+            }
+            case MirTermKind::Call: {
+                for (MirOperand& a : t.args)
+                    if (!remap_operand_place(a, lmap)) return false;
+                if (t.has_call_dest) {
+                    auto it = lmap.find(t.call_dest.local);
+                    if (it == lmap.end()) return false;
+                    t.call_dest.local = it->second;
+                }
+                auto it = bmap.find(t.target);
+                if (it == bmap.end()) return false;
+                t.target = it->second;
                 break;
             }
             default:
@@ -6090,7 +6105,8 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block,
                 if (cur == call_term.target) continue; // back to the caller
                 return false;
             }
-            if (b->term.kind == MirTermKind::Goto) {
+            if (b->term.kind == MirTermKind::Goto ||
+                b->term.kind == MirTermKind::Call) {
                 stack.push_back(b->term.target);
             } else if (b->term.kind == MirTermKind::Branch) {
                 stack.push_back(b->term.target);
@@ -6122,6 +6138,10 @@ bool inline_call_site(MirFn& caller, const MirFn& callee, BlockId site_block,
             if (it == final_id.end() || jt == final_id.end()) return false;
             nb.term.target = it->second;
             nb.term.else_target = jt->second;
+        } else if (nb.term.kind == MirTermKind::Call) {
+            auto it = final_id.find(nb.term.target);
+            if (it == final_id.end()) return false;
+            nb.term.target = it->second;
         }
         final_blocks.push_back(std::move(nb));
     }
@@ -6236,6 +6256,109 @@ void inline_small_leaf_calls(MirProgram& prog, const SemanticInfo& sem) {
             if (!small_leaf_ok(callee, sem)) continue;
             if (inline_call_site(caller, callee, static_cast<BlockId>(bi), sem))
                 ++sites;
+        }
+    }
+}
+
+// Increment 36: bounded self-inlining of small recursive functions. The tail-call
+// accumulator rewrite (increment 34) leaves one self-call inside the loop; cloning
+// the function into itself a few times removes most of the remaining call and
+// prologue/epilogue overhead. Code size is capped by kSelfInlineMaxBlocks.
+constexpr size_t kSelfInlineMaxBlocks = 40;
+constexpr size_t kSelfInlineMaxStmts = 400;
+
+bool self_inline_ok(const MirFn& f, const SemanticInfo& sem) {
+    if (f.is_extern || f.blocks.empty()) return false;
+    if (f.entry >= f.blocks.size() || !f.blocks[f.entry].alive) return false;
+    if (f.ret_type >= sem.types.size()) return false;
+    if (!is_integer(sem.types[f.ret_type].kind)) return false;
+    size_t alive_blocks = 0;
+    size_t nstmts = 0;
+    size_t nreturns = 0;
+    bool has_self_call = false;
+    for (const MirBasicBlock& bb : f.blocks) {
+        if (!bb.alive) continue;
+        ++alive_blocks;
+        nstmts += bb.stmts.size();
+        if (nstmts > kSelfInlineMaxStmts) return false;
+        switch (bb.term.kind) {
+            case MirTermKind::Goto:
+                if (bb.term.target >= f.blocks.size() ||
+                    !f.blocks[bb.term.target].alive) return false;
+                break;
+            case MirTermKind::Branch:
+                if (bb.term.target >= f.blocks.size() ||
+                    bb.term.else_target >= f.blocks.size() ||
+                    !f.blocks[bb.term.target].alive ||
+                    !f.blocks[bb.term.else_target].alive) return false;
+                if (bb.term.cond.kind == MirOperandKind::AddrOf) return false;
+                break;
+            case MirTermKind::Return:
+                if (!bb.term.has_ret_val) return false;
+                if (bb.term.ret_val.kind == MirOperandKind::AddrOf) return false;
+                ++nreturns;
+                break;
+            case MirTermKind::Call:
+                if (bb.term.fn_idx != f.fn_idx) return false;
+                if (!bb.term.has_call_dest || !bb.term.call_dest.is_bare_local())
+                    return false;
+                if (bb.term.target >= f.blocks.size() ||
+                    !f.blocks[bb.term.target].alive) return false;
+                for (const MirOperand& a : bb.term.args)
+                    if (a.kind == MirOperandKind::AddrOf) return false;
+                has_self_call = true;
+                break;
+            default:
+                return false;
+        }
+        for (const MirStmt& st : bb.stmts) {
+            switch (st.kind) {
+                case MirStmtKind::Assign:
+                case MirStmtKind::CompoundAssign:
+                case MirStmtKind::Print:
+                case MirStmtKind::Nop:
+                    break;
+                default:
+                    return false;
+            }
+            if (!inlinable_rvalue_kind(st.rhs.kind)) return false;
+            const MirOperand* ops[] = {&st.rhs.a, &st.rhs.b, &st.rhs.c, &st.op};
+            for (const MirOperand* o : ops)
+                if (o->kind == MirOperandKind::AddrOf) return false;
+            for (const MirFieldInit& fi : st.rhs.fields)
+                if (fi.value.kind == MirOperandKind::AddrOf) return false;
+        }
+    }
+    if (alive_blocks < 2 || alive_blocks > kSelfInlineMaxBlocks) return false;
+    if (nreturns == 0 || !has_self_call) return false;
+    for (const MirLocal& l : f.locals)
+        if (l.is_inout || l.is_arena || l.is_conc_scope) return false;
+    return true;
+}
+
+void inline_self_calls(MirProgram& prog, const SemanticInfo& sem) {
+    for (MirFn& fn : prog.functions) {
+        if (!self_inline_ok(fn, sem)) continue;
+        for (int round = 0; round < 3; ++round) {
+            const MirFn callee = fn; // snapshot before mutating fn
+            size_t callee_alive = 0;
+            for (const MirBasicBlock& bb : callee.blocks)
+                if (bb.alive) ++callee_alive;
+            if (callee_alive == 0) break;
+            const size_t nblocks = fn.blocks.size();
+            bool any = false;
+            for (size_t bi = 0; bi < nblocks; ++bi) {
+                if (!fn.blocks[bi].alive) continue;
+                if (fn.blocks[bi].term.kind != MirTermKind::Call) continue;
+                if (fn.blocks[bi].term.fn_idx != fn.fn_idx) continue;
+                size_t alive_now = 0;
+                for (const MirBasicBlock& bb : fn.blocks)
+                    if (bb.alive) ++alive_now;
+                if (alive_now + callee_alive > kSelfInlineMaxBlocks) break;
+                if (inline_call_site(fn, callee, static_cast<BlockId>(bi), sem))
+                    any = true;
+            }
+            if (!any) break;
         }
     }
 }
@@ -7288,6 +7411,9 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     cleanup_mir_after_inline(work, sem);
     // Increment 34: self-recursive tail calls with an associative accumulator.
     optimize_self_tail_recursion(work, sem);
+    // Increment 36: bounded self-inlining of small recursive functions.
+    inline_self_calls(work, sem);
+    cleanup_mir_after_inline(work, sem);
     // Increment 35: forward single-use binary temporaries into their only read.
     native_forward_single_use_binary(work, sem);
     {
