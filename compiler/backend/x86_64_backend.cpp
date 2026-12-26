@@ -6790,6 +6790,331 @@ void cleanup_mir_after_inline(MirProgram& prog, const SemanticInfo& sem) {
     }
 }
 
+// Increment 34: fold self-recursive tail calls with an associative accumulator
+// into a loop. A function containing
+//   ... ; res = f(args...) -> B
+//   B: r = res op X ; return r
+// where op has an identity is rewritten so the trailing self-call becomes a
+// backward jump: the accumulator is updated with X, the parameters are
+// refreshed, and control returns to the function body. Every other return
+// accumulates its value first. This avoids a fresh stack frame for every
+// trailing call while preserving the exact integer result.
+bool optimize_self_tail_recursion(MirProgram& prog, const SemanticInfo& sem) {
+    auto bare_local = [](const MirOperand& op, LocalId& lid) -> bool {
+        if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+            op.place.is_bare_local()) {
+            lid = op.place.local;
+            return true;
+        }
+        return false;
+    };
+    auto is_param = [](const MirFn& f, LocalId lid) {
+        return std::find(f.param_locals.begin(), f.param_locals.end(), lid) !=
+               f.param_locals.end();
+    };
+    auto op_identity = [](BinOp op, int64_t& id) -> bool {
+        switch (op) {
+            case BinOp::Add: id = 0; return true;
+            case BinOp::Mul: id = 1; return true;
+            case BinOp::BitOr: id = 0; return true;
+            case BinOp::BitXor: id = 0; return true;
+            default: return false;
+        }
+    };
+    bool any = false;
+    for (MirFn& fn : prog.functions) {
+        if (fn.is_extern || fn.blocks.empty()) continue;
+        if (fn.entry >= fn.blocks.size() || !fn.blocks[fn.entry].alive) continue;
+        if (fn.param_locals.empty()) continue;
+        if (fn.ret_type >= sem.types.size()) continue;
+        const TypeKind rk = sem.types[fn.ret_type].kind;
+        if (!is_integer(rk) || rk == TypeKind::Bool || rk == TypeKind::Char) continue;
+        bool params_ok = true;
+        for (LocalId p : fn.param_locals) {
+            if (p >= fn.locals.size() || fn.locals[p].is_inout ||
+                fn.locals[p].is_arena || fn.locals[p].is_conc_scope) {
+                params_ok = false;
+                break;
+            }
+        }
+        if (!params_ok) continue;
+
+        size_t call_bi = 0;
+        size_t cont_bi = 0;
+        BinOp comb_op = BinOp::Add;
+        int64_t comb_identity = 0;
+        MirOperand x_op;
+        std::vector<MirOperand> call_args;
+        bool found = false;
+        for (size_t bi = 0; bi < fn.blocks.size() && !found; ++bi) {
+            const MirBasicBlock& cb = fn.blocks[bi];
+            if (!cb.alive) continue;
+            const MirTerminator& t = cb.term;
+            if (t.kind != MirTermKind::Call) continue;
+            if (t.fn_idx != fn.fn_idx) continue;
+            if (!t.has_call_dest || !t.call_dest.is_bare_local()) continue;
+            if (t.call_dest.local >= fn.locals.size()) continue;
+            if (t.args.size() != fn.param_locals.size()) continue;
+            if (t.target == kInvalidMirId || t.target >= fn.blocks.size()) continue;
+            if (t.target == bi || t.target == fn.entry) continue;
+            const MirBasicBlock& B = fn.blocks[t.target];
+            if (!B.alive) continue;
+            if (B.term.kind != MirTermKind::Return || !B.term.has_ret_val) continue;
+
+            const LocalId r = t.call_dest.local;
+            if (is_param(fn, r)) continue;
+            if (fn.locals[r].is_inout || fn.locals[r].is_arena ||
+                fn.locals[r].is_conc_scope) continue;
+
+            bool args_ok = true;
+            for (const MirOperand& a : t.args) {
+                if (a.kind == MirOperandKind::Copy || a.kind == MirOperandKind::Move) {
+                    if (!a.place.is_bare_local() || a.place.local >= fn.locals.size() ||
+                        is_param(fn, a.place.local) ||
+                        fn.locals[a.place.local].is_inout ||
+                        fn.locals[a.place.local].is_arena ||
+                        fn.locals[a.place.local].is_conc_scope) {
+                        args_ok = false;
+                        break;
+                    }
+                } else if (a.kind == MirOperandKind::Const) {
+                    if (a.constant.kind != MirConstKind::Int) {
+                        args_ok = false;
+                        break;
+                    }
+                } else {
+                    args_ok = false;
+                    break;
+                }
+            }
+            if (!args_ok) continue;
+
+            int preds = 0;
+            for (const MirBasicBlock& p : fn.blocks) {
+                if (!p.alive) continue;
+                if (p.term.kind == MirTermKind::Goto || p.term.kind == MirTermKind::Call) {
+                    if (p.term.target == t.target) ++preds;
+                } else if (p.term.kind == MirTermKind::Branch) {
+                    if (p.term.target == t.target) ++preds;
+                    if (p.term.else_target == t.target) ++preds;
+                }
+            }
+            if (preds != 1) continue;
+            const MirStmt* comb = nullptr;
+            bool stmts_ok = true;
+            for (const MirStmt& st : B.stmts) {
+                if (st.kind == MirStmtKind::Nop) continue;
+                if (comb != nullptr || st.kind != MirStmtKind::Assign) {
+                    stmts_ok = false;
+                    break;
+                }
+                comb = &st;
+            }
+            if (!stmts_ok || comb == nullptr) continue;
+            if (!comb->lhs.is_bare_local() || comb->lhs.local >= fn.locals.size()) continue;
+            if (comb->rhs.kind != MirRvalueKind::Binary) continue;
+            if (comb->rhs.type_id != fn.ret_type) continue;
+
+            int64_t identity = 0;
+            if (!op_identity(comb->rhs.bin_op, identity)) continue;
+
+            LocalId ret_lid = kInvalidMirId;
+            if (!bare_local(B.term.ret_val, ret_lid) ||
+                ret_lid != comb->lhs.local)
+                continue;
+
+            LocalId a_lid = kInvalidMirId;
+            LocalId b_lid = kInvalidMirId;
+            MirOperand other;
+            if (bare_local(comb->rhs.a, a_lid) && a_lid == r)
+                other = comb->rhs.b;
+            else if (bare_local(comb->rhs.b, b_lid) && b_lid == r)
+                other = comb->rhs.a;
+            else
+                continue;
+
+            LocalId x_lid = kInvalidMirId;
+            if (bare_local(other, x_lid)) {
+                if (x_lid >= fn.locals.size() || x_lid == r ||
+                    x_lid == comb->lhs.local)
+                    continue;
+                if (fn.locals[x_lid].is_inout || fn.locals[x_lid].is_arena ||
+                    fn.locals[x_lid].is_conc_scope)
+                    continue;
+            } else if (other.kind == MirOperandKind::Const &&
+                       other.constant.kind == MirConstKind::Int) {
+                // integer constant operand
+            } else {
+                continue;
+            }
+            int writes = 0;
+            int reads = 0;
+            bool bad = false;
+            for (const MirBasicBlock& bb : fn.blocks) {
+                if (!bb.alive) continue;
+                for (const MirStmt& st : bb.stmts) {
+                    if (st.kind == MirStmtKind::Assign ||
+                        st.kind == MirStmtKind::CompoundAssign) {
+                        if (st.lhs.local == r) ++writes;
+                    } else if (st.kind == MirStmtKind::ScopeSpawn) {
+                        if (st.spawn_dest == r) ++writes;
+                    } else if (st.kind == MirStmtKind::Drop ||
+                               st.kind == MirStmtKind::RegionFree ||
+                               st.kind == MirStmtKind::ScopeCancel ||
+                               st.kind == MirStmtKind::ScopeFree ||
+                               st.kind == MirStmtKind::ChanFree ||
+                               st.kind == MirStmtKind::AtomicFree ||
+                               st.kind == MirStmtKind::FileFree ||
+                               st.kind == MirStmtKind::StringFree ||
+                               st.kind == MirStmtKind::VecFree ||
+                               st.kind == MirStmtKind::SliceFree ||
+                               st.kind == MirStmtKind::MapFree ||
+                               st.kind == MirStmtKind::TcpFree ||
+                               st.kind == MirStmtKind::TcpListenerFree ||
+                               st.kind == MirStmtKind::TlsFree) {
+                        if (st.local == r) ++writes;
+                    }
+                    native_for_each_stmt_read(st, [&](const MirOperand& o) {
+                        if (o.kind == MirOperandKind::AddrOf &&
+                            (o.place.local == r || o.place.local == x_lid))
+                            bad = true;
+                        if ((o.kind == MirOperandKind::Copy ||
+                             o.kind == MirOperandKind::Move) &&
+                            o.place.local == r)
+                            ++reads;
+                    });
+                }
+                const MirTerminator& tm = bb.term;
+                if (tm.kind == MirTermKind::Branch) {
+                    if (tm.cond.kind == MirOperandKind::AddrOf &&
+                        (tm.cond.place.local == r || tm.cond.place.local == x_lid))
+                        bad = true;
+                    if ((tm.cond.kind == MirOperandKind::Copy ||
+                         tm.cond.kind == MirOperandKind::Move) &&
+                        tm.cond.place.local == r)
+                        ++reads;
+                } else if (tm.kind == MirTermKind::Return) {
+                    if (!tm.has_ret_val) {
+                        bad = true;
+                    } else {
+                        if (tm.ret_val.kind == MirOperandKind::AddrOf &&
+                            (tm.ret_val.place.local == r || tm.ret_val.place.local == x_lid))
+                            bad = true;
+                        if ((tm.ret_val.kind == MirOperandKind::Copy ||
+                             tm.ret_val.kind == MirOperandKind::Move) &&
+                            tm.ret_val.place.local == r)
+                            ++reads;
+                    }
+                } else if (tm.kind == MirTermKind::Call) {
+                    if (tm.has_call_dest && tm.call_dest.local == r) ++writes;
+                    for (const MirOperand& a : tm.args) {
+                        if (a.kind == MirOperandKind::AddrOf &&
+                            (a.place.local == r || a.place.local == x_lid))
+                            bad = true;
+                        if ((a.kind == MirOperandKind::Copy ||
+                             a.kind == MirOperandKind::Move) &&
+                            a.place.local == r)
+                            ++reads;
+                    }
+                }
+            }
+            if (bad || writes != 1 || reads != 1) continue;
+
+            call_bi = bi;
+            cont_bi = t.target;
+            comb_op = comb->rhs.bin_op;
+            comb_identity = identity;
+            call_args = t.args;
+            if (other.kind == MirOperandKind::Move) other.kind = MirOperandKind::Copy;
+            x_op = other;
+            found = true;
+        }
+        if (!found) continue;
+        const LocalId acc = fn.add_local("", fn.ret_type, false, false, false, true, false);
+        const BlockId old_entry = fn.entry;
+        const BlockId head = fn.add_block();
+        fn.blocks[head].stmts = std::move(fn.blocks[old_entry].stmts);
+        fn.blocks[head].term = fn.blocks[old_entry].term;
+        fn.blocks[head].alive = true;
+        // Back-edges to the old entry now land on the loop head so they do not
+        // reset the accumulator.
+        for (MirBasicBlock& bb : fn.blocks) {
+            if (!bb.alive || bb.id == old_entry) continue;
+            if (bb.term.kind == MirTermKind::Goto || bb.term.kind == MirTermKind::Call) {
+                if (bb.term.target == old_entry) bb.term.target = head;
+            } else if (bb.term.kind == MirTermKind::Branch) {
+                if (bb.term.target == old_entry) bb.term.target = head;
+                if (bb.term.else_target == old_entry) bb.term.else_target = head;
+            }
+        }
+
+        MirPlace acc_place;
+        acc_place.local = acc;
+        MirConst idc;
+        idc.kind = MirConstKind::Int;
+        idc.type_id = fn.ret_type;
+        idc.int_val = comb_identity;
+        MirStmt init;
+        init.kind = MirStmtKind::Assign;
+        init.lhs = acc_place;
+        init.rhs.kind = MirRvalueKind::Use;
+        init.rhs.a = MirOperand::cval(idc);
+        init.rhs.type_id = fn.ret_type;
+        fn.blocks[old_entry].stmts.clear();
+        fn.blocks[old_entry].stmts.push_back(std::move(init));
+        fn.blocks[old_entry].term = MirTerminator();
+        fn.blocks[old_entry].term.kind = MirTermKind::Goto;
+        fn.blocks[old_entry].term.target = head;
+        fn.blocks[old_entry].alive = true;
+
+        const size_t real_call_bi = (call_bi == static_cast<size_t>(old_entry)) ? head : call_bi;
+        MirBasicBlock& cb = fn.blocks[real_call_bi];
+        MirStmt acc_stmt;
+        acc_stmt.kind = MirStmtKind::Assign;
+        acc_stmt.lhs = acc_place;
+        acc_stmt.rhs.kind = MirRvalueKind::Binary;
+        acc_stmt.rhs.bin_op = comb_op;
+        acc_stmt.rhs.a = MirOperand::copy(acc_place, fn.ret_type);
+        acc_stmt.rhs.b = x_op;
+        acc_stmt.rhs.type_id = fn.ret_type;
+        cb.stmts.push_back(std::move(acc_stmt));
+        for (size_t i = 0; i < call_args.size(); ++i) {
+            MirStmt assign;
+            assign.kind = MirStmtKind::Assign;
+            assign.lhs.local = fn.param_locals[i];
+            assign.rhs.kind = MirRvalueKind::Use;
+            assign.rhs.a = call_args[i];
+            assign.rhs.type_id = fn.locals[fn.param_locals[i]].type_id;
+            cb.stmts.push_back(std::move(assign));
+        }
+        cb.term = MirTerminator();
+        cb.term.kind = MirTermKind::Goto;
+        cb.term.target = head;
+
+        fn.blocks[cont_bi].alive = false;
+        fn.blocks[cont_bi].stmts.clear();
+        fn.blocks[cont_bi].term = MirTerminator();
+
+        // Every remaining return folds its value into the accumulator.
+        for (MirBasicBlock& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            if (bb.term.kind != MirTermKind::Return || !bb.term.has_ret_val) continue;
+            MirStmt acc_ret;
+            acc_ret.kind = MirStmtKind::Assign;
+            acc_ret.lhs = acc_place;
+            acc_ret.rhs.kind = MirRvalueKind::Binary;
+            acc_ret.rhs.bin_op = comb_op;
+            acc_ret.rhs.a = MirOperand::copy(acc_place, fn.ret_type);
+            acc_ret.rhs.b = bb.term.ret_val;
+            acc_ret.rhs.type_id = fn.ret_type;
+            bb.stmts.push_back(std::move(acc_ret));
+            bb.term.ret_val = MirOperand::copy(acc_place, fn.ret_type);
+        }
+        any = true;
+    }
+    return any;
+}
+
 } // namespace
 
 CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo& sem,
@@ -6808,6 +7133,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     MirProgram work = mir;
     inline_small_leaf_calls(work, sem);
     cleanup_mir_after_inline(work, sem);
+    // Increment 34: self-recursive tail calls with an associative accumulator.
+    optimize_self_tail_recursion(work, sem);
     {
         std::string verr;
         if (!verify_mir(work, sem, verr)) work = mir;
