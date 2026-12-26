@@ -449,6 +449,22 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: bounded self-inlining of small recursive functions (2026-12-26)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `inline_self_calls`, called in `emit_mir` after `optimize_self_tail_recursion` and before `cleanup_mir_after_inline` and `native_forward_single_use_binary`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- **Eligibility (`self_inline_ok`):** a non-extern function with an integer return type, at least 2 alive blocks, at most 40 alive blocks and 400 statements, only `Goto`/`Branch`/`Return`/self-`Call` alive terminators (every `Call` must target the function itself, have a bare-local destination and an alive continuation), only `Assign`/`CompoundAssign`/`Print`/`Nop` statements with inlinable rvalues, no `AddrOf` operands, no `inout`/arena/conc-scope locals, and at least one `Return` and one self-call.
+- **Inliner support:** the existing `inline_call_site` now skips dead callee blocks, clones `Call` terminators (remapping arguments, `call_dest` and continuation block), and follows `Call` targets in clone reachability, `final_id` compaction and `single_write_reaches_all_reads` dominator/predecessor analysis.
+- **Rewrite:** snapshot the function, then inline each alive self-call site with `inline_call_site`, up to 3 rounds, stopping when the alive block budget (40) would be exceeded. For `fib`, the tail-call loop has 5 alive blocks, so three rounds produce 10 -> 20 -> 40 alive blocks and leave one remaining call in the innermost clone. Simulated dynamic calls for `fib(32)`: 3,524,578 with no self-inlining, 1,346,269 after one round, 1,175,157 after two, 673,134 after three (four would rise to 740,046 because of parity effects, so three rounds is the sweet spot).
+- **Why:** the remaining gap on `fib` is dominated by call overhead (prologue/epilogue saves and restores) for the self-call left inside the tail-call loop; GCC's C99 `-O3` path inlines recursive calls too. After three rounds `fib`'s frame grows 192 -> 672 bytes and the prologue saves `%rbx` and `%r12`-`%r15`, but the call count drops 5.2x. `fib` assembly grows 1292 -> 1443 lines (200 diff lines); `primes`, `collatz`, `mandelbrot` and `match_eval` are byte-identical.
+- Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===` (`/tmp/test36.log`); strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99; release parity 50/50; edge program `/tmp/inc34/edge.rime` (9 lines) identical between C99 and native.
+- Pinned 201-run interleaved trials (`/tmp/inc34/pinned_bench.py`, old `/tmp/inc35/new/nat_fib` from `23ab9d7`, new `/tmp/inc36/new/nat_fib`, `taskset -c 0`, outputs validated every run):
+  - Trial 1 (`/tmp/inc36/pinned_trial1.txt`): `fib` 11.594 -> 8.910 ms median (-23.14%), min 8.548 -> 6.146 ms, mean 12.526 -> 9.450 ms (-24.55%).
+  - Trial 2 (`/tmp/inc36/pinned_trial2.txt`): `fib` 11.559 -> 8.536 ms median (-26.15%), min 8.070 -> 5.990 ms, mean 12.492 -> 9.358 ms (-25.09%).
+  - Trial 3 (`/tmp/inc36/pinned_trial3.txt`): `fib` 10.975 -> 8.138 ms median (-25.85%), min 7.840 -> 5.691 ms, mean 11.702 -> 8.534 ms (-27.07%).
+- CPU-time rusage (`/tmp/inc34/cpu_bench.py`, 301 alternating runs, `os.wait4` user+sys, `/tmp/inc36/cpu_fib.txt`): median 10.312 -> 7.844 ms (-23.93%), min 7.684 -> 5.612 ms (-26.97%), mean 10.744 -> 8.098 ms (-24.63%), outputs_ok=True.
+- Honest conclusion: the win is concentrated in `fib` (about 23-26% median wall time and 24% median CPU time), from reducing the dynamic self-call count 5.2x. The other four benchmark binaries are unchanged in assembly, so their behavior is unaffected; the native backend remains slower than the C99 `-O3` path on `fib` and `mandelbrot`.
+
 ### Native backend: single-use binary temporary forwarding (2026-12-26)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `native_forward_single_use_binary`, called in `emit_mir` after `optimize_self_tail_recursion`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
