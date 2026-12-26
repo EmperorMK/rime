@@ -449,6 +449,22 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: fold float division by a power-of-two constant into multiplication (2026-12-26)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only, in `FnEmitter::emit_rvalue`'s `MirRvalueKind::Binary` float path, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- When a floating-point `Div` has a `MirConstKind::Float` right operand that is a positive power of two whose reciprocal is also normal (`f32` exponent in `[-126, 126]`, `f64` exponent in `[-1022, 1022]`), evaluate the left operand into `%xmm0` and emit `mulss`/`mulsd` with the rip-relative reciprocal constant instead of `divss`/`divsd`. IEEE-754 makes the two bit-identical: both compute the correctly rounded exact value of `x / 2^k`. Non-power-of-two, zero, negative, infinite and NaN constants still emit division.
+- Effect (release assembly diff vs `331f76a`): only `mandelbrot` changes (18 diff lines, 1347 -> 1341 lines). Its per-pixel `cr = x as f64 / 128.0` and `ci = y as f64 / 128.0` each drop from `cvtsi2sdq; movaps; movsd .Lfconst0; divsd; movaps` to `cvtsi2sdq; mulsd .Lfconst0(%rip), %xmm0` (6 instructions and 2 divides removed per pixel; `.Lfconst0` becomes `0.0078125` = `0x3f80000000000000`). The inner loop is unchanged (29 lines, 21 instructions) and the frame stays 416 bytes. The other four benchmarks have 0 diff lines in release assembly; their binaries differ only in the temporary object filename embedded in the symbol table.
+
+Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===`; strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99; release parity 50/50; edge program identical; targeted float-division programs (`f32`/`f64`, power-of-two and non-power-of-two divisors, negative and zero operands) identical between C99 and native.
+
+Pinned 201-run interleaved trials (`taskset -c 0`, outputs validated every run, old = native at `331f76a`, new = native with this change):
+  - Trial 1 (`/tmp/inc37/trial1.txt`): `mandelbrot` 12.003 -> 11.895 ms median (-0.90%), min 11.096 -> 10.653 ms (-3.99%), mean 12.139 -> 12.053 ms (-0.71%).
+  - Trial 2 (`/tmp/inc37/trial2.txt`): `mandelbrot` 13.896 -> 13.526 ms median (-2.66%), min 12.054 -> 11.456 ms (-4.96%), mean 14.629 -> 14.116 ms (-3.51%).
+  - Trial 3 (`/tmp/inc37/trial3.txt`): `mandelbrot` 12.895 -> 12.775 ms median (-0.93%), min 10.900 -> 10.968 ms (+0.62%), mean 13.244 -> 13.178 ms (-0.50%).
+- CPU-time rusage (`/tmp/inc37/cpu_mandelbrot.txt`, 301 alternating runs, `os.wait4` user+sys): median 11.793 -> 11.588 ms (-1.74%), min 10.800 -> 10.575 ms (-2.08%), mean 11.825 -> 11.630 ms (-1.66%), outputs_ok=True.
+- Honest conclusion: a small but consistent win on `mandelbrot` (all three median wall-time trials and every CPU-time statistic improved; trial 3's min was +0.62% noise). It is limited because the inner loop dominates and is unchanged: the removed divides are per pixel (262,144 pixels), while the inner loop runs ~3.28 million iterations. The other four benchmarks are unaffected at the assembly level, and the native backend remains slower than the C99 `-O3` path on `mandelbrot` and `fib`.
+
 ### Native backend: bounded self-inlining of small recursive functions (2026-12-26)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `inline_self_calls`, called in `emit_mir` after `optimize_self_tail_recursion` and before `cleanup_mir_after_inline` and `native_forward_single_use_binary`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
