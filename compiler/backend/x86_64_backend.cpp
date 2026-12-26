@@ -2,6 +2,7 @@
 #include "compiler/mir/opt.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -3922,6 +3923,42 @@ private:
                     return true;
                 }
                 const TypeKind opk = kind(rv.a.type_id);
+                // Increment 37: division by a normal power-of-two float
+                // constant is exact as multiply by its reciprocal, so emit a
+                // memory-operand multiply instead of a slow divss/divsd.
+                if (is_float(opk) && rv.bin_op == BinOp::Div &&
+                    rv.b.kind == MirOperandKind::Const &&
+                    rv.b.constant.kind == MirConstKind::Float) {
+                    const double d = rv.b.constant.float_val;
+                    if (opk == TypeKind::F32) {
+                        const float f = static_cast<float>(d);
+                        int exp = 0;
+                        if (std::isfinite(f) && f > 0.0f &&
+                            std::frexp(f, &exp) == 0.5f &&
+                            exp - 1 >= -126 && exp - 1 <= 126) {
+                            const float recip = std::ldexp(1.0f, -(exp - 1));
+                            if (!eval_operand(rv.a)) return false;
+                            uint32_t bits = 0;
+                            std::memcpy(&bits, &recip, sizeof(bits));
+                            text_ << "    mulss " << float_label_for(true, bits)
+                                  << "(%rip), %xmm0\n";
+                            return true;
+                        }
+                    } else {
+                        int exp = 0;
+                        if (std::isfinite(d) && d > 0.0 &&
+                            std::frexp(d, &exp) == 0.5 &&
+                            exp - 1 >= -1022 && exp - 1 <= 1022) {
+                            const double recip = std::ldexp(1.0, -(exp - 1));
+                            if (!eval_operand(rv.a)) return false;
+                            uint64_t bits = 0;
+                            std::memcpy(&bits, &recip, sizeof(bits));
+                            text_ << "    mulsd " << float_label_for(false, bits)
+                                  << "(%rip), %xmm0\n";
+                            return true;
+                        }
+                    }
+                }
                 if (is_float(opk)) {
                     if (!eval_operand(rv.a)) return false;
                     text_ << "    movaps %xmm0, %xmm1\n";
