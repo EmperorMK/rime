@@ -449,6 +449,21 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: self-recursive tail-call accumulator rewrite (2026-12-26)
+
+Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass `optimize_self_tail_recursion`, called in `emit_mir` right after `cleanup_mir_after_inline`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- **Pattern matched:** a non-extern function with an integer return type (not `bool`/`char`) and no `inout`/arena/conc-scope parameters, containing a self-call `res = f(args...) -> B` where `B` has exactly one predecessor and consists of one statement `r = res op X` followed by `return r`, with `op` in `Add`, `Mul`, `BitOr`, `BitXor` (all have an identity and are associative and commutative for two's-complement integers), `res` written only by that call and read only by that combine, and every call argument a plain non-param local or integer constant. The other operand `X` must be a plain local or integer constant that is not address-taken, not `res`, and not the combine's own destination.
+- **Rewrite:** adds an accumulator local of the return type, keeps the existing entry block as a preheader (`acc = identity; goto head`), moves the original entry body to a new `head` block, redirects any back-edges to the old entry to `head`, replaces the self-call terminator with `acc = acc op X; param_0 = arg_0; ...; goto head`, marks the continuation block dead, and turns every remaining `return v` into `acc = acc op v; return acc`. Identity is `0` for `Add`/`BitOr`/`BitXor` and `1` for `Mul`. The transformation runs at most once per function and relies on the existing `verify_mir` fallback.
+- **Why:** for `fib`, this halves the number of dynamic calls (`fib(32)`: 7,049,155 -> 3,524,578 because the trailing `fib(n - 2)` becomes a loop iteration instead of a new stack frame) while preserving the exact integer result. `fib` assembly goes from two recursive call sites to one call site in a loop; the accumulator is promoted to `%r12`, the frame grows 176 -> 192 bytes for the extra promoted register, and the diff is 42 lines. `primes`, `collatz`, `mandelbrot` and `match_eval` assembly is byte-identical.
+- Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===` (`/tmp/test34.log`); strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99; release parity 50/50; edge program `/tmp/inc34/edge.rime` (9 lines, covering `Add`/`Mul`/`BitOr`/`BitXor`/`Sub`, multiple returns, constant args, parameter used as `X`, mutual recursion and `i32`) identical between C99 and native.
+- Pinned 201-run interleaved trials (`/tmp/inc34/pinned_bench.py`, old `/tmp/inc34/base/nat_fib` built from `44ed42e`, new `/tmp/inc34/new/nat_fib`, `taskset -c 0`, outputs validated every run):
+  - Trial 1 (`/tmp/inc34/pinned_trial1.txt`): `fib` 12.112 -> 11.668 ms median (-3.67%), min 9.500 -> 8.673 ms, mean 12.878 -> 12.460 ms.
+  - Trial 2 (`/tmp/inc34/pinned_trial2.txt`): `fib` 13.507 -> 12.195 ms median (-9.71%), min 10.855 -> 9.219 ms, mean 14.016 -> 13.202 ms.
+  - Trial 3 (`/tmp/inc34/pinned_trial3.txt`): `fib` 11.773 -> 10.990 ms median (-6.65%), min 9.197 -> 8.222 ms, mean 12.136 -> 11.621 ms.
+- CPU-time rusage (`/tmp/inc34/cpu_bench.py`, 301 alternating runs, `os.wait4` user+sys, `/tmp/inc34/cpu_fib.txt`): median 11.352 -> 10.608 ms (-6.55%), min 9.373 -> 8.507 ms (-9.24%), mean 11.598 -> 11.186 ms (-3.55%), outputs_ok=True.
+- Honest conclusion: the win is concentrated in `fib` (about 4-10% wall time and 6.6% median CPU time), from halving the dynamic self-call count. The other four benchmark binaries are unchanged in assembly, so their behavior is unaffected; the native backend remains slower than the C99 `-O3` path on `fib` and `mandelbrot`.
+
 ### Native backend: loop-depth-weighted register promotion (2026-12-25)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only private MIR pass in `FnEmitter::select_promotions`, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
