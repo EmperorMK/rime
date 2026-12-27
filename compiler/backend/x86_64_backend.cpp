@@ -2662,6 +2662,7 @@ public:
 
     void emit() {
         if (fn_.is_extern) return;
+        compute_block_order();
         select_promotions();
         const int max_attempts = static_cast<int>(promoted_.size() + promoted_floats_.size());
         for (int attempt = 0;; ++attempt) {
@@ -2676,7 +2677,8 @@ public:
             if (!ok_) return;
             emit_prologue();
             if (!ok_) return;
-            for (const MirBasicBlock& bb : fn_.blocks) {
+            for (BlockId bid : block_order_) {
+                const MirBasicBlock& bb = fn_.blocks[bid];
                 if (!bb.alive) continue;
                 text_ << bb_label(bb.id) << ":\n";
                 for (const MirStmt& st : bb.stmts) {
@@ -2720,6 +2722,167 @@ public:
     }
 
 private:
+    std::vector<int> compute_loop_depth() const {
+        const size_t nb = fn_.blocks.size();
+        std::vector<int> loop_depth(nb, 0);
+        std::vector<std::vector<BlockId>> succ(nb), pred(nb);
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive) continue;
+            auto add = [&](BlockId t) {
+                if (t != kInvalidMirId && t < nb && fn_.blocks[t].alive) {
+                    succ[bb.id].push_back(t);
+                    pred[t].push_back(bb.id);
+                }
+            };
+            add(bb.term.target);
+            add(bb.term.else_target);
+        }
+        BlockId entry = (fn_.entry != kInvalidMirId && fn_.entry < nb &&
+                          fn_.blocks[fn_.entry].alive)
+                             ? fn_.entry
+                             : kInvalidMirId;
+        if (entry == kInvalidMirId) {
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (bb.alive) {
+                    entry = bb.id;
+                    break;
+                }
+            }
+        }
+        if (entry == kInvalidMirId) return loop_depth;
+        // Dominator sets by iterative intersection over alive blocks.
+        std::vector<std::vector<bool>> dom(nb, std::vector<bool>(nb, false));
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive) continue;
+            if (bb.id == entry) {
+                dom[bb.id][bb.id] = true;
+            } else {
+                for (const MirBasicBlock& o : fn_.blocks)
+                    if (o.alive) dom[bb.id][o.id] = true;
+            }
+        }
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (!bb.alive || bb.id == entry) continue;
+                std::vector<bool> nd(nb, true);
+                if (pred[bb.id].empty()) {
+                    std::fill(nd.begin(), nd.end(), false);
+                } else {
+                    for (BlockId p : pred[bb.id]) {
+                        for (size_t k = 0; k < nb; ++k)
+                            nd[k] = nd[k] && dom[p][k];
+                    }
+                }
+                nd[bb.id] = true;
+                if (nd != dom[bb.id]) {
+                    dom[bb.id] = nd;
+                    changed = true;
+                }
+            }
+        }
+        // Natural loops: for each header, the union of every back edge's body
+        // (blocks that reach a back-edge source without passing through the
+        // header).
+        std::map<BlockId, std::vector<BlockId>> back_edges;
+        for (const MirBasicBlock& bb : fn_.blocks) {
+            if (!bb.alive) continue;
+            for (BlockId t : succ[bb.id])
+                if (dom[bb.id][t]) back_edges[t].push_back(bb.id);
+        }
+        for (const auto& kv : back_edges) {
+            const BlockId h = kv.first;
+            std::vector<bool> body(nb, false);
+            body[h] = true;
+            std::vector<BlockId> stack;
+            for (BlockId src : kv.second) {
+                if (!body[src]) {
+                    body[src] = true;
+                    stack.push_back(src);
+                }
+            }
+            while (!stack.empty()) {
+                BlockId cur = stack.back();
+                stack.pop_back();
+                for (BlockId p : pred[cur]) {
+                    if (!body[p]) {
+                        body[p] = true;
+                        stack.push_back(p);
+                    }
+                }
+            }
+            for (size_t b = 0; b < nb; ++b)
+                if (body[b]) ++loop_depth[b];
+        }
+        return loop_depth;
+    }
+
+    // Orders blocks so each block is immediately followed by a successor when
+    // possible. For a Branch, prefer the successor in the deeper loop (else
+    // target on ties): emit_term emits the conditional jump to target followed
+    // by an unconditional jump to else_target, so matching the hot path lets
+    // the peephole drop the unconditional jump or the extra branch.
+    void compute_block_order() {
+        block_order_.clear();
+        const size_t nb = fn_.blocks.size();
+        const std::vector<int> loop_depth = compute_loop_depth();
+        std::vector<bool> placed(nb, false);
+        auto alive = [&](BlockId id) {
+            return id != kInvalidMirId && id < nb && fn_.blocks[id].alive;
+        };
+        auto next_succ = [&](BlockId id) -> BlockId {
+            const MirTerminator& t = fn_.blocks[id].term;
+            switch (t.kind) {
+                case MirTermKind::Goto:
+                    if (alive(t.target) && !placed[t.target]) return t.target;
+                    break;
+                case MirTermKind::Branch: {
+                    BlockId best = kInvalidMirId;
+                    int best_depth = -1;
+                    for (BlockId c : {t.else_target, t.target}) {
+                        if (!alive(c) || placed[c]) continue;
+                        const int d = c < loop_depth.size() ? loop_depth[c] : 0;
+                        if (best == kInvalidMirId || d > best_depth) {
+                            best = c;
+                            best_depth = d;
+                        }
+                    }
+                    return best;
+                }
+                case MirTermKind::Call:
+                    if (alive(t.target) && !placed[t.target]) return t.target;
+                    break;
+                default:
+                    break;
+            }
+            return kInvalidMirId;
+        };
+        BlockId start = alive(fn_.entry) ? fn_.entry : kInvalidMirId;
+        if (start == kInvalidMirId) {
+            for (size_t i = 0; i < nb; ++i) {
+                if (fn_.blocks[i].alive) {
+                    start = static_cast<BlockId>(i);
+                    break;
+                }
+            }
+        }
+        while (start != kInvalidMirId) {
+            BlockId cur = start;
+            while (cur != kInvalidMirId && !placed[cur]) {
+                placed[cur] = true;
+                block_order_.push_back(cur);
+                cur = next_succ(cur);
+            }
+            start = kInvalidMirId;
+            for (size_t i = 0; i < nb; ++i) {
+                if (fn_.blocks[i].alive && !placed[i]) {
+                    start = static_cast<BlockId>(i);
+                    break;
+                }
+            }
+        }
+    }
     TypeKind kind(TypeId t) const { return sem_.types[t].kind; }
     const std::string& type_name_of(TypeId t) const { return sem_.types[t].name; }
     std::string mem(int off) const {
@@ -2922,100 +3085,7 @@ private:
         // loops are weighted more when choosing promoted locals, because a
         // counter inside an inner loop executes far more often than a local
         // used once per outer iteration.
-        std::vector<int> loop_depth(fn_.blocks.size(), 0);
-        {
-            const size_t nb = fn_.blocks.size();
-            std::vector<std::vector<BlockId>> succ(nb), pred(nb);
-            for (const MirBasicBlock& bb : fn_.blocks) {
-                if (!bb.alive) continue;
-                auto add = [&](BlockId t) {
-                    if (t != kInvalidMirId && t < nb && fn_.blocks[t].alive) {
-                        succ[bb.id].push_back(t);
-                        pred[t].push_back(bb.id);
-                    }
-                };
-                add(bb.term.target);
-                add(bb.term.else_target);
-            }
-            BlockId entry = (fn_.entry != kInvalidMirId && fn_.entry < nb &&
-                              fn_.blocks[fn_.entry].alive)
-                                 ? fn_.entry
-                                 : kInvalidMirId;
-            if (entry == kInvalidMirId) {
-                for (const MirBasicBlock& bb : fn_.blocks)
-                    if (bb.alive) {
-                        entry = bb.id;
-                        break;
-                    }
-            }
-            if (entry != kInvalidMirId) {
-                // Dominator sets by iterative intersection over alive blocks.
-                std::vector<std::vector<bool>> dom(nb, std::vector<bool>(nb, false));
-                for (const MirBasicBlock& bb : fn_.blocks) {
-                    if (!bb.alive) continue;
-                    if (bb.id == entry) {
-                        dom[bb.id][bb.id] = true;
-                    } else {
-                        for (const MirBasicBlock& o : fn_.blocks)
-                            if (o.alive) dom[bb.id][o.id] = true;
-                    }
-                }
-                bool changed = true;
-                while (changed) {
-                    changed = false;
-                    for (const MirBasicBlock& bb : fn_.blocks) {
-                        if (!bb.alive || bb.id == entry) continue;
-                        std::vector<bool> nd(nb, true);
-                        if (pred[bb.id].empty()) {
-                            std::fill(nd.begin(), nd.end(), false);
-                        } else {
-                            for (BlockId p : pred[bb.id]) {
-                                for (size_t k = 0; k < nb; ++k)
-                                    nd[k] = nd[k] && dom[p][k];
-                            }
-                        }
-                        nd[bb.id] = true;
-                        if (nd != dom[bb.id]) {
-                            dom[bb.id] = nd;
-                            changed = true;
-                        }
-                    }
-                }
-                // Natural loops: for each header, the union of every back
-                // edge's body (blocks that reach a back-edge source without
-                // passing through the header).
-                std::map<BlockId, std::vector<BlockId>> back_edges;
-                for (const MirBasicBlock& bb : fn_.blocks) {
-                    if (!bb.alive) continue;
-                    for (BlockId t : succ[bb.id])
-                        if (dom[bb.id][t]) back_edges[t].push_back(bb.id);
-                }
-                for (const auto& kv : back_edges) {
-                    const BlockId h = kv.first;
-                    std::vector<bool> body(nb, false);
-                    body[h] = true;
-                    std::vector<BlockId> stack;
-                    for (BlockId src : kv.second) {
-                        if (!body[src]) {
-                            body[src] = true;
-                            stack.push_back(src);
-                        }
-                    }
-                    while (!stack.empty()) {
-                        BlockId cur = stack.back();
-                        stack.pop_back();
-                        for (BlockId p : pred[cur]) {
-                            if (!body[p]) {
-                                body[p] = true;
-                                stack.push_back(p);
-                            }
-                        }
-                    }
-                    for (size_t b = 0; b < nb; ++b)
-                        if (body[b]) ++loop_depth[b];
-                }
-            }
-        }
+        std::vector<int> loop_depth = compute_loop_depth();
         auto block_weight = [&](BlockId id) -> int {
             int d = (id < loop_depth.size()) ? loop_depth[id] : 0;
             if (d > 4) d = 4;
@@ -5521,6 +5591,7 @@ private:
     static constexpr int kMaxPromoted = 7;
     static constexpr const char* kPromRegs[kMaxPromoted] = {
         "%rbx", "%r12", "%r13", "%r14", "%r15", "%r8", "%r9"};
+    std::vector<BlockId> block_order_;      // emission order
     std::vector<int> local_reg_;            // local -> register slot or -1
     std::vector<LocalId> promoted_;         // promoted locals
     std::map<int, LocalId> promoted_slot_;  // slot offset -> local
