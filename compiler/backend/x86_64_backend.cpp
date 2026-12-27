@@ -2687,14 +2687,17 @@ public:
                 if (!ok_) return;
             }
             text_ << ret_label() << ":\n";
-            for (size_t i = 0; i < promoted_.size(); ++i)
-                text_ << "    movq " << mem(save_slot_[i]) << ", " << kPromRegs[i] << "\n";
+            for (LocalId lid : promoted_) {
+                const int ri = local_reg_[lid];
+                if (ri < kCalleePromoted)
+                    text_ << "    movq " << mem(save_slot_[ri]) << ", " << kPromRegs[ri] << "\n";
+            }
             text_ << "    leave\n";
             text_ << "    ret\n";
             if (promo_conflict_local_ < 0 || attempt >= max_attempts) {
                 if (promo_conflict_local_ < 0) {
-                    if (!promoted_floats_.empty())
-                        save_float_promotions_around_calls(text_mark);
+                    if (!promoted_floats_.empty() || has_caller_gp_promoted())
+                        save_promotions_around_calls(text_mark);
                     optimize_function_text(text_mark);
                 }
                 return;
@@ -2733,10 +2736,16 @@ private:
         if (fit != promoted_float_slot_.end() && promo_conflict_local_ < 0)
             promo_conflict_local_ = fit->second;
     }
-    // XMM registers are caller-saved in the SysV ABI, so promoted float locals
-    // are saved to frame slots before every call in the function and restored
-    // after it. The function body is already in text_, so rewrite its lines.
-    void save_float_promotions_around_calls(size_t text_mark) {
+    // XMM registers and the caller-saved GP registers %r8/%r9 are clobbered by
+    // calls, so promoted locals living in them are saved to frame slots before
+    // every call in the function and restored after it. The function body is
+    // already in text_, so rewrite its lines.
+    bool has_caller_gp_promoted() const {
+        for (LocalId lid : promoted_)
+            if (local_reg_[lid] >= kCalleePromoted) return true;
+        return false;
+    }
+    void save_promotions_around_calls(size_t text_mark) {
         const std::string full = text_.str();
         if (text_mark > full.size()) return;
         const std::string body = full.substr(text_mark);
@@ -2748,6 +2757,12 @@ private:
             std::string line = body.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
             const bool is_call = line.compare(0, 9, "    call ") == 0;
             if (is_call) {
+                for (LocalId lid : promoted_) {
+                    const int ri = local_reg_[lid];
+                    if (ri >= kCalleePromoted)
+                        out += "    movq " + std::string(kPromRegs[ri]) + ", " +
+                               std::to_string(save_slot_[ri]) + "(%rbp)\n";
+                }
                 for (size_t i = 0; i < promoted_floats_.size(); ++i)
                     out += "    movsd " + std::string(kFloatPromRegs[i]) + ", " +
                            std::to_string(float_save_slot_[i]) + "(%rbp)\n";
@@ -2758,6 +2773,12 @@ private:
                 for (size_t i = 0; i < promoted_floats_.size(); ++i)
                     out += "    movsd " + std::to_string(float_save_slot_[i]) + "(%rbp), " +
                            std::string(kFloatPromRegs[i]) + "\n";
+                for (LocalId lid : promoted_) {
+                    const int ri = local_reg_[lid];
+                    if (ri >= kCalleePromoted)
+                        out += "    movq " + std::to_string(save_slot_[ri]) + "(%rbp), " +
+                               std::string(kPromRegs[ri]) + "\n";
+                }
             }
             if (nl == std::string::npos) break;
             pos = nl + 1;
@@ -3084,7 +3105,136 @@ private:
                 note_write(bb.term.call_dest.local);
             }
         }
+        // Caller-saved %r8/%r9 are only safe as promoted registers when the
+        // function's own parameters and every call it makes leave those two
+        // argument registers untouched. They are saved around calls below.
+        bool caller_gp_safe = true;
+        {
+            int gp = is_memory_aggregate(fn_.ret_type) ? 1 : 0;
+            auto add_gp = [&](int n) {
+                gp += n;
+                if (gp > 4) caller_gp_safe = false;
+            };
+            for (LocalId lid : fn_.param_locals) {
+                TypeKind k = kind(fn_.locals[lid].type_id);
+                if (is_float(k)) continue;
+                if (fn_.locals[lid].is_inout) {
+                    add_gp(1);
+                    continue;
+                }
+                if (k == TypeKind::Str) {
+                    add_gp(2);
+                    continue;
+                }
+                if (!is_integer(k) && k != TypeKind::Unit && !is_pointer_local_kind(k)) {
+                    std::vector<AbiPart> parts;
+                    if (classify_aggregate(fn_.locals[lid].type_id, parts)) {
+                        int n = 0;
+                        for (const AbiPart& part : parts) if (!part.sse) ++n;
+                        add_gp(n);
+                    } else if (!is_memory_aggregate(fn_.locals[lid].type_id)) {
+                        add_gp(2);
+                    }
+                    continue;
+                }
+                add_gp(1);
+            }
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (!bb.alive || bb.term.kind != MirTermKind::Call) continue;
+                const FnSig& sig = sem_.functions[bb.term.fn_idx];
+                gp = is_memory_aggregate(sig.ret_type) ? 1 : 0;
+                for (const MirOperand& arg : bb.term.args) {
+                    TypeKind ak = kind(arg.type_id);
+                    if (arg.kind == MirOperandKind::AddrOf) {
+                        add_gp(1);
+                    } else if (is_float(ak)) {
+                        continue;
+                    } else if (ak == TypeKind::Str) {
+                        add_gp(2);
+                    } else if (is_aggregate_kind(ak)) {
+                        std::vector<AbiPart> parts;
+                        if (classify_aggregate(arg.type_id, parts)) {
+                            int n = 0;
+                            for (const AbiPart& part : parts) if (!part.sse) ++n;
+                            add_gp(n);
+                        } else {
+                            add_gp(2);
+                        }
+                    } else {
+                        add_gp(1);
+                    }
+                }
+            }
+        }
+        // Loop-weighted cost of the calls in this function. Caller-saved
+        // promoted locals are saved and restored around every call, so they
+        // only pay off when their accesses clearly outnumber that overhead.
+        int call_weight = 0;
+        {
+            auto rvalue_calls = [&](MirRvalueKind rk) -> int {
+                switch (rk) {
+                    case MirRvalueKind::RegionAlloc:
+                        return 2; // arena_alloc plus optional memcpy
+                    case MirRvalueKind::StdinReadLine:
+                    case MirRvalueKind::FileOpen:
+                    case MirRvalueKind::FileReadLine:
+                    case MirRvalueKind::ArgsGet:
+                    case MirRvalueKind::ChanRecv:
+                    case MirRvalueKind::VecGet:
+                    case MirRvalueKind::VecPop:
+                    case MirRvalueKind::TaskJoin:
+                    case MirRvalueKind::ChanNew:
+                    case MirRvalueKind::ChanSend:
+                    case MirRvalueKind::AtomicNew:
+                    case MirRvalueKind::StdinReadAll:
+                    case MirRvalueKind::FileIsOpen:
+                    case MirRvalueKind::FileReadAll:
+                    case MirRvalueKind::FileWrite:
+                    case MirRvalueKind::StringNew:
+                    case MirRvalueKind::StringFrom:
+                    case MirRvalueKind::StringLen:
+                    case MirRvalueKind::StringIsEmpty:
+                    case MirRvalueKind::StringAsStr:
+                    case MirRvalueKind::VecNew:
+                    case MirRvalueKind::VecLen:
+                    case MirRvalueKind::VecCapacity:
+                    case MirRvalueKind::VecIsEmpty:
+                        return 1;
+                    default:
+                        return 0;
+                }
+            };
+            for (const MirBasicBlock& bb : fn_.blocks) {
+                if (!bb.alive) continue;
+                int calls = (bb.term.kind == MirTermKind::Call) ? 1 : 0;
+                for (const MirStmt& st : bb.stmts) {
+                    switch (st.kind) {
+                        case MirStmtKind::Nop:
+                        case MirStmtKind::CompoundAssign:
+                        case MirStmtKind::RegionWrite:
+                        case MirStmtKind::ScopeCancel:
+                        case MirStmtKind::AtomicStore:
+                            break;
+                        case MirStmtKind::ScopeSpawn:
+                            calls += 4; // scope_register, malloc, abort, pthread_create
+                            break;
+                        case MirStmtKind::Assign:
+                            if (st.rhs.kind == MirRvalueKind::Binary &&
+                                kind(st.rhs.a.type_id) == TypeKind::Str)
+                                ++calls; // memcmp
+                            else
+                                calls += rvalue_calls(st.rhs.kind);
+                            break;
+                        default:
+                            ++calls;
+                            break;
+                    }
+                }
+                if (calls > 0) call_weight += calls * block_weight(bb.id);
+            }
+        }
         for (int pick = 0; pick < kMaxPromoted; ++pick) {
+            if (pick >= kCalleePromoted && !caller_gp_safe) break;
             LocalId best = kInvalidMirId;
             for (const MirLocal& loc : fn_.locals) {
                 if (local_reg_[loc.id] != -1) continue;
@@ -3107,6 +3257,10 @@ private:
                 // one adds a callee-saved save/restore, so require real reuse.
                 if (loc.is_param && !loop_use[loc.id] &&
                     reads[loc.id] < 3 && writes[loc.id] < 2) continue;
+                // Caller-saved registers need a save and restore per call, so
+                // only pick them when weighted accesses clearly outweigh it.
+                if (pick >= kCalleePromoted &&
+                    weighted[loc.id] <= 2 * call_weight) continue;
                 if (best == kInvalidMirId || weighted[loc.id] > weighted[best]) best = loc.id;
             }
             if (best == kInvalidMirId) break;
@@ -3172,8 +3326,6 @@ private:
         for (LocalId p : promoted_) if (p != lid) keep.push_back(p);
         promoted_ = keep;
         local_reg_[lid] = -1;
-        for (size_t i = 0; i < promoted_.size(); ++i)
-            local_reg_[promoted_[i]] = static_cast<int>(i);
         std::vector<LocalId> keep_f;
         for (LocalId p : promoted_floats_) if (p != lid) keep_f.push_back(p);
         promoted_floats_ = keep_f;
@@ -3239,10 +3391,11 @@ private:
         off = scratch_;
         // Saved promotion registers live below every local and the call
         // scratch, so they can never alias a local slot.
-        save_slot_.assign(promoted_.size(), 0);
-        for (size_t i = 0; i < promoted_.size(); ++i) {
+        save_slot_.assign(kMaxPromoted, 0);
+        for (LocalId lid : promoted_) {
+            const int ri = local_reg_[lid];
             off -= 8;
-            save_slot_[i] = off;
+            save_slot_[ri] = off;
         }
         float_save_slot_.assign(promoted_floats_.size(), 0);
         for (size_t i = 0; i < promoted_floats_.size(); ++i) {
@@ -3258,8 +3411,11 @@ private:
         text_ << "    pushq %rbp\n";
         text_ << "    movq %rsp, %rbp\n";
         if (frame_ > 0) text_ << "    subq $" << frame_ << ", %rsp\n";
-        for (size_t i = 0; i < promoted_.size(); ++i)
-            text_ << "    movq " << kPromRegs[i] << ", " << mem(save_slot_[i]) << "\n";
+        for (LocalId lid : promoted_) {
+            const int ri = local_reg_[lid];
+            if (ri < kCalleePromoted)
+                text_ << "    movq " << kPromRegs[ri] << ", " << mem(save_slot_[ri]) << "\n";
+        }
         const bool sret = is_memory_aggregate(fn_.ret_type);
         size_t reg = 0;
         if (sret) {
@@ -5357,13 +5513,18 @@ private:
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
     std::vector<int> slot_;
     // Register promotion: hot 8-byte integer locals live in callee-saved
-    // registers, saved in frame slots below all locals.
-    static constexpr int kMaxPromoted = 5;
-    static constexpr const char* kPromRegs[kMaxPromoted] = {"%rbx", "%r12", "%r13", "%r14", "%r15"};
-    std::vector<int> local_reg_;            // local -> promotion index or -1
-    std::vector<LocalId> promoted_;         // promotion index -> local
+    // registers, saved in frame slots below all locals. The last two slots are
+    // caller-saved %r8/%r9; they are only used when the function's parameters
+    // and calls leave those argument registers free, and are saved around each
+    // call instead of in the prologue.
+    static constexpr int kCalleePromoted = 5;
+    static constexpr int kMaxPromoted = 7;
+    static constexpr const char* kPromRegs[kMaxPromoted] = {
+        "%rbx", "%r12", "%r13", "%r14", "%r15", "%r8", "%r9"};
+    std::vector<int> local_reg_;            // local -> register slot or -1
+    std::vector<LocalId> promoted_;         // promoted locals
     std::map<int, LocalId> promoted_slot_;  // slot offset -> local
-    std::vector<int> save_slot_;            // promotion index -> save slot
+    std::vector<int> save_slot_;            // register slot -> save slot
     // Float locals live in caller-saved xmm8-xmm15 (and xmm2-xmm7 when safe)
     // and are saved to frame slots around every call in the function.
     static constexpr int kMaxFloatPromoted = 14;

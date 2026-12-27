@@ -449,6 +449,27 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: caller-saved register promotion for hot locals (2026-12-27)
+
+Change in `compiler/backend/x86_64_backend.cpp` only (native-only promotion selection plus call-site save/restore; the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- **Seven GP promotion registers:** integer promotion keeps the five callee-saved registers `%rbx`, `%r12`-`%r15` (`kCalleePromoted = 5`) and may now also use caller-saved `%r8` and `%r9` (`kMaxPromoted = 7`, `kPromRegs`), saved/restored around every emitted call in the function.
+- **Safety gate for `%r8`/`%r9`:** the extra registers are only considered when no parameter or call argument reaches GP argument index 4 or 5 (`%r8`/`%r9`). The check mirrors the prologue and `MirTermKind::Call` ABI staging: sret/inout/generic values count one GP register, `Str` counts two, packed aggregates count their non-SSE classified parts, unclassified aggregates count two, and floats count zero.
+- **Profitability gate:** a caller-saved pick requires `weighted[local] > 2 * call_weight`, where `weighted` is the existing loop-depth-weighted access count and `call_weight` is the sum over alive blocks of `block_weight(block)` times an estimate of the calls emitted in that block (call terminators, `Print`, `Drop`, `ScopeSpawn` = 4, `RegionAlloc` = 2, string/vec/file/region/args/stdin runtime helpers, and `memcmp` for string equality).
+- **Demotion safety:** `demote()` no longer renumbers the remaining promoted locals; `local_reg_`, `save_slot_` and `kPromRegs` are always indexed through the original register slot, so demoting a callee-saved local cannot move a caller-saved local into a callee-saved slot.
+- Effect (release assembly diff vs `651af6e`): only `fib` changes (53 diff lines, 1443 -> 1442 lines; frame 672 -> 688 bytes). Locals `-448(%rbp)` and `-456(%rbp)` become `%r8`/`%r9`, with save/restore to `-672(%rbp)`/`-680(%rbp)` around the single recursive `call rm_fn_fib`. `mandelbrot`, `match_eval`, `primes` and `collatz` have 0 diff lines and are byte-identical in assembly. Before the profitability gate, collatz promoted `best_n` into `%r8` with saves around two `printf` calls and measured +3.40% / +2.34% median, so the gate is required.
+
+Gate: `make clean && make -j1` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 256 passed, 0 failed ===`; strict-C `modules_stdlib` OK; 5/5 benchmark outputs identical to C99 and to the baseline; release parity 50/50; targeted 5-parameter/6-argument promotion test identical between C99 and native.
+
+Pinned interleaved trials (`taskset -c 0`, outputs validated every run, old = native at `651af6e`, new = native with this change):
+  - `fib` trial 1 (`/tmp/inc39/fib_trial1.txt`, 201 runs): 9.130 -> 8.356 ms median (-8.47%), min 6.765 -> 6.274 ms (-7.25%), mean 9.528 -> 9.141 ms (-4.06%).
+  - `fib` trial 2 (`/tmp/inc39/fib_trial2.txt`, 201 runs): 8.147 -> 7.795 ms median (-4.31%), min 6.297 -> 5.803 ms (-7.84%), mean 8.837 -> 8.323 ms (-5.82%).
+  - `fib` trial 3 (`/tmp/inc39/fib_trial3.txt`, 201 runs): 8.092 -> 8.059 ms median (-0.41%), min 6.594 -> 6.276 ms (-4.82%), mean 8.739 -> 8.516 ms (-2.55%).
+  - `fib` CPU-time rusage (`/tmp/inc39/fib_cpu.txt`, 301 alternating runs): median 8.089 -> 7.889 ms (-2.47%), min 5.333 -> 5.114 ms (-4.11%), mean 8.282 -> 8.063 ms (-2.65%), outputs_ok=True.
+  - `collatz` (assembly byte-identical to baseline): pinned 101-run median 231.759 -> 233.821 ms (+0.89%), mean 233.961 -> 234.375 ms (+0.18%), CPU rusage median 222.098 -> 224.086 ms (+0.90%), mean 224.658 -> 224.352 ms (-0.14%); the deltas are run-to-run noise on unchanged code.
+
+Honest conclusion: `fib` improves in all three wall-clock trials (medians -8.47%, -4.31%, -0.41%) and in CPU time (-2.47% median), with no benchmark regression because the other four benchmarks are byte-identical in assembly.
+
 ### Native backend: fold float division by a power-of-two constant into multiplication (2026-12-26)
 
 Change in `compiler/backend/x86_64_backend.cpp` (native-only, in `FnEmitter::emit_rvalue`'s `MirRvalueKind::Binary` float path, so the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
