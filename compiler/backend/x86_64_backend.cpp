@@ -3102,6 +3102,11 @@ private:
         // apart from loop-carried locals.
         std::vector<int> reads(fn_.locals.size(), 0);
         std::vector<int> writes(fn_.locals.size(), 0);
+        // Deepest loop depth of any read/write. A local whose reads are all
+        // deeper than its writes is loop-invariant: the inner loop reloads it
+        // on every iteration, so promoting it removes a load per iteration.
+        std::vector<int> read_depth(fn_.locals.size(), -1);
+        std::vector<int> write_depth(fn_.locals.size(), -1);
         std::vector<BlockId> last_bb(fn_.locals.size(), kInvalidMirId);
         auto note_local = [&](LocalId lid, BlockId bb_id) {
             if (lid >= cnt.size()) return;
@@ -3113,11 +3118,20 @@ private:
                 ++bb_cnt[lid];
             }
         };
-        auto note_read = [&](LocalId lid) {
-            if (lid < reads.size()) ++reads[lid];
+        auto note_depth = [&](BlockId bb_id) -> int {
+            return (bb_id < loop_depth.size()) ? loop_depth[bb_id] : 0;
         };
-        auto note_write = [&](LocalId lid) {
-            if (lid < writes.size()) ++writes[lid];
+        auto note_read = [&](LocalId lid, BlockId bb_id) {
+            if (lid >= reads.size()) return;
+            ++reads[lid];
+            int d = note_depth(bb_id);
+            if (d > read_depth[lid]) read_depth[lid] = d;
+        };
+        auto note_write = [&](LocalId lid, BlockId bb_id) {
+            if (lid >= writes.size()) return;
+            ++writes[lid];
+            int d = note_depth(bb_id);
+            if (d > write_depth[lid]) write_depth[lid] = d;
         };
         auto note_place = [&](const MirPlace& p, BlockId bb_id) {
             note_local(p.local, bb_id);
@@ -3125,7 +3139,7 @@ private:
         auto note_op = [&](const MirOperand& op, BlockId bb_id) {
             if (op.kind != MirOperandKind::Const && op.type_id != 0) {
                 note_place(op.place, bb_id);
-                note_read(op.place.local);
+                note_read(op.place.local, bb_id);
             }
         };
         for (const MirBasicBlock& bb : fn_.blocks) {
@@ -3134,16 +3148,16 @@ private:
                 switch (st.kind) {
                     case MirStmtKind::Assign:
                         note_place(st.lhs, bb.id);
-                        note_write(st.lhs.local);
+                        note_write(st.lhs.local, bb.id);
                         break;
                     case MirStmtKind::CompoundAssign:
                         note_place(st.lhs, bb.id);
-                        note_read(st.lhs.local);
-                        note_write(st.lhs.local);
+                        note_read(st.lhs.local, bb.id);
+                        note_write(st.lhs.local, bb.id);
                         break;
                     case MirStmtKind::RegionWrite:
                         note_place(st.lhs, bb.id);
-                        note_write(st.lhs.local);
+                        note_write(st.lhs.local, bb.id);
                         break;
                     default:
                         break;
@@ -3155,15 +3169,15 @@ private:
                 note_op(st.op, bb.id);
                 if (st.local != kInvalidMirId) {
                     note_local(st.local, bb.id);
-                    note_read(st.local);
+                    note_read(st.local, bb.id);
                 }
                 if (st.spawn_scope_local != kInvalidMirId) {
                     note_local(st.spawn_scope_local, bb.id);
-                    note_read(st.spawn_scope_local);
+                    note_read(st.spawn_scope_local, bb.id);
                 }
                 if (st.spawn_dest != kInvalidMirId) {
                     note_local(st.spawn_dest, bb.id);
-                    note_write(st.spawn_dest);
+                    note_write(st.spawn_dest, bb.id);
                 }
                 for (const MirOperand& a : st.spawn_args) note_op(a, bb.id);
             }
@@ -3172,7 +3186,7 @@ private:
             for (const MirOperand& a : bb.term.args) note_op(a, bb.id);
             if (bb.term.has_call_dest) {
                 note_place(bb.term.call_dest, bb.id);
-                note_write(bb.term.call_dest.local);
+                note_write(bb.term.call_dest.local, bb.id);
             }
         }
         // Caller-saved %r8/%r9 are only safe as promoted registers when the
@@ -3319,10 +3333,13 @@ private:
                 // store/reload peephole already removes the load.
                 if (cnt[loc.id] < 2) continue;
                 if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
-                // A local written once and read once is just a temporary:
-                // promoting it burns a callee-saved register and its
-                // save/restore for a single access pair.
-                if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
+                // A local written once and read once is usually just a
+                // temporary: promoting it burns a callee-saved register and
+                // its save/restore for a single access pair. The exception is
+                // a loop-invariant value (every read sits in a deeper loop than
+                // every write), which is reloaded on each inner iteration.
+                if (reads[loc.id] < 2 && writes[loc.id] < 2 &&
+                    !(read_depth[loc.id] > write_depth[loc.id])) continue;
                 // Parameters already arrive in argument registers; promoting
                 // one adds a callee-saved save/restore, so require real reuse.
                 if (loc.is_param && !loop_use[loc.id] &&
@@ -3371,10 +3388,13 @@ private:
                 if (k != TypeKind::F32 && k != TypeKind::F64) continue;
                 if (cnt[loc.id] < 2) continue;
                 if (bb_cnt[loc.id] < 2 && !loop_use[loc.id]) continue;
-                // A local written once and read once is just a temporary:
-                // promoting it burns a caller-saved register and its store for
-                // a single access pair, matching the integer rule above.
-                if (reads[loc.id] < 2 && writes[loc.id] < 2) continue;
+                // A local written once and read once is usually just a
+                // temporary: promoting it burns a caller-saved register and its
+                // store for a single access pair, matching the integer rule
+                // above. Loop-invariant values (reads deeper than writes) are
+                // still worth a register because the inner loop reloads them.
+                if (reads[loc.id] < 2 && writes[loc.id] < 2 &&
+                    !(read_depth[loc.id] > write_depth[loc.id])) continue;
                 // Float parameters are saved/restored around every call, so
                 // require the same real reuse as integer parameters.
                 if (loc.is_param && !loop_use[loc.id] &&

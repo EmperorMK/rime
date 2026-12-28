@@ -1,9 +1,9 @@
 # Rime Programming Language
 
-> **Status:** Phases 0–8 Complete; **Phase 9 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include` + `cstr` + function pointers + structs by layout, `pub(pkg)`, static/shared libraries, C header generation, cross-compilation matrix, working examples). `build/rime` 994,144 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **256/256 tests passing**.  
+> **Status:** Phases 0–8 Complete; **Phase 9 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include` + `cstr` + function pointers + structs by layout, `pub(pkg)`, static/shared libraries, C header generation, cross-compilation matrix, working examples). `build/rime` 1,729,072 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **256/256 tests passing**.  
 > **Extension:** `.rime` | **CLI:** `rime` | **Compiler Host:** Zero-dependency C++20 (`g++ 14.2.0` bootstrap)
 
-**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture.
+**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend).
 
 ## Build & Test (Phase 8)
 ```bash

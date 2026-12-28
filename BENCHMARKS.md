@@ -449,6 +449,25 @@ instructions (the harness medians for short runs are noisy; the pinned 51-run
 remains slower than the C99 -O3 path because statements still round-trip through
 `%rax`/`%xmm0` and stack slots.
 
+### Native backend: loop-invariant local promotion (2026-12-28)
+
+Change in `compiler/backend/x86_64_backend.cpp` only (native-only heuristic in `FnEmitter::select_promotions()`; the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
+
+- **Depth-based loop invariance:** the promotion scan now records, per local, the deepest natural loop depth of any read and of any write. The existing "a local written once and read once is just a temporary" gate is kept for locals whose read and write sit at the same loop depth, but a local whose every read is in a deeper loop than every write (`max_read_depth > max_write_depth`) is loop-invariant and is now eligible for promotion, in both the integer pass (`%rbx`, `%r12`-`%r15`, caller-saved `%r8`/`%r9`) and the float pass (`%xmm8`-`%xmm15`, plus `%xmm2`-`%xmm7` when safe).
+- **Why not relax the gate wholesale:** an earlier trial that promoted every loop-used 1-read/1-write local also promoted intra-loop temporaries and regressed `mandelbrot` native (13.46 -> 18.46 ms) and `collatz` native (261.82 -> 330.43 ms) with the same 21-run interleaved harness, because the inner loop bodies grew (extra `movsd` copies, extra callee-saved saves). Comparing read and write loop depth separates "reloaded from an outer scope every iteration" from "computed and consumed inside the loop".
+- **Assembly effect vs `9342762`:** only `mandelbrot` changes: 14 diff lines, 1339 -> 1343 lines, frame 416 -> 432 bytes. Its inner-loop invariants `cr` and `ci` move from `-72(%rbp)`/`-96(%rbp)` to `%xmm12`/`%xmm13`, so the hot loop does `movsd %xmm13, %xmm9` / `movsd %xmm12, %xmm8` instead of two stack loads per iteration; the four extra lines are the save/restore of those two registers around the final `printf` (outside all loops). `fib`, `primes`, `collatz` and `match_eval` have 0 diff lines in release assembly.
+- **New tooling:** `benchmarks/compare_native.py OLD_RIME NEW_RIME --runs N` builds each workload with two compiler binaries, checks both outputs, and times them interleaved (round-robin) so drift hits both equally.
+
+Gate: `make -j2` clean with `-Wall -Wextra -Werror`; `make test` -> `=== Summary: 235 passed, 0 failed ===` (this container has no `clang`, so the 21 optional clang strict-C checks are skipped; with clang the suite is 256); 5/5 benchmark outputs identical to the C99 path.
+
+Pinned interleaved trials (`taskset -c 0`, outputs validated every run, old = native at `9342762`, new = native with this change):
+  - Repeated-workload `mandelbrot` (the 512x512 fractal run 40 times per process, 15 paired runs): old median 468.0 ms -> new median 460.3 ms (-1.64%), mean 473.4 -> 467.1 ms (-1.33%), min 454.8 -> 439.7 ms (-3.32%). Confirmation trial (25 paired runs): 473.0 -> 463.8 ms median (-1.93%), mean 487.9 -> 479.8 ms (-1.65%), min 451.1 -> 441.5 ms (-2.13%).
+  - Single `mandelbrot` run, 31 paired runs: 13.41 -> 13.22 ms median (-1.40%), min 11.94 -> 11.32 ms (-5.19%). Earlier 151-run trial: 14.361 -> 14.181 ms median (-1.25%), min 12.193 -> 12.103 ms (-0.74%).
+  - `fib`, `primes`, `collatz`, `match_eval`: 0 diff lines in release assembly, so no codegen change.
+  - Full `benchmarks/bench_vs_c.py --runs 21 --build-runs 7` run saved to `benchmarks/results_rime_vs_c_loop_invariant_2026-12-28.json` and `.txt`.
+
+Honest conclusion: the win is small (about -1.5% to -2% median on the floating-point fractal workload) because the promoted value still needs a register-to-register move instead of a load, but it is repeatable across trials on the only workload whose assembly changed, and the other four workloads are byte-identical in assembly. In the same 21-run harness the native backend remains slower than C on `fib` (1.36x), `mandelbrot` (1.39x) and `match_eval` (1.51x), while the Rime C99 path is 0.97x-1.05x of C.
+
 ### Native backend: loop-depth fall-through block layout (2026-12-27)
 
 Change in `compiler/backend/x86_64_backend.cpp` only (native-only block emission order; the C99 path, shared MIR optimizer and driver-visible MIR are untouched):
