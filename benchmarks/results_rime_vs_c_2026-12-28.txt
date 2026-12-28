@@ -1,0 +1,52 @@
+fib          rime c99 med=    5.05 ms  rime native med=    6.62 ms  c med=    5.31 ms  native/c=  1.25x  match=True  out=2178309
+primes       rime c99 med=    6.94 ms  rime native med=    6.84 ms  c med=    7.17 ms  native/c=  0.95x  match=True  out=9592
+collatz      rime c99 med=  299.65 ms  rime native med=  261.82 ms  c med=  270.37 ms  native/c=  0.97x  match=True  out=837799
+524
+mandelbrot   rime c99 med=    9.97 ms  rime native med=   13.46 ms  c med=    9.50 ms  native/c=  1.42x  match=True  out=25399
+match_eval   rime c99 med=    0.87 ms  rime native med=    1.20 ms  c med=    0.81 ms  native/c=  1.48x  match=True  out=1000004
+
+## Environment
+
+- date: 2026-12-28 20:02:55 UTC
+- os: Debian GNU/Linux 13 (trixie)
+- kernel: 6.12.12+bpo-cloud-amd64
+- arch: x86_64
+- cpu: AMD EPYC 9655P 96-Core Processor
+- ncpu: 48
+- gcc: gcc (Debian 14.2.0-19) 14.2.0
+- rime: rime 0.8.0-alpha (Phase 8 modules + C ABI interop + tooling + MIR + ISO C99)
+- python: 3.13.5
+- cpu_limit: 200000 100000
+- mem_limit: 999997440
+
+## Runtime (ms, gcc -O3 for Rime C99 backend and C; native x86-64 backend)
+
+| workload | Rime C99 median | Rime native median | C median | Rime C99/C | Rime native/C | output match |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| fib | 5.05 | 6.62 | 5.31 | 0.95x | 1.25x | True |
+| primes | 6.94 | 6.84 | 7.17 | 0.97x | 0.95x | True |
+| collatz | 299.65 | 261.82 | 270.37 | 1.11x | 0.97x | True |
+| mandelbrot | 9.97 | 13.46 | 9.50 | 1.05x | 1.42x | True |
+| match_eval | 0.87 | 1.20 | 0.81 | 1.08x | 1.48x | True |
+
+## Runtime min (ms)
+
+| workload | Rime C99 min | Rime native min | C min |
+| :--- | ---: | ---: | ---: |
+| fib | 3.50 | 5.17 | 4.18 |
+| primes | 6.21 | 6.17 | 6.29 |
+| collatz | 242.13 | 211.05 | 247.33 |
+| mandelbrot | 8.23 | 11.58 | 8.68 |
+| match_eval | 0.52 | 0.69 | 0.48 |
+
+## Build time (ms, median of 7)
+
+| workload | Rime C99 cold | Rime C99 warm/cached | Rime native cold | Rime native warm/cached | C (gcc -O3) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| fib | 97.4 | 2.9 | 33.2 | 2.6 | 80.5 |
+| primes | 63.0 | 3.0 | 33.1 | 5.5 | 50.8 |
+| collatz | 70.3 | 3.7 | 39.6 | 3.4 | 54.5 |
+| mandelbrot | 59.9 | 3.6 | 31.0 | 2.5 | 47.9 |
+| match_eval | 58.8 | 1.9 | 34.8 | 3.3 | 45.3 |
+
+saved /tmp/rime_vs_c_results.json
