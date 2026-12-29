@@ -3,7 +3,7 @@
 > **Language Name:** **Rime**  
 > **File Extension:** `.rime`  
 > **Status:** Phase 1 Specification — Complete Draft (Implementation begins Phase 2)  
-> **Version:** 0.1.0-draft  
+> **Version:** 0.1.0-stable  
 > **Compiler Host:** Zero-dependency C++20 (`g++ 12.2.0` bootstrap)  
 > **Note:** Features described here are **specified**, not yet implemented. Implementation status is tracked honestly in `ROADMAP.md`.
 

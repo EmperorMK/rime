@@ -184,7 +184,7 @@ bool shared_cache_store(const std::string& dir, const std::string& hash,
 }
 
 void print_usage() {
-    std::cerr << "rime 0.8.0-alpha (Phase 8 modules + C ABI interop + tooling + MIR + ISO C99)\n"
+    std::cerr << "rime 0.1.0-stable (Phase 8 modules + C ABI interop + tooling + MIR + ISO C99)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
               << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--stats] [--legacy-c99] [--native]\n"

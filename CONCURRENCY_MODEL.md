@@ -1,6 +1,6 @@
 # Rime Concurrency Model Specification (Phase 1 Draft)
 
-> **Language:** Rime (`0.1.0-draft`)  
+> **Language:** Rime (`0.1.0-stable`)  
 > **Status:** Phase 1 Specification — Draft (Implementation begins Phase 6)
 
 ---

@@ -1,6 +1,6 @@
 # Rime Memory Model & Formal Safety Rules (Phase 1 Draft)
 
-> **Language:** Rime (`0.1.0-draft`)  
+> **Language:** Rime (`0.1.0-stable`)  
 > **Status:** Phase 1 Specification — Complete Draft (Implementation begins Phase 4)  
 > **Core Guarantee:** Compile-time memory safety and data-race freedom in safe Rime, with **zero mandatory garbage collector** and **zero silent per-dereference runtime checks**.
 

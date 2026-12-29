@@ -1,6 +1,6 @@
 # Rime Syntax Proposal (Phase 1 Draft)
 
-> **Language:** Rime (`0.1.0-draft`)  
+> **Language:** Rime (`0.1.0-stable`)  
 > **Status:** Experimental Syntax Under Evaluation (`examples/*.rime`)  
 > **Design Goals:** Readable, low visual noise, LL(1)/Pratt-friendly for ultra-fast parsing, distinct identity (not Rust with renamed keywords).
 
