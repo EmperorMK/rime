@@ -58,7 +58,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - Runtime is parity with Rust on 4 of 5 workloads and a clear loss on `collatz` (Rime and gcc-compiled C are ~2x slower than LLVM-backed Rust/Zig; this is inherited gcc codegen).
 - The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
 - Fresh 21-run Rime vs `gcc -O3` C (2026-12-28): the C99 path is within ±11% of C (`fib` 0.98x, `primes` 0.97x, `collatz` 1.02x, `mandelbrot` 1.04x, `match_eval` 1.05x); the native x86-64 backend is faster on `collatz` (0.89x) and `primes` (0.97x) but slower on `fib` (1.36x), `mandelbrot` (1.39x) and `match_eval` (1.51x).
-- **Current limits (alpha, `rime 0.8.0-alpha`):** no package registry or remote dependency resolution, a flat module namespace, `Map`, networking and TLS on the C99 path only, a native backend that covers a subset and falls back to C99, and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
+- **Current limits (alpha, `rime 0.8.0-alpha`):** no package registry or remote dependency resolution, a flat module namespace, aggregate concurrency payload shapes still declined by the native backend (which falls back to C99 for those), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
 - **Tests:** `make test` reports 256/256 when `clang` is present; in a container without `clang` it reports 235 passed, 0 failed (21 optional clang strict-C checks are skipped).
 
 ## Phase Status

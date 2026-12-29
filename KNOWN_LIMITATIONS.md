@@ -14,16 +14,13 @@ Nothing here is claimed as implemented elsewhere.
   `stdlib/` are resolved; there is no remote dependency resolution.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
-  `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), implemented on the C99
-  backend, plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
-  and aborts with `panic: index out of bounds` on OOB). The native x86-64
-  backend supports Vec core plus `.get`/`.pop` for
-  scalar element types; it declines `.set` and Slice operations, where
-  `rime build`/`run` fall back to C99. `Map<K, V>` exists as a handle
+  `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
+  and aborts with `panic: index out of bounds` on OOB). Both the C99 and native
+  x86-64 backends support the Vec core, `.set`, Slice operations, and `Args`
+  indexing. `Map<K, V>` exists as a handle
   (`map<K, V>(cap)`, `.len()`, `.is_empty()`, `.insert(k, v)`, `.get(k)`,
-  `.contains(k)`, `.remove(k)`, `.clear()`) on the C99 backend only, with keys
-  hashed as raw bytes and `str` keys hashed by content; the native backend
-  declines it and falls back to C99. Element destructors are not run when a
+  `.contains(k)`, `.remove(k)`, `.clear()`), on both backends, with keys
+  hashed as raw bytes and `str` keys hashed by content. Element destructors are not run when a
   container is freed or cleared, so storing managing handles (`String`, `File`,
   nested containers) leaks. Slices are non-owning views and are invalidated by
   any Vec growth; there is no borrow checker tying a Slice's lifetime to its
@@ -48,17 +45,17 @@ Nothing here is claimed as implemented elsewhere.
   `.recv(max) -> str?` (runtime buffer, valid until the next receive), and
   `.close()`. `tcp_listen(host, port)` returns a `TcpListener` with
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
-  and `.close()`. Handles are auto-closed at scope exit. Implemented on the C99
-  backend only; the native backend declines it and falls back to C99. There is
+  and `.close()`. Handles are auto-closed at scope exit. Implemented on both
+  the C99 and native x86-64 backends. There is
   no UDP, and no HTTP server (client helpers live in `std.http`).
-- **TLS client is C99 only and minimal:** `tls_connect(host, port)` and
+- **TLS client is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
   valid until the next receive), and `.close()`. Certificate verification is
   ON by default (`SSL_VERIFY_PEER` plus hostname checking against the system
   trust store); `tls_connect_insecure` disables it for self-signed test
-  servers only and is unsafe for production. The native backend declines TLS
-  and falls back to C99, and there is no TLS server side.
+  servers only and is unsafe for production. Implemented on both the C99 and
+  native x86-64 backends, and there is no TLS server side.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI:** `extern "C"` supports scalar types, `str`
@@ -106,7 +103,10 @@ Nothing here is claimed as implemented elsewhere.
 ## Native x86-64 backend (Phase 9)
 
 The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
-`compiler/backend/x86_64_backend.cpp`) covers a growing subset of the C backend:
+`compiler/backend/x86_64_backend.cpp`) covers the C backend's language and
+runtime surface, including dynamic containers (`Vec`, `Slice`, `String`,
+`Map`, `Args`), TCP and TLS, and `cstr`/function-pointer constants and C ABI
+aggregates:
 
 - Supported: integer types, `bool`, `char`, `unit`; `str` values (locals,
   constants, copying, parameters, returns, arguments, printing and `==`/`!=`
@@ -172,9 +172,9 @@ The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
   `channel_atomic`, `scope_spawn`, floats, `str` values/equality/calls, stack
   arguments, struct arguments and returns, large aggregate arguments and
   returns, `inout`, float and str aggregate fields, plus driver-level checks
-  for `rime run --native` and `rime build --native`). All 14
-  `tests/integration/*.rime` programs match the C backend through both
-  `--emit-asm` and `rime run --native`.
+  for `rime run --native` and `rime build --native`). All 44
+  `tests/integration/*.rime` programs compile natively with zero declines and
+  match the C backend through both `--emit-asm` and `rime run --native`.
 
 ## Platform and environment
 
