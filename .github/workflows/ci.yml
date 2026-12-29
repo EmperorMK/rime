@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates g++ make clang libssl-dev python3
+      - uses: actions/checkout@v4
+      - name: Build compiler
+        run: make -j2
+      - name: Run full test suite
+        run: make test
+      - name: Native coverage and C99 parity sweep
+        run: bash tests/native_sweep.sh
