@@ -6,7 +6,9 @@
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 1,820,520 bytes, zero warnings; **259/259 tests passing** with clang, 238/238 without. Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 1,847,632 bytes, zero warnings; **259/259 tests passing** with clang, 238/238 without. Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+>
+> **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums on [`releases`](https://github.com/EmperorMK/rime/releases).
 
 ## How the compiler works
 
@@ -93,21 +95,6 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - Fresh 9-run interleaved Rime vs `gcc -O3` C harness (2026-12-29, outputs match on all five): the C99 path tracks C on the larger workloads (`fib` 0.94x, `primes` 1.13x, `collatz` 1.01x, `mandelbrot` 1.00x) and is 0.59x on the sub-2 ms `match_eval`; the native x86-64 backend is faster on `collatz` (0.89x), `match_eval` (0.83x) and `primes` (0.95x), near parity on `fib` (1.04x), and slower on `mandelbrot` (1.51x).
 - **Current limits (`rime 0.1.0-stable`):** no package registry or remote dependency resolution, a flat module namespace, no known valid construct declined by the native backend (declines still fall back to C99), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
 - **Tests:** `make test` reports 259/259 when `clang` is present; in a container without `clang` it reports 238 passed, 0 failed (21 optional clang strict-C checks are skipped).
-
-## Phase Status
-
-| Phase | Scope | Status |
-| :--- | :--- | :--- |
-| 0 | Environment Audit, Research & Architecture | **Done** |
-| 1 | Language, Type, Memory, Concurrency & Syntax Specs + 6 Examples | **Done** |
-| 2 | Compiler Foundation (C++20 `rime` + C99 Bootstrap) | **Done** |
-| 3 | Type System, ADTs, Exhaustive `match`, Generics, Traits, `T?`/`Result`+`?`, `comptime` (32/32 Tests) | **Done** |
-| 4 | Ownership, Move, Borrow, Region, Effect & `unsafe` Safety (49/49 Tests) | **Done** |
-| 5 | Flat-Arena MIR, Verifier, Optimizer & `MirBackend` (55/55 Tests) | **Done** |
-| 6 | Structured Concurrency, Channels, Atomics & Static Data-Race Safety (66/66 Tests) | **Done** |
-| 7 | Tooling (`init`, `rime.toml` Build Cache, `fmt`, `lint`, `doc`, `test`, `lsp`) (75/75 Tests) | **Done** |
-| 8 | Standard Library & C ABI Interop (modules, `core`/`alloc`/`std`, `extern "C"`, C headers, static/shared libs, examples) | **In Progress** |
-| 9 | Performance & Production Readiness (benchmarks, memory/size audit, security audit, cross-platform tests) | **In Progress** |
 
 ## Key Documents
 - **Core specs:** [`LANGUAGE_SPEC.md`](./LANGUAGE_SPEC.md), [`TYPE_SYSTEM.md`](./TYPE_SYSTEM.md), [`MEMORY_MODEL.md`](./MEMORY_MODEL.md), [`CONCURRENCY_MODEL.md`](./CONCURRENCY_MODEL.md)
