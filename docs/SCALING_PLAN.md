@@ -62,6 +62,9 @@ Ordered by leverage (programs unlocked per fix):
 
 ### Priority 2 — after 44/44
 
+Status (2026-12-29): completed. The fresh 9-run harness is recorded in
+`BENCHMARKS.md` (raw JSON: `benchmarks/results_rime_vs_c_2026-12-29.json`).
+
 - Re-run the full Rime-vs-C benchmark harness and update BENCHMARKS.md and
   the README binary-size/backend-coverage claims (honesty protocol: include
   any regressions).

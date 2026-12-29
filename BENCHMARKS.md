@@ -196,8 +196,8 @@ slower. It therefore stays opt-in. A real win needs in-process code generation
 
 `rime build`/`rime run --native` emits x86-64 assembly from MIR and invokes the
 C compiler only to assemble and link the `.s` file (no C compilation step).
-Differential output against the C backend matches on all 14
-`tests/integration/*.rime` programs.
+Differential output against the C backend matches on all 44
+`tests/integration/*.rime` programs (current coverage, verified 2026-12-29).
 
 Measured on this container (Debian 13, 2-CPU cgroup, AMD EPYC 9655P, gcc
 14.2.0; 7 runs, median and min, wall clock, indicative only):
@@ -217,6 +217,52 @@ The native backend is correctness-first stack-slot codegen (no register
 allocator), so its generated code is slower at runtime than gcc -O3 output
 (see the `--native` runtime tables below); the C backend remains the
 runtime-performance default.
+
+### Full Rime-vs-C benchmark re-run (2026-12-29)
+
+Re-run after the native robustness pass with
+`python3 benchmarks/bench_vs_c.py --runs 9 --build-runs 5 --json benchmarks/results_rime_vs_c_2026-12-29.json`:
+
+Environment: Debian GNU/Linux 13 (trixie), kernel 6.12.12+bpo-cloud-amd64,
+x86_64, AMD EPYC 9655P 96-Core Processor (cgroup CPU limit `200000 100000`,
+memory limit 999,997,440 bytes), gcc 14.2.0-19, Rime `rime 0.8.0-alpha`,
+Python 3.13.5, virtualized container (not bare-metal), 2026-12-29 11:21:18 UTC.
+
+Runtime (ms, median of 9 interleaved runs; gcc -O3 for the Rime C99 backend and
+C; native x86-64 backend):
+
+| workload | Rime C99 median | Rime native median | C median | Rime C99/C | Rime native/C | output match |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| fib | 5.96 | 6.64 | 6.36 | 0.94x | 1.04x | True |
+| primes | 9.41 | 7.97 | 8.35 | 1.13x | 0.95x | True |
+| collatz | 298.07 | 261.80 | 294.88 | 1.01x | 0.89x | True |
+| mandelbrot | 10.80 | 16.32 | 10.79 | 1.00x | 1.51x | True |
+| match_eval | 1.02 | 1.42 | 1.72 | 0.59x | 0.83x | True |
+
+Runtime min (ms):
+
+| workload | Rime C99 min | Rime native min | C min |
+| :--- | ---: | ---: | ---: |
+| fib | 4.77 | 5.85 | 5.14 |
+| primes | 7.36 | 7.26 | 7.55 |
+| collatz | 256.24 | 235.56 | 281.64 |
+| mandelbrot | 9.90 | 13.38 | 9.36 |
+| match_eval | 0.75 | 0.77 | 0.72 |
+
+Build time (ms, median of 5):
+
+| workload | Rime C99 cold | Rime C99 warm/cached | Rime native cold | Rime native warm/cached | C (gcc -O3) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| fib | 97.5 | 3.5 | 54.7 | 3.9 | 103.4 |
+| primes | 69.2 | 3.8 | 47.8 | 3.2 | 58.3 |
+| collatz | 72.2 | 5.6 | 56.7 | 5.0 | 58.4 |
+| mandelbrot | 67.8 | 3.5 | 48.5 | 4.3 | 53.7 |
+| match_eval | 65.8 | 3.3 | 42.1 | 3.5 | 52.3 |
+
+Honest conclusion: all five outputs match C for both Rime backends. The native
+backend is faster on `collatz` (0.89x), `match_eval` (0.83x) and `primes`
+(0.95x), near parity on `fib` (1.04x), and slower on `mandelbrot` (1.51x).
+The sub-2 ms `match_eval` and `fib` medians are noisy.
 
 ### Five benchmark workloads: `--native` vs C99 path (2026-12-22)
 
@@ -369,7 +415,8 @@ stack slots and every statement still round-trips through `%xmm0`/`%rax`.
 
 The compiler itself also builds cleanly with clang++ 19.1.7 under
 `-std=c++20 -Wall -Wextra -Werror -O2`, and the clang++-built compiler produces
-the same output as the g++-built compiler on all 14 integration programs.
+the same output as the g++-built compiler on all 14 integration programs (the
+suite has since grown to 44, all native-clean).
 
 ### Native backend: enum tag immediates, 32-bit forwarding, dead stack stores, promotion refinement, enum aliases and branch folding (2026-12-24)
 
