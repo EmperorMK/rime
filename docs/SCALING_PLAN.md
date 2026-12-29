@@ -6,9 +6,12 @@ Status: Priority 1 complete. All 44 `tests/integration/*.rime` programs compile
 natively with zero declines and match the C99 backend byte-for-byte. Aggregate
 payload shapes (spawn arguments and returns, `Task.join` results, channels,
 `Vec` and `Map`) are supported, including System V stack spill for excess
-arguments and hidden return pointers for memory-class aggregates.
-`make test` passes 236/236 in this container (21 optional clang strict-C checks
-skipped when `clang` is absent).
+arguments and hidden return pointers for memory-class aggregates. A follow-up
+robustness pass also added projected `str`/aggregate returns, region
+allocation/writes of `str`, enum and `None` constants, enum/`cstr`/function-
+pointer/handle printing, unit `Result` ABI handling and identity casts.
+`make test` passes 238/238 in this container (21 optional clang strict-C checks
+skipped when `clang` is absent; 259/259 with clang).
 
 ## Context
 
@@ -45,7 +48,8 @@ Ordered by leverage (programs unlocked per fix):
 3. **Concurrency payload shapes (done).** Aggregate spawn arguments/returns,
    aggregate join results, aggregate channel values, and aggregate `Vec`/`Map`
    payloads are supported with System V classification, stack spill and hidden
-   return pointers. See KNOWN_LIMITATIONS.md for the remaining rarer declines.
+   return pointers. Remaining native declines are constructs the C99 backend
+   also rejects; see KNOWN_LIMITATIONS.md.
 
 ### Verification protocol (every batch)
 

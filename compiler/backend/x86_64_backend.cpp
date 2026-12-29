@@ -2604,7 +2604,7 @@ bool collect_leaf_classes_abi(const SemanticInfo& sem, Layouts& layouts, TypeId 
             if (!en.has_payload) return true;
             int uoff = static_cast<int>(layouts.enum_payload_offset(t, ""));
             for (const auto& v : en.variants) {
-                if (v.payload_type == kInvalidId) continue;
+                if (v.payload_type == kInvalidId || v.payload_type == sem.unit_type()) continue;
                 if (!collect_leaf_classes_abi(sem, layouts, v.payload_type, base + uoff,
                                                has_int, has_sse, depth + 1))
                     return false;
@@ -2622,9 +2622,13 @@ bool collect_leaf_classes_abi(const SemanticInfo& sem, Layouts& layouts, TypeId 
         case TypeKind::Result: {
             if (!mark_int(base)) return false;
             int doff = base + static_cast<int>(layouts.result_data_offset(t));
-            if (!collect_leaf_classes_abi(sem, layouts, ti.elem_type, doff, has_int, has_sse, depth + 1))
+            if (ti.elem_type != sem.unit_type() &&
+                !collect_leaf_classes_abi(sem, layouts, ti.elem_type, doff, has_int, has_sse, depth + 1))
                 return false;
-            return collect_leaf_classes_abi(sem, layouts, ti.err_type, doff, has_int, has_sse, depth + 1);
+            if (ti.err_type != sem.unit_type() &&
+                !collect_leaf_classes_abi(sem, layouts, ti.err_type, doff, has_int, has_sse, depth + 1))
+                return false;
+            return true;
         }
         default:
             return false;
@@ -4294,6 +4298,20 @@ private:
                     : static_cast<int>(layouts_.of(st.rhs.b.type_id).size);
                 if (is_aggregate_kind(vk)) {
                     if (!load_pointer_reg(st.rhs.a, "%r11")) return false;
+                    if (st.rhs.b.kind == MirOperandKind::Const) {
+                        const MirConst& c = st.rhs.b.constant;
+                        if (c.kind == MirConstKind::OptionNone) {
+                            zero_range(0, size, true);
+                            return true;
+                        }
+                        if (c.kind == MirConstKind::EnumUnitTag) {
+                            zero_range(0, size, true);
+                            text_ << "    movl $" << sem_.enums[c.enum_idx].variants[c.variant_idx].tag
+                                  << ", 0(%r11)\n";
+                            return true;
+                        }
+                        return fail("native backend: unsupported region write operand");
+                    }
                     if (!emit_addr_of_reg(st.rhs.b.place, "%r10")) return false;
                     int i = 0;
                     for (; i + 8 <= size; i += 8) {
@@ -4755,7 +4773,9 @@ private:
             case MirRvalueKind::RegionAlloc: {
                 const TypeKind ek = kind(rv.a.type_id);
                 const int size = static_cast<int>(layouts_.of(rv.a.type_id).size);
-                const int dst_off = scratch_ + 8;
+                // The operand staging area can hold a 16-byte str (pointer plus
+                // length), so keep the allocated result pointer clear of it.
+                const int dst_off = scratch_ + 16;
                 if (size > 0 && !is_aggregate_kind(ek)) {
                     if (!eval_operand(rv.a)) return false;
                     store_value_at(scratch_, false, ek);
@@ -4765,12 +4785,26 @@ private:
                 text_ << "    call .Lrime_arena_alloc\n";
                 text_ << "    movq %rax, " << mem(dst_off) << "\n";
                 if (size > 0) {
-                    text_ << "    movq %rax, %rdi\n";
                     if (is_aggregate_kind(ek)) {
-                        if (rv.a.kind != MirOperandKind::Copy && rv.a.kind != MirOperandKind::Move)
+                        if (rv.a.kind == MirOperandKind::Copy || rv.a.kind == MirOperandKind::Move) {
+                            text_ << "    movq %rax, %rdi\n";
+                            if (!emit_addr_of_reg(rv.a.place, "%rsi")) return false;
+                        } else if (rv.a.kind == MirOperandKind::Const &&
+                                   (rv.a.constant.kind == MirConstKind::OptionNone ||
+                                    rv.a.constant.kind == MirConstKind::EnumUnitTag)) {
+                            text_ << "    movq %rax, %r11\n";
+                            zero_range(0, size, true);
+                            if (rv.a.constant.kind == MirConstKind::EnumUnitTag)
+                                text_ << "    movl $" << sem_.enums[rv.a.constant.enum_idx]
+                                              .variants[rv.a.constant.variant_idx].tag
+                                     << ", 0(%r11)\n";
+                            text_ << "    movq " << mem(dst_off) << ", %rax\n";
+                            return true;
+                        } else {
                             return fail("native backend: unsupported region alloc operand");
-                        if (!emit_addr_of_reg(rv.a.place, "%rsi")) return false;
+                        }
                     } else {
+                        text_ << "    movq %rax, %rdi\n";
                         text_ << "    leaq " << mem(scratch_) << ", %rsi\n";
                     }
                     text_ << "    movq $" << size << ", %rdx\n";
@@ -5279,9 +5313,20 @@ private:
                 text_ << "    leaq " << lbl << "(%rip), %rax\n";
                 return true;
             }
-            case MirConstKind::FnAddr:
-                text_ << "    leaq " << c.text << "(%rip), %rax\n";
+            case MirConstKind::FnAddr: {
+                bool is_extern = false;
+                for (const auto& f : sem_.functions) {
+                    if (f.c_name == c.text) {
+                        is_extern = f.is_extern;
+                        break;
+                    }
+                }
+                if (is_extern)
+                    text_ << "    movq " << c.text << "@GOTPCREL(%rip), %rax\n";
+                else
+                    text_ << "    leaq " << c.text << "(%rip), %rax\n";
                 return true;
+            }
             default:
                 return fail("native backend: unsupported constant");
         }
@@ -5828,6 +5873,7 @@ private:
     }
 
     bool emit_cast(TypeKind from, TypeKind target) {
+        if (from == target && !is_integer(from) && from != TypeKind::Unit) return true;
         if (target == TypeKind::F32) {
             if (from == TypeKind::F32) return true;
             if (from == TypeKind::F64) { text_ << "    cvtsd2ss %xmm0, %xmm0\n"; return true; }
@@ -5900,8 +5946,20 @@ private:
             text_ << "    xorl %eax, %eax\n    call printf@PLT\n";
             return true;
         }
-        if (!is_integer(k)) return fail("native backend: unsupported print type");
-        const bool sgn = is_signed(k);
+        if (k == TypeKind::CStr) {
+            const std::string l_nonnull = ".Lcstr_nn" + std::to_string(local_label_++);
+            text_ << "    movq %rax, %rsi\n";
+            text_ << "    testq %rax, %rax\n";
+            text_ << "    jne " << l_nonnull << "\n";
+            text_ << "    leaq .Lnull(%rip), %rsi\n";
+            text_ << l_nonnull << ":\n";
+            text_ << "    leaq " << (st.newline ? ".Lfmt_s_nl" : ".Lfmt_s") << "(%rip), %rdi\n";
+            text_ << "    xorl %eax, %eax\n    call printf@PLT\n";
+            return true;
+        }
+        if (!is_integer(k) && k != TypeKind::Enum && !is_pointer_local_kind(k))
+            return fail("native backend: unsupported print type");
+        const bool sgn = !is_integer(k) || is_signed(k);
         text_ << "    movq %rax, %rsi\n";
         if (sgn) text_ << "    leaq " << (st.newline ? ".Lfmt_i64_nl" : ".Lfmt_i64") << "(%rip), %rdi\n";
         else text_ << "    leaq " << (st.newline ? ".Lfmt_u64_nl" : ".Lfmt_u64") << "(%rip), %rdi\n";
@@ -5929,10 +5987,11 @@ private:
                             std::string lbl = str_label_for(t.ret_val.constant.text);
                             text_ << "    leaq " << lbl << "(%rip), %rax\n";
                             text_ << "    movq $" << lbl << "_len, %rdx\n";
-                        } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) && t.ret_val.place.proj.empty()) {
-                            LocalId lid = t.ret_val.place.local;
-                            text_ << "    movq " << mem(slot_[lid]) << ", %rax\n";
-                            text_ << "    movq " << mem(slot_[lid] + 8) << ", %rdx\n";
+                        } else if (t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) {
+                            int off = 0; TypeId pt = 0; bool via_ptr = false;
+                            if (!resolve_place(t.ret_val.place, off, pt, via_ptr)) return false;
+                            text_ << "    movq " << mem_at(off, via_ptr) << ", %rax\n";
+                            text_ << "    movq " << mem_at(off + 8, via_ptr) << ", %rdx\n";
                         } else {
                             return fail("native backend: unsupported str return value");
                         }
@@ -5944,9 +6003,9 @@ private:
                             if (!is_memory_aggregate(rt))
                                 return fail("native backend: unsupported aggregate return value");
                             const int size = static_cast<int>(layouts_.of(rt).size);
-                            text_ << "    movq " << mem(sret_slot_) << ", %r11\n";
                             if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
                                 t.ret_val.place.proj.empty()) {
+                                text_ << "    movq " << mem(sret_slot_) << ", %r11\n";
                                 LocalId lid = t.ret_val.place.local;
                                 for (int i = 0; i + 8 <= size; i += 8) {
                                     text_ << "    movq " << mem(slot_[lid] + i) << ", %rax\n";
@@ -5956,9 +6015,24 @@ private:
                                     text_ << "    movb " << mem(slot_[lid] + i) << ", %al\n";
                                     text_ << "    movb %al, " << i << "(%r11)\n";
                                 }
+                            } else if (t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) {
+                                // Source place may involve projections or a deref (%r11).
+                                // Keep the sret pointer in %r10 so %r11 stays the source base.
+                                int off = 0; TypeId pt = 0; bool via_ptr = false;
+                                if (!resolve_place(t.ret_val.place, off, pt, via_ptr)) return false;
+                                text_ << "    movq " << mem(sret_slot_) << ", %r10\n";
+                                for (int i = 0; i + 8 <= size; i += 8) {
+                                    text_ << "    movq " << mem_at(off + i, via_ptr) << ", %rax\n";
+                                    text_ << "    movq %rax, " << i << "(%r10)\n";
+                                }
+                                for (int i = (size / 8) * 8; i < size; ++i) {
+                                    text_ << "    movb " << mem_at(off + i, via_ptr) << ", %al\n";
+                                    text_ << "    movb %al, " << i << "(%r10)\n";
+                                }
                             } else if (t.ret_val.kind == MirOperandKind::Const &&
                                        (t.ret_val.constant.kind == MirConstKind::OptionNone ||
                                         t.ret_val.constant.kind == MirConstKind::EnumUnitTag)) {
+                                text_ << "    movq " << mem(sret_slot_) << ", %r11\n";
                                 for (int i = 0; i + 8 <= size; i += 8)
                                     text_ << "    movq $0, " << i << "(%r11)\n";
                                 for (int i = (size / 8) * 8; i < size; ++i)
@@ -5987,15 +6061,15 @@ private:
                                 text_ << "    xorpd %xmm0, %xmm0\n";
                                 text_ << "    xorpd %xmm1, %xmm1\n";
                                 if (tag != 0) text_ << "    movq $" << tag << ", %rax\n";
-                            } else if ((t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) &&
-                                       t.ret_val.place.proj.empty()) {
-                                LocalId lid = t.ret_val.place.local;
+                            } else if (t.ret_val.kind == MirOperandKind::Copy || t.ret_val.kind == MirOperandKind::Move) {
+                                int off = 0; TypeId pt = 0; bool via_ptr = false;
+                                if (!resolve_place(t.ret_val.place, off, pt, via_ptr)) return false;
                                 for (const AbiPart& part : parts) {
                                     if (part.sse) {
-                                        text_ << "    movsd " << mem(slot_[lid] + part.offset) << ", %xmm" << sse_idx << "\n";
+                                        text_ << "    movsd " << mem_at(off + part.offset, via_ptr) << ", %xmm" << sse_idx << "\n";
                                         ++sse_idx;
                                     } else {
-                                        text_ << "    movq " << mem(slot_[lid] + part.offset) << ", "
+                                        text_ << "    movq " << mem_at(off + part.offset, via_ptr) << ", "
                                               << (int_idx == 0 ? "%rax" : "%rdx") << "\n";
                                         ++int_idx;
                                     }
@@ -11507,6 +11581,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << ".Lfmt_g_nl: .string \"%g\\n\"\n";
     text << ".Ltrue: .string \"true\"\n";
     text << ".Lfalse: .string \"false\"\n";
+    text << ".Lnull: .string \"(null)\"\n";
     text << rodata.str();
     text << "    .section .note.GNU-stack,\"\",@progbits\n";
 

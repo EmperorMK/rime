@@ -112,14 +112,16 @@ aggregates:
   constants, copying, parameters, returns, arguments, printing and `==`/`!=`
   equality via `memcmp`); floats (`f32`/`f64`) for constants, arithmetic,
   comparisons, unary negation, casts, parameters, returns, calls and printing;
-  arithmetic/bitwise/comparison operators, casts, compound assignment,
+  arithmetic/bitwise/comparison operators, casts (including same-type casts on
+  handles, `str`, `cstr` and function pointers), compound assignment,
   `println`, control flow, direct and `extern "C"` calls (SysV register and
   stack arguments: six integer/str register slots, eight float register slots,
   overflow on the stack), and a `main` wrapper.
 - Local aggregates: structs, enums, `Option` and `Result` with the same layout
   as the C backend, field/Option/Result/enum-payload projections, literals,
   enum tags, Option/Result constructors and checks, byte-exact aggregate
-  copies between locals, width-correct field loads/stores, and by-value
+  copies between locals, width-correct field loads/stores, projected `str` and
+  aggregate returns, unit-payload `Result` arguments and returns, and by-value
   aggregate arguments and returns classified per System V (aggregates up to
   16 bytes in INTEGER/SSE registers, larger ones on the stack with a hidden
   return pointer), and `inout` parameters (passed as a pointer in one integer
@@ -127,7 +129,8 @@ aggregates:
 - Regions: `region r { ... }` arenas with the C backend's chunk layout
   (`{void* head}`, 4096-byte minimum chunks, 16-byte alignment, native
   `.Lrime_arena_alloc`/`.Lrime_arena_free` assembly), `Ref<r, T>`
-  locals/parameters, `r.alloc`, `p.read()`/`p.write()`, and `Drop` calls.
+  locals/parameters, `r.alloc` (including `str`, enum constants and `None`),
+  `p.read()`/`p.write()` (including enum and `None` constants), and `Drop` calls.
 - Concurrency: `scope` values (`rime_scope`, 32 bytes), tasks, `Task.join`,
   bounded MPMC channels (`Channel<T>` with the C backend's 192-byte layout:
   ring buffer, `pthread_mutex_t` + two condition variables), `AtomicI64`
@@ -144,15 +147,17 @@ aggregates:
   `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). Remaining native gaps include `str` return
-  values coming from place projections (for example returning a struct field)
-  and some nested/projected aggregate destinations.
-- Nested aggregate values: struct literals with aggregate fields, enum payloads,
-  `Option`/`Result` constructors with aggregate values, aggregate call
-  arguments coming from place projections (e.g. `ref.read().field`), and
-  printing arbitrary `str` operands (fields, projections, constants) are
-  supported. All six working examples in `examples/` match the C backend through
-  the native path.
+  `--emit-asm` reports the error). All 44 integration programs compile natively
+  with zero declines; known remaining declines are constructs the C99 backend
+  also rejects (for example printing aggregates or `unit`, ordering `str`
+  values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
+- Nested and projected aggregate values: struct literals with aggregate fields,
+  enum payloads, `Option`/`Result` constructors with aggregate values,
+  aggregate call arguments coming from place projections (e.g.
+  `ref.read().field`), projected `str` and aggregate returns (e.g. returning a
+  struct field), and printing `str`, enum tags, `cstr`, function pointers and
+  pointer-like handles are supported. All six working examples in `examples/`
+  match the C backend through the native path.
 - Driver integration: `rime build`/`rime run --native` emits x86-64 assembly and
   invokes the C compiler only as assembler/linker (no C compilation step).
   When the native backend declines a construct in `--native` build/run mode it
@@ -177,8 +182,10 @@ aggregates:
   `channel_atomic`, `scope_spawn`, floats, `str` values/equality/calls, stack
   arguments, struct arguments and returns, large aggregate arguments and
   returns, aggregate spawn/join/channel/vec/map payloads, `inout`, float and
-  str aggregate fields, plus driver-level checks for `rime run --native` and
-  `rime build --native`). All 44
+  str aggregate fields, projected returns, region constant allocation/write,
+  enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
+  casts, plus driver-level checks for `rime run --native` and `rime build
+  --native`). All 44
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 

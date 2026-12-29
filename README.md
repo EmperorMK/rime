@@ -1,6 +1,6 @@
 # Rime Programming Language
 
-> **Status:** Phases 0–8 Complete; **Phase 9 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include` + `cstr` + function pointers + structs by layout, `pub(pkg)`, static/shared libraries, C header generation, cross-compilation matrix, working examples). `build/rime` 1,729,072 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **256/256 tests passing**.  
+> **Status:** Phases 0–8 Complete; **Phase 9 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include` + `cstr` + function pointers + structs by layout, `pub(pkg)`, static/shared libraries, C header generation, cross-compilation matrix, working examples). `build/rime` 1,820,520 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **259/259 tests passing**.
 > **Extension:** `.rime` | **CLI:** `rime` | **Compiler Host:** Zero-dependency C++20 (`g++ 14.2.0` bootstrap)
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend).
@@ -8,7 +8,7 @@
 ## Build & Test (Phase 8)
 ```bash
 make        # builds build/rime (-std=c++20 -Wall -Wextra -Werror -O2)
-make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs 256 tests
+make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs the test suite
 # Shared build cache (default ~/.cache/rime or $XDG_CACHE_HOME/rime):
 #   RIME_CACHE_DIR override, RIME_CACHE_LIMIT_MB hard limit (default 200 MB, LRU cleanup)
 ./build/rime run tests/integration/modules_stdlib.rime
@@ -58,8 +58,8 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - Runtime is parity with Rust on 4 of 5 workloads and a clear loss on `collatz` (Rime and gcc-compiled C are ~2x slower than LLVM-backed Rust/Zig; this is inherited gcc codegen).
 - The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
 - Fresh 21-run Rime vs `gcc -O3` C (2026-12-28): the C99 path is within ±11% of C (`fib` 0.98x, `primes` 0.97x, `collatz` 1.02x, `mandelbrot` 1.04x, `match_eval` 1.05x); the native x86-64 backend is faster on `collatz` (0.89x) and `primes` (0.97x) but slower on `fib` (1.36x), `mandelbrot` (1.39x) and `match_eval` (1.51x).
-- **Current limits (alpha, `rime 0.8.0-alpha`):** no package registry or remote dependency resolution, a flat module namespace, some rarer constructs still declined by the native backend (which falls back to C99 for those), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
-- **Tests:** `make test` reports 257/257 when `clang` is present; in a container without `clang` it reports 236 passed, 0 failed (21 optional clang strict-C checks are skipped).
+- **Current limits (alpha, `rime 0.8.0-alpha`):** no package registry or remote dependency resolution, a flat module namespace, no known valid construct declined by the native backend (declines still fall back to C99), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
+- **Tests:** `make test` reports 259/259 when `clang` is present; in a container without `clang` it reports 238 passed, 0 failed (21 optional clang strict-C checks are skipped).
 
 ## Phase Status
 

@@ -854,6 +854,138 @@ if "$RIME" --emit-asm "$TMP_P7/aggregate_payloads.rime" > "$TMP_P7/aggregate_pay
 else
     fail "native aggregate spawn, join, channel, vec and map payloads match C backend"
 fi
+cat > "$TMP_P7/native_robustness.rime" <<'EOF'
+pub struct Named {
+    pub name: str
+    pub age: i32
+}
+pub struct Outer {
+    pub inner: Named
+    pub flag: bool
+}
+pub struct Label {
+    pub text: cstr
+    pub state: State
+}
+pub enum State {
+    Idle
+    Running
+}
+fn get_name(n: Named) -> str {
+    return n.name
+}
+fn get_inner(name: str, age: i32) -> Named {
+    let o = Outer { inner: Named { name: name, age: age }, flag: true }
+    return o.inner
+}
+fn result_unit_ok(ok: bool) -> Result<(), i32> {
+    if ok {
+        return Ok(())
+    }
+    return Err(7)
+}
+fn result_unit_err(ok: bool) -> Result<i32, ()> {
+    if ok {
+        return Ok(5)
+    }
+    return Err(())
+}
+fn show_result_unit_arg(r: Result<(), i32>) {
+    match r {
+        Ok(_) => println(11)
+        Err(e) => println(e)
+    }
+}
+pub fn main() -> i32 {
+    let n = Named { name: "projected", age: 3 }
+    println(get_name(n))
+    let got = get_inner("nested", 4)
+    println(got.name)
+    println(got.age)
+    let label = Label { text: "cstr", state: State.Running }
+    println(label.text)
+    println(label.state)
+
+    let out = region r {
+        let ps = r.alloc("hello")
+        println(ps.read())
+        let pe = r.alloc(State.Running)
+        println(pe.read())
+        pe.write(State.Idle)
+        println(pe.read())
+        let po = r.alloc(Some(9))
+        po.write(None)
+        match po.read() {
+            Some(v) => println(v)
+            None => println(0)
+        }
+        0
+    }
+    println(out)
+
+    match result_unit_ok(true) {
+        Ok(_) => println(1)
+        Err(e) => println(e)
+    }
+    match result_unit_ok(false) {
+        Ok(_) => println(2)
+        Err(e) => println(e)
+    }
+    match result_unit_err(true) {
+        Ok(v) => println(v)
+        Err(_) => println(0)
+    }
+    match result_unit_err(false) {
+        Ok(v) => println(v)
+        Err(_) => println(9)
+    }
+    show_result_unit_arg(Ok(()))
+    show_result_unit_arg(Err(4))
+
+    let v = vec<i32>(2)
+    v.push(3)
+    let v2 = v as Vec<i32>
+    println(v2[0])
+    let s = "abc"
+    let s2 = s as str
+    println(s2)
+    let c: cstr = "abc"
+    let c2 = c as cstr
+    println(c2)
+    let m = map<str, i32>(2)
+    m.insert("a", 7)
+    let m2 = m as Map<str, i32>
+    println(m2.len())
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/native_robustness.rime" > "$TMP_P7/native_robustness.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/native_robustness.s" -o "$TMP_P7/native_robustness_native" 2>/dev/null \
+   && [ "$("$TMP_P7/native_robustness_native")" = "$("$RIME" run "$TMP_P7/native_robustness.rime")" ]; then
+    pass "native robustness fixes match C backend"
+else
+    fail "native robustness fixes match C backend"
+fi
+cat > "$TMP_P7/native_pointer_smoke.rime" <<'EOF'
+fn add(a: i32, b: i32) -> i32 { return a + b }
+pub fn main() -> i32 {
+    let f = add as fn(i32, i32) -> i32
+    let v = vec<i32>(1)
+    v.push(5)
+    println(f)
+    println(v)
+    return 0
+}
+EOF
+if "$RIME" run "$TMP_P7/native_pointer_smoke.rime" --native 2>"$TMP_P7/native_pointer_smoke.err" >"$TMP_P7/native_pointer_smoke.out" \
+   && ! grep -q 'falling back to C99 backend' "$TMP_P7/native_pointer_smoke.err" \
+   && [ "$(wc -l < "$TMP_P7/native_pointer_smoke.out")" -eq 2 ] \
+   && ! grep -vEq '^-?[0-9]+$' "$TMP_P7/native_pointer_smoke.out" \
+   && "$RIME" run "$TMP_P7/native_pointer_smoke.rime" --no-native >/dev/null 2>&1; then
+    pass "native function pointer and handle printing run without fallback"
+else
+    fail "native function pointer and handle printing run without fallback"
+fi
 if "$RIME" --emit-asm tests/integration/adts_match.rime > "$TMP_P7/adts.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/adts.s" -o "$TMP_P7/adts_native" 2>/dev/null \
    && [ "$("$TMP_P7/adts_native")" = "$("$RIME" run tests/integration/adts_match.rime)" ]; then
@@ -1029,21 +1161,17 @@ else
     pass "native driver rejects library mode"
 fi
 cat > "$TMP_P7/native_fallback.rime" <<'RIME_EOF'
-pub struct Named {
-    pub name: str
-    pub age: i32
-}
-fn get_name(n: Named) -> str {
-    return n.name
-}
 pub fn main() -> i32 {
-    let n = Named { name: "fallback", age: 3 }
-    println(get_name(n))
+    let a = "a"
+    let b = "b"
+    println(a < b)
     return 0
 }
 RIME_EOF
-if "$RIME" run "$TMP_P7/native_fallback.rime" --native 2>"$TMP_P7/native_fallback.err" >"$TMP_P7/native_fallback.out" \
-   && [ "$(<"$TMP_P7/native_fallback.out")" = "$("$RIME" run "$TMP_P7/native_fallback.rime")" ] \
+native_fallback_rc=0
+"$RIME" run "$TMP_P7/native_fallback.rime" --native 2>"$TMP_P7/native_fallback.err" >"$TMP_P7/native_fallback.out" \
+    || native_fallback_rc=$?
+if [ "$native_fallback_rc" -ne 0 ] \
    && grep -q 'falling back to C99 backend' "$TMP_P7/native_fallback.err"; then
     pass "native driver falls back to C backend on unsupported constructs"
 else
