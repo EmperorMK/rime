@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -23,3 +24,30 @@ jobs:
         run: make test
       - name: Native coverage and C99 parity sweep
         run: bash tests/native_sweep.sh
+
+  release:
+    needs: build-test
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ make
+      - name: Build release binary
+        run: |
+          make -j2
+          cp build/rime rime-linux-x86-64
+      - name: Write checksums
+        run: sha256sum rime-linux-x86-64 > rime-linux-x86-64.sha256
+      - name: Upload to the tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes "Automated release for ${GITHUB_REF_NAME}; binaries attached."
+          fi
+          gh release upload "${GITHUB_REF_NAME}" rime-linux-x86-64 rime-linux-x86-64.sha256 --clobber
