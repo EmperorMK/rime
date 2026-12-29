@@ -48,6 +48,17 @@ bool is_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::StringLen:
         case MirRvalueKind::StringIsEmpty:
         case MirRvalueKind::StringAsStr:
+        case MirRvalueKind::VecSet:
+        case MirRvalueKind::MapRemove:
+        case MirRvalueKind::TcpConnect:
+        case MirRvalueKind::TcpSend:
+        case MirRvalueKind::TcpRecv:
+        case MirRvalueKind::TcpListen:
+        case MirRvalueKind::TcpAccept:
+        case MirRvalueKind::TlsConnect:
+        case MirRvalueKind::TlsConnectInsecure:
+        case MirRvalueKind::TlsSend:
+        case MirRvalueKind::TlsRecv:
             return false;
         case MirRvalueKind::Binary:
             // Avoid eliminating potentially trapping integer div/mod
