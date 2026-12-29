@@ -14,9 +14,9 @@
 ## Phase 0: Environment & Research — **Done** (2026-12-21)
 - [x] Inspect host OS, CPU, RAM, disk, and installed toolchains (`g++ 12.2.0`, `gcc 12.2.0`, `GNU ld 2.40`, `make`, `git`, `python3`, `node`, `bun`).
 - [x] Research Rust, Zig, Vale, Hylo (MVS), Swift (Embedded/ownership), Carbon, Koka/Perceus, Lean 4, Lobster, Tofte–Talpin, Cyclone, RustBelt.
-- [x] Identify 5 highest-leverage opportunities to improve on Rust (`RESEARCH.md`).
+- [x] Identify 5 highest-leverage opportunities to improve on Rust (`docs/RESEARCH.md`).
 - [x] Evaluate LLVM, Cranelift, MLIR, QBE, and C99 bootstrap + compiler implementation languages (`COMPILER_OPTIONS.md`).
-- [x] Document risks and unresolved questions (`TECHNICAL_RISKS.md`).
+- [x] Document risks and unresolved questions (`docs/TECHNICAL_RISKS.md`).
 - [x] Finalize name (**Rime**, `.rime`), workable 10× targets, and approve ADRs 0001–0006 (`DECISIONS.md`).
 
 ## Phase 1: Language Specification — **Done** (2026-12-21)
@@ -24,7 +24,7 @@
 - [x] `TYPE_SYSTEM.md` — Product/sum/ADT types, exhaustive `match`, generics/traits/const generics, markers, targeted 5-effect system, bidirectional local inference.
 - [x] `MEMORY_MODEL.md` — All 14 required memory rules + minimal formal core calculus (MVS + affine + scoped regions + opt-in `Shared`/`Pool` + `unsafe`).
 - [x] `CONCURRENCY_MODEL.md` — Structured `scope`, stackless `async` state machines, runtime-optional execution, cancellation, channels, sync.
-- [x] `SYNTAX_PROPOSAL.md` — Original Rime syntax, ASI/parser simplicity analysis.
+- [x] `docs/SYNTAX_PROPOSAL.md` — Original Rime syntax, ASI/parser simplicity analysis.
 - [x] Six experimental validation programs in `examples/` (`cli_parser.rime`, `arena_ast.rime`, `graph_bfs.rime`, `worker_pool.rime`, `custom_allocator.rime`, `http_handler.rime`).
 - [ ] Unresolved items carried forward for empirical compiler validation (documented in `LANGUAGE_SPEC.md §8`).
 

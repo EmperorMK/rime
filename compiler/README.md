@@ -1,12 +1,12 @@
 # Compiler Pipeline Directory
 
-Status: **Phases 2–7 implemented; Phase 8 in progress** (module loader added).
+Status: **0.1.0-stable**; module loader, C ABI interop, MIR, and native x86-64 backend implemented. See [`../ROADMAP.md`](../ROADMAP.md).
 
 Modules with explicit stage interfaces:
 - `lexer/` — Zero-copy tokenizer with byte-offset source spans.
 - `parser/` — Fault-tolerant recursive-descent / Pratt parser into flat AST arena.
 - `ast/` — Immutable index-addressed AST node definitions.
-- `semantic/` — `resolver.cpp` (name resolution, types, traits, generic instantiation, comptime), `modules.{hpp,cpp}` (Phase 8 `use` module loader that merges `pub` module items into one compilation unit).
+- `semantic/` — `resolver.cpp` (name resolution, types, traits, generic instantiation, comptime), `modules.{hpp,cpp}` (`use` module loader that merges `pub` module items into one compilation unit).
 - `ownership/` — Affine move tracking, projection exclusivity, region/effect analysis, drop insertion.
 - `mir/` — Flat-arena MIR (`mir.cpp`), AST→MIR lowering (`lower.cpp`), MIR verifier, optimizer (`opt.cpp`).
 - `backend/` — ISO C99 backends: `mir_c99_backend.cpp` (primary, consumes MIR) and `c99_backend.cpp` (legacy direct AST backend, kept for `--legacy-c99` parity). Both support library mode (`extern` linkage for `pub` functions) and `@c_include` headers.

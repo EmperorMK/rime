@@ -21,7 +21,7 @@
 ### 2.1 `async fn` and `await`
 - `async fn fetch(url: str) -> Result<String, NetError>` has the `async` effect.
 - Calling an `async fn` returns a lazy state-machine future (zero execution until awaited or spawned into a `scope`).
-- Postfix `.await` (or prefix `await expr` — see `SYNTAX_PROPOSAL.md`) suspends the current task cooperatively.
+- Postfix `.await` (or prefix `await expr` — see `docs/SYNTAX_PROPOSAL.md`) suspends the current task cooperatively.
 
 ### 2.2 Structured `scope` and `spawn`
 ```rime

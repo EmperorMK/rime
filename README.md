@@ -6,7 +6,7 @@
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, Phase 9 in progress. `build/rime` 1,820,520 bytes, zero warnings; **259/259 tests passing** with clang, 238/238 without. Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 1,820,520 bytes, zero warnings; **259/259 tests passing** with clang, 238/238 without. Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
 
 ## How the compiler works
 
@@ -37,7 +37,7 @@ Native vs `gcc -O3` C, interleaved 9-run medians; outputs match on all five:
 
 Recorded cross-language run (2026-12-22, Go/Rust/Zig): cold build 91–130 ms vs Go 362–539 / Rust 310–413; compiler peak RSS 26–29 MB vs 63–68 / 141–145; output binary 15.6 KB vs ~2.1 MB / ~11 MB. Protocol, wins and losses: [BENCHMARKS.md](./BENCHMARKS.md).
 
-## Build & Test (Phase 8)
+## Build & Test
 ```bash
 git clone https://github.com/EmperorMK/rime && cd rime
 make        # builds build/rime (-std=c++20 -Wall -Wextra -Werror -O2)
@@ -110,7 +110,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 | 9 | Performance & Production Readiness (benchmarks, memory/size audit, security audit, cross-platform tests) | **In Progress** |
 
 ## Key Documents
-- **Phase 1 Specs:** [`LANGUAGE_SPEC.md`](./LANGUAGE_SPEC.md), [`TYPE_SYSTEM.md`](./TYPE_SYSTEM.md), [`MEMORY_MODEL.md`](./MEMORY_MODEL.md), [`CONCURRENCY_MODEL.md`](./CONCURRENCY_MODEL.md), [`SYNTAX_PROPOSAL.md`](./SYNTAX_PROPOSAL.md)
-- **Phase 0 Research:** [`RESEARCH.md`](./RESEARCH.md), [`LANGUAGE_COMPARISON.md`](./LANGUAGE_COMPARISON.md), [`COMPILER_OPTIONS.md`](./COMPILER_OPTIONS.md), [`TECHNICAL_RISKS.md`](./TECHNICAL_RISKS.md), [`docs/TECHNICAL_PROPOSAL.md`](./docs/TECHNICAL_PROPOSAL.md)
+- **Core specs:** [`LANGUAGE_SPEC.md`](./LANGUAGE_SPEC.md), [`TYPE_SYSTEM.md`](./TYPE_SYSTEM.md), [`MEMORY_MODEL.md`](./MEMORY_MODEL.md), [`CONCURRENCY_MODEL.md`](./CONCURRENCY_MODEL.md)
+- **Proposals & research:** [`docs/SYNTAX_PROPOSAL.md`](./docs/SYNTAX_PROPOSAL.md), [`docs/RESEARCH.md`](./docs/RESEARCH.md), [`LANGUAGE_COMPARISON.md`](./LANGUAGE_COMPARISON.md), [`COMPILER_OPTIONS.md`](./COMPILER_OPTIONS.md), [`docs/TECHNICAL_RISKS.md`](./docs/TECHNICAL_RISKS.md), [`docs/TECHNICAL_PROPOSAL.md`](./docs/TECHNICAL_PROPOSAL.md)
 - **Project Tracking:** [`ROADMAP.md`](./ROADMAP.md), [`DECISIONS.md`](./DECISIONS.md)
 - **Working Examples:** [`examples/`](./examples/) (all six compile and run; verified by `make test`)

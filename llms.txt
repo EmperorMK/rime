@@ -1,0 +1,34 @@
+# Rime
+
+> A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
+
+Rime is early but measured: 44/44 integration programs compile and run natively with zero declines, both backends produce identical stdout and exit codes, and the full test suite (238 tests without clang, 259 with) plus a committed native coverage sweep gate every change in CI.
+
+## Install
+
+Build from source (Linux, x86-64, g++ with C++20):
+
+    make -j2 && ./build/rime --version
+
+Prebuilt linux x86-64 binaries with SHA-256 checksums are attached to each GitHub release.
+
+## CLI
+
+    rime init [dir]              scaffold a package
+    rime build|run|check [path] compile (native via --native, C99 fallback by default)
+    rime emit c|h|asm [file]     emit C source, C header, or assembly
+    rime fmt|lint|doc|test       format, lint, document, run tests
+    rime explain <CODE>          look up a diagnostic code
+    rime lsp                     language server
+
+## Guarantees
+
+- Native and C99 backends agree on stdout and exit code for every integration program.
+- The native coverage sweep (tests/native_sweep.sh) must report zero declines and zero parity mismatches.
+- Zero runtime dependencies in the compiler; no garbage collector in generated programs.
+
+## Docs
+
+See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: Linux/x86-64 only, no package registry, flat module namespace, no signed releases yet.
+
+License: MIT.

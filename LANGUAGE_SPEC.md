@@ -62,7 +62,7 @@
 - **`const X = expr`** — compile-time constant (evaluated in sandboxed `comptime`; zero runtime storage if inlined).
 - **Parameter Passing Modes:**
   - `read` (default for non-`Copy` types; bitwise value copy for small `Copy` types) — immutable non-storable view.
-  - `inout` — exclusive mutable non-storable projection (caller passes with explicit `inout` or `&mut`? Rime uses explicit **`inout`** at call sites too for aliasing visibility, e.g. `push(inout items, val)` — see `SYNTAX_PROPOSAL.md`).
+  - `inout` — exclusive mutable non-storable projection (caller passes with explicit `inout` or `&mut`? Rime uses explicit **`inout`** at call sites too for aliasing visibility, e.g. `push(inout items, val)` — see `docs/SYNTAX_PROPOSAL.md`).
   - `move` — transfers affine ownership into the callee (`consume` semantics); caller cannot use the binding afterward.
 
 ---
@@ -74,7 +74,7 @@ Rime separates **recoverable errors** from **unrecoverable invariant bugs**:
 1. **Recoverable Errors:** Explicit sum type `Result<T, E>` (`Ok(T) | Err(E)`).
    - Concise postfix propagation operator **`!`**? No — `!` clashes with boolean negation visually. Rime uses postfix **`?`** for propagating both `T?` (`None`) and `Result<T, E>` (`Err(e)`) out of functions returning compatible `T?` / `Result<U, E>`.
    - Rich error conversion via `From<E1, E2>` interface (explicit or automatic via `?`).
-   - Exhaustive `match` when handling errors inline, plus `or return` / `or else` sugar (see `SYNTAX_PROPOSAL.md`).
+   - Exhaustive `match` when handling errors inline, plus `or return` / `or else` sugar (see `docs/SYNTAX_PROPOSAL.md`).
 2. **Unrecoverable Bugs / Contract Violations:** `panic("msg")` unwinds? **Default: abort with deterministic backtrace/message** (zero DWARF unwinding table bloat, predictable binary size, safe across FFI and embedded). Optional test-harness catch for unit tests only.
 
 ---

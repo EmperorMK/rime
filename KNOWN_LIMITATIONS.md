@@ -1,6 +1,6 @@
 # Known Limitations
 
-Honest list of what Rime does not do yet, as of 2026-12-23 (Phase 8 complete, Phase 9 in progress).
+Honest list of what Rime does not do yet, as of 2026-12-23 (see [`ROADMAP.md`](./ROADMAP.md) for what is in progress).
 Nothing here is claimed as implemented elsewhere.
 
 ## Language and compiler
@@ -100,7 +100,7 @@ Nothing here is claimed as implemented elsewhere.
 - Spans are 32-bit, so individual source files are effectively limited to
   4 GiB.
 
-## Native x86-64 backend (Phase 9)
+## Native x86-64 backend
 
 The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
 `compiler/backend/x86_64_backend.cpp`) covers the C backend's language and
