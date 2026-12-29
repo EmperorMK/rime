@@ -3,6 +3,7 @@
 #include "compiler/backend/mir_c99_backend.hpp"
 #include "compiler/backend/x86_64_backend.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
+#include "compiler/diagnostics/diagnostic_catalog.hpp"
 #include "compiler/lexer/lexer.hpp"
 #include "compiler/mir/lower.hpp"
 #include "compiler/mir/mir.hpp"
@@ -26,6 +27,29 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
+
+namespace rime {
+
+int cmd_explain(const std::string& code) {
+    if (code.empty()) {
+        std::cout << "usage: rime explain <CODE>\n\n"
+                  << "ranges: E00xx lexical, E01xx syntax, E02xx types, E03xx semantics, "
+                  << "E04xx ownership, E05xx backend, E06xx modules, W0xxx warnings\n"
+                  << "full reference: DIAGNOSTICS.md\n";
+        return 1;
+    }
+    for (const auto& entry : kDiagnosticCatalog) {
+        if (entry.first == code) {
+            std::cout << code << " (" << (code[0] == 'W' ? "warning" : "error") << "): "
+                      << entry.second << "\n";
+            return 0;
+        }
+    }
+    std::cerr << "error: unknown diagnostic code '" << code << "'\n";
+    return 1;
+}
+
+} // namespace rime
 
 namespace {
 
@@ -184,7 +208,7 @@ bool shared_cache_store(const std::string& dir, const std::string& hash,
 }
 
 void print_usage() {
-    std::cerr << "rime 0.1.0-stable (Phase 8 modules + C ABI interop + tooling + MIR + ISO C99)\n"
+    std::cerr << "rime 0.1.0-stable (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
               << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--stats] [--legacy-c99] [--native]\n"
@@ -202,7 +226,9 @@ void print_usage() {
               << "  rime --mir     <file.rime> [--dev|--release]\n"
               << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared]\n"
               << "  rime --emit-asm <file.rime> [--dev|--release]\n"
-              << "  rime --emit-h  <file.rime> [-o <header.h>]\n";
+              << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
+              << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
+              << "  rime explain <CODE>                    diagnostic code reference\n";
 }
 
 double ms_since(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
@@ -246,6 +272,27 @@ int main(int argc, char** argv) {
     }
 
     std::string cmd = argv[1];
+
+    // 'rime emit c|h|asm' aliases the --emit-* flags: drop the two words from argv.
+    if (cmd == "emit" && argc >= 3) {
+        const char* repl = nullptr;
+        if (std::string(argv[2]) == "c") repl = "--emit-c";
+        else if (std::string(argv[2]) == "h") repl = "--emit-h";
+        else if (std::string(argv[2]) == "asm") repl = "--emit-asm";
+        if (!repl) {
+            std::cerr << "error: 'rime emit' takes one of: c, h, asm\n";
+            return 1;
+        }
+        for (int i = 3; argv[i] != nullptr; ++i) argv[i - 1] = argv[i];
+        argv[argc - 1] = nullptr;
+        argv[1] = const_cast<char*>(repl);
+        argc -= 1;
+        cmd = repl;
+    }
+
+    if (cmd == "explain") {
+        return rime::cmd_explain(argc >= 3 ? argv[2] : "");
+    }
 
     // Phase 7 tooling commands
     if (cmd == "lsp") {

@@ -238,7 +238,7 @@ TypeRefId Parser::parse_type_ref() {
             Token r = advance();
             base = ast_->add_type({TypeRefKind::Unit, join(l.span, r.span), join(l.span, r.span), 0, 0});
         } else {
-            diags_.error("E0101", "tuple types are not yet supported in Phase 3", l.span);
+            diags_.error("E0101", "tuple types are not yet supported", l.span);
             return kInvalidId;
         }
     } else if (check(TokenKind::Ident)) {
