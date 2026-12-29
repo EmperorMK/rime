@@ -1,12 +1,45 @@
 # Rime Programming Language
 
-> **Status:** Phases 0–8 Complete; **Phase 9 in progress** (module imports `core`/`alloc`/`std`, `extern "C"` C ABI + `@c_include` + `cstr` + function pointers + structs by layout, `pub(pkg)`, static/shared libraries, C header generation, cross-compilation matrix, working examples). `build/rime` 1,820,520 bytes; unified CLI (`init`, `build`/`run`/`check` + `rime.toml` cache + shared cross-project binary cache, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, optional `-pthread` concurrency, `--emit-c`/`--emit-h`/`--emit-asm`/`--native`/`--lib`/`--shared`/`--cc`/`--link`) — zero warnings; **259/259 tests passing**.
-> **Extension:** `.rime` | **CLI:** `rime` | **Compiler Host:** Zero-dependency C++20 (`g++ 14.2.0` bootstrap)
+[![CI](https://github.com/EmperorMK/rime/actions/workflows/ci.yml/badge.svg)](https://github.com/EmperorMK/rime/actions/workflows/ci.yml)
 
-**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend).
+> A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, and an ISO C99 fallback. No GC, no LLVM, no runtime scheduler: memory safety and data-race freedom are decided at compile time.
+
+**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend) in which every integration program is verified byte-identical on both backends.
+
+> **Status:** `rime 0.8.0-alpha`, Phase 9 in progress. `build/rime` 1,820,520 bytes, zero warnings; **259/259 tests passing** with clang, 238/238 without. Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+
+## How the compiler works
+
+```
+.rime source
+  → lexer → parser → resolver → ownership / MVS checks
+  → MIR: flat-arena IR, verifier, optimizer
+       (inlining, strength reduction, copy propagation,
+        loop-invariant promotion, peephole passes)
+  → native x86-64 backend: direct asm, SysV ABI, sret, spawn trampolines
+  → ISO C99 backend: bootstrap path and parity oracle
+  → runtime helpers: regions, channels, atomics, vec/map, arena
+```
+
+The native backend declines with a diagnostic instead of miscompiling, and the driver falls back to C99 with a note. All 44 `tests/integration/` programs compile natively with zero declines and match C99 byte-for-byte (`tests/native_sweep.sh`, run in CI).
+
+## Measured (2026-12-29, 2-CPU container, indicative)
+
+Native vs `gcc -O3` C, interleaved 9-run medians; outputs match on all five:
+
+| Workload | C99 path / C | native / C |
+| :--- | ---: | ---: |
+| fib | 0.94x | 1.04x |
+| primes | 1.13x | 0.95x |
+| collatz | 1.01x | 0.89x |
+| mandelbrot | 1.00x | 1.51x |
+| match_eval | 0.59x | 0.83x |
+
+Recorded cross-language run (2026-12-22, Go/Rust/Zig): cold build 91–130 ms vs Go 362–539 / Rust 310–413; compiler peak RSS 26–29 MB vs 63–68 / 141–145; output binary 15.6 KB vs ~2.1 MB / ~11 MB. Protocol, wins and losses: [BENCHMARKS.md](./BENCHMARKS.md).
 
 ## Build & Test (Phase 8)
 ```bash
+git clone https://github.com/EmperorMK/rime && cd rime
 make        # builds build/rime (-std=c++20 -Wall -Wextra -Werror -O2)
 make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs the test suite
 # Shared build cache (default ~/.cache/rime or $XDG_CACHE_HOME/rime):

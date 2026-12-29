@@ -8,6 +8,20 @@
 > not installed here, so their sources are restored but not re-run). The numbers
 > below are the recorded measurements, not estimates.
 
+## TL;DR (fresh 2026-12-29 native vs C harness)
+
+Interleaved 9-run medians from `benchmarks/results_rime_vs_c_2026-12-29.json`; all five outputs match C byte-for-byte:
+
+| Workload | Rime C99 (ms) | Rime native (ms) | C gcc -O3 (ms) | native / C |
+| :--- | ---: | ---: | ---: | ---: |
+| fib | 5.96 | 6.64 | 6.36 | 1.04x |
+| primes | 9.41 | 7.97 | 8.35 | 0.95x |
+| collatz | 298.07 | 261.80 | 294.88 | 0.89x |
+| mandelbrot | 10.80 | 16.32 | 10.79 | 1.51x |
+| match_eval | 1.02 | 1.42 | 1.72 | 0.83x |
+
+Everything below is the recorded 2026-12-22 cross-language run (Go/Rust/Zig toolchains not re-run in the current container).
+
 The protocol in `benchmarks/README.md` applies: no simulated or extrapolated
 numbers, exact toolchain versions and environment recorded, equivalent algorithms
 and optimization profiles, and wins *and* losses published.
