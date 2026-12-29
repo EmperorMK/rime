@@ -29,6 +29,38 @@ make test   # builds build/rime + build/rime-san (ASan+UBSan) and runs 256 tests
 - **3–10× lower peak compiler RAM** in Debug/Dev builds (zero-copy lexing, flat arena IR, no LLVM heap in Debug, selective specialization).
 - **Workload-specific runtime gains (10×+)** where scoped arena/region allocation, layout control, or contention elimination apply — and Release `-O3` parity/superiority target vs. Rust/C/C++ once LLVM lands. *(Not claiming blanket 10× scalar runtime speedup or 10× cold LLVM Release compile speed.)*
 
+## Advantages over Rust and Go
+
+Rime targets the intersection of **Rust-class compile-time memory and data-race safety**, **zero mandatory GC**, **a fast, low-memory compiler**, and **everyday ergonomics without a lifetime-annotation wall**. Improvements stay on these axes rather than changing direction.
+
+**Compared to Rust:**
+- **No lifetime annotations:** Mutable Value Semantics with second-class projections (`read`/`inout`/`move`) and affine ownership instead of `'a` parameters and borrow-checker choreography, while keeping compile-time memory safety.
+- **First-class scoped regions:** `region r { ... }` with `Ref<r, T>` gives bump allocation, O(1) bulk free, and legal cyclic graphs without `'static`, `Arc` or `unsafe`.
+- **Structured concurrency by construction:** child tasks are lexically bound to a parent scope, so they can borrow stack and region data without `'static` or `Arc`.
+- **Fast, low-memory frontend:** no LLVM in the Debug/Dev path, flat `uint32_t` arena IR, no token-stream proc-macros, function-granular query caching.
+- **Direct C interop:** `extern "C"`, `@c_include`, `cstr`, function pointers and layout-pinned structs without bindgen-style glue.
+
+**Compared to Go:**
+- **No GC and no runtime scheduler:** affine ownership, scoped regions and deterministic drop give predictable latency and peak memory.
+- **Static data-race freedom at compile time,** where Go detects races at runtime with `-race`.
+- **Value types, ADTs with exhaustive `match`, generics, `T?`/`Result` + `?`**, and direct C ABI interop without cgo call overhead.
+- **Tiny native binaries** (15.6 KB, dynamically linked against libc) and a small compiler footprint.
+
+**Recorded measurements** (`BENCHMARKS.md`, 2026-12-22, five small benchmark programs in a 2-CPU Podman container; indicative only. Go/Rust/Zig toolchains are not installed in the current container, so these are the recorded numbers, not re-run):
+
+| Metric | Rime | Go | Rust |
+| :--- | ---: | ---: | ---: |
+| Cold build (ms) | 91–130 | 362–539 | 310–413 |
+| Compiler peak RSS (MB) | 26–29 | 63–68 | 141–145 |
+| Output binary (KB) | 15.6 | ~2,157 | ~11,123 |
+| Runtime, median of 5 (ms) | fib 6.77, primes 8.25, collatz 258.5, mandelbrot 10.35, match_eval 2.58 | fib 14.83, primes 8.81, collatz 248.8, mandelbrot 11.91, match_eval 3.11 | fib 7.89, primes 8.81, collatz 122.6, mandelbrot 12.94, match_eval 2.37 |
+
+- Runtime is parity with Rust on 4 of 5 workloads and a clear loss on `collatz` (Rime and gcc-compiled C are ~2x slower than LLVM-backed Rust/Zig; this is inherited gcc codegen).
+- The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
+- Fresh 21-run Rime vs `gcc -O3` C (2026-12-28): the C99 path is within ±11% of C (`fib` 0.98x, `primes` 0.97x, `collatz` 1.02x, `mandelbrot` 1.04x, `match_eval` 1.05x); the native x86-64 backend is faster on `collatz` (0.89x) and `primes` (0.97x) but slower on `fib` (1.36x), `mandelbrot` (1.39x) and `match_eval` (1.51x).
+- **Current limits (alpha, `rime 0.8.0-alpha`):** no package registry or remote dependency resolution, a flat module namespace, `Map`, networking and TLS on the C99 path only, a native backend that covers a subset and falls back to C99, and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
+- **Tests:** `make test` reports 256/256 when `clang` is present; in a container without `clang` it reports 235 passed, 0 failed (21 optional clang strict-C checks are skipped).
+
 ## Phase Status
 
 | Phase | Scope | Status |
