@@ -147,10 +147,12 @@ aggregates:
   `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 44 integration programs compile natively
+  `--emit-asm` reports the error). All 45 integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
-  also rejects (for example printing aggregates or `unit`, ordering `str`
+  also rejects (for example `unit`, ordering `str`
   values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
+  Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
+  `E0604` guidance instead of miscompiled C.
 - Nested and projected aggregate values: struct literals with aggregate fields,
   enum payloads, `Option`/`Result` constructors with aggregate values,
   aggregate call arguments coming from place projections (e.g.
@@ -185,7 +187,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). All 44
+  --native`). All 45
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -197,6 +199,7 @@ aggregates:
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - No signed releases or supply-chain verification.
+- The bootstrap `--legacy-c99` emitter does not support built-in str method calls (out-of-range function index); the supported C99 path is the MIR backend, reached via the native fallback.
 
 ## Performance
 

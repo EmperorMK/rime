@@ -185,6 +185,17 @@ Loop-invariant local promotion: `select_promotions` in `compiler/backend/x86_64_
 
 ---
 
+## Phase 10: Post-Stable Backlog — Planned
+Tracked against the repository issue tracker; none of these block 0.1.0-stable.
+- [ ] Module scoping (issue #1): a private helper in a module is not resolvable from an exported function of the same module (`E0232`). Plan: per-module resolution scope or a mangled merge; flat-namespace export collisions remain until then.
+- [ ] Package graph and registry (issue #2).
+- [ ] Element destructors on Vec/Map free/clear (issue #3): managing handles stored in containers still leak.
+- [ ] Borrow-checked Slice lifetimes tied to their Vec; fixed arrays (issue #4).
+- [ ] Cross-platform targets beyond Linux/x86-64 (issue #6).
+- [ ] Release signing and supply-chain verification beyond sha256 (issue #7); key custody decision pending.
+- [ ] Remaining shared declines (issue #8): ordering `str`, float `%`, aggregate map keys; printing aggregates now fails with `E0604` guidance instead of miscompiled C.
+- [ ] Bootstrap `--legacy-c99` emitter does not support built-in str method calls (out-of-range function index); the supported C99 path is the MIR backend, reached via the native fallback.
+
 ## Session Handover (2026-12-23)
 - **Current Phase:** Phase 9 (Performance & Production Readiness) — **In Progress**; Phase 8 (Standard Library & Interoperability) complete.
 - **Completed Tasks:** Phases 0–8 complete; Phase 8 delivered module imports `use` + `pub`/`pub(pkg)` visibility, `core`/`alloc`/`std` modules, `extern "C"` + `@c_include` + `cstr` + function pointers + structs by layout (`@c_name`), `--lib`/`--shared`/`--emit-h`/`--cc`/`--link`, cross-compilation matrix, working examples, formatter/lint/test support for modules, built-in `str` methods (`len`, `is_empty`, `rfind`, `contains`), and `core.assert` helpers (`assert_eq_str`, `assert_ne_i64`, `assert_ne_bool`). `build/rime` 994,144 bytes; `make test` → **256 passed, 0 failed** (integration ×2 builds, negative, adversarial memory/concurrency, CLI/parity, tooling, examples, Phase 8 interop, strict C).
