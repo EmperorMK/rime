@@ -140,6 +140,7 @@ static const std::vector<std::pair<std::string, std::string>> kDiagnosticCatalog
     {"E0601", "cannot find module '"},
     {"E0602", "circular import: "},
     {"E0603", "module '"},
+    {"E0604", "'"},
     {"W0321", "unreachable match arm after wildcard pattern"},
     {"W0601", "unused variable '"},
     {"W0602", "variable '"},

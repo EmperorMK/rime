@@ -1,0 +1,22 @@
+// Exercises the full built-in str method surface end to end.
+// Option results are matched before printing: println rejects aggregates (E0604).
+fn main() -> i32 {
+    let s: str = "  hello world  "
+    println(s.trim())
+    println(s.contains("world"))
+    println(s.starts_with("  hello"))
+    println(s.ends_with("world  "))
+    match s.find("world") {
+        Some(i) => println(i),
+        None => println(-1),
+    }
+    match s.rfind("o") {
+        Some(i) => println(i),
+        None => println(-2),
+    }
+    match "42".parse_i64() {
+        Some(n) => println(n),
+        None => println(-3),
+    }
+    return 0
+}

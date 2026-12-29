@@ -1,0 +1,4 @@
+fn main() {
+    let o = "5".parse_i64()
+    println(o)
+}

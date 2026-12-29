@@ -1907,7 +1907,16 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0231", "'" + fname + "' expects exactly 1 argument", n.span);
             return sem_.unit_type();
         }
-        check_expr(raw_args[0]);
+        TypeId arg_t = check_expr(raw_args[0]);
+        if (arg_t != 0) {
+            TypeKind ak = sem_.types[arg_t].kind;
+            if (ak == TypeKind::Option || ak == TypeKind::Result || ak == TypeKind::Struct) {
+                diags_.error("E0604",
+                             "'" + fname + "' cannot print an aggregate value; match on it or project a field first",
+                             n.span);
+                return sem_.unit_type();
+            }
+        }
         CallKind ck = (fname == "println") ? CallKind::BuiltinPrintln : CallKind::BuiltinPrint;
         cur_meta().calls[id] = {ck, kInvalidId, 0, sem_.unit_type()};
         cur_meta().node_types[id] = sem_.unit_type();

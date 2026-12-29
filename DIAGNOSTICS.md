@@ -286,6 +286,8 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0603` — module '
 
+- `E0604` — '
+
 ## warnings
 
 - `W0321` — unreachable match arm after wildcard pattern

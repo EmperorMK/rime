@@ -8578,6 +8578,11 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
             text << "    movq %rax, %rdi\n";
         }
         text << "    call " << main_sig.c_name << "\n";
+        // Unit-returning mains must not leak the callee's %eax as the exit
+        // status; only value-returning mains pass their result through.
+        if (main_sig.ret_type == sem.unit_type() || main_sig.ret_type == 0) {
+            text << "    xorl %eax, %eax\n";
+        }
         text << "    leave\n";
         text << "    ret\n";
     }
