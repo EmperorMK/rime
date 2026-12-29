@@ -2061,112 +2061,6 @@ bool is_aggregate_type_kind(TypeKind k) {
            k == TypeKind::Option || k == TypeKind::Result;
 }
 
-// Bytes reserved for one spawn argument in the native spawn argument block.
-// Returns -1 for aggregates (not supported yet).
-int spawn_arg_bytes(const SemanticInfo& sem, const MirOperand& arg) {
-    if (arg.kind == MirOperandKind::AddrOf) return 8;
-    if (arg.type_id >= sem.types.size()) return 8;
-    TypeKind k = sem.types[arg.type_id].kind;
-    if (k == TypeKind::Str) return 16;
-    if (is_aggregate_type_kind(k)) return -1;
-    return 8;
-}
-
-// Emits the pthread start routine for one spawn site. The argument block is
-// `{ rime_task* task; args... }` with 8-byte aligned slots.
-bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
-                             const MirStmt& st, uint32_t sid, std::string& err) {
-    const FnSig& csig = sem.functions[st.spawn_fn_idx];
-    const bool has_ret = csig.ret_type != sem.unit_type() && csig.ret_type != kInvalidId;
-    TypeKind rk = TypeKind::Unit;
-    if (has_ret) {
-        if (csig.ret_type >= sem.types.size()) {
-            err = "native backend: invalid spawn return type";
-            return false;
-        }
-        rk = sem.types[csig.ret_type].kind;
-        if (is_aggregate_type_kind(rk)) {
-            err = "native backend: aggregate spawn return values are not supported yet";
-            return false;
-        }
-    }
-    text << "    .p2align 4\n";
-    text << ".Lrime_spawn_fn_" << sid << ":\n";
-    text << "    pushq %rbp\n";
-    text << "    movq %rsp, %rbp\n";
-    text << "    pushq %rbx\n";
-    text << "    subq $8, %rsp\n";
-    text << "    movq %rdi, %rbx\n";
-    size_t gpr = 0;
-    size_t xmm = 0;
-    int off = 8;
-    for (const MirOperand& arg : st.spawn_args) {
-        int bytes = spawn_arg_bytes(sem, arg);
-        if (bytes < 0) {
-            err = "native backend: aggregate spawn arguments are not supported yet";
-            return false;
-        }
-        TypeKind ak = arg.type_id < sem.types.size() ? sem.types[arg.type_id].kind : TypeKind::I64;
-        if (arg.kind == MirOperandKind::AddrOf || (ak != TypeKind::Str && !is_float(ak))) {
-            if (gpr >= 6) {
-                err = "native backend: too many spawn arguments";
-                return false;
-            }
-            text << "    movq " << off << "(%rbx), " << kArgRegs64[gpr] << "\n";
-            ++gpr;
-        } else if (ak == TypeKind::Str) {
-            if (gpr + 1 >= 6) {
-                err = "native backend: too many spawn arguments";
-                return false;
-            }
-            text << "    movq " << off << "(%rbx), " << kArgRegs64[gpr] << "\n";
-            ++gpr;
-            text << "    movq " << (off + 8) << "(%rbx), " << kArgRegs64[gpr] << "\n";
-            ++gpr;
-        } else {
-            if (xmm >= 8) {
-                err = "native backend: too many spawn arguments";
-                return false;
-            }
-            text << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " " << off
-                 << "(%rbx), %xmm" << xmm << "\n";
-            ++xmm;
-        }
-        off += bytes;
-    }
-    if (csig.is_extern) text << "    movl $" << xmm << ", %eax\n";
-    text << "    call " << csig.c_name << (csig.is_extern ? "@PLT" : "") << "\n";
-    if (has_ret) {
-        text << "    movq 0(%rbx), %rcx\n";
-        text << "    movq 16(%rcx), %rcx\n";
-        switch (rk) {
-            case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool:
-                text << "    movb %al, 0(%rcx)\n"; break;
-            case TypeKind::I16: case TypeKind::U16:
-                text << "    movw %ax, 0(%rcx)\n"; break;
-            case TypeKind::I32: case TypeKind::U32: case TypeKind::Char:
-                text << "    movl %eax, 0(%rcx)\n"; break;
-            case TypeKind::F32:
-                text << "    movss %xmm0, 0(%rcx)\n"; break;
-            case TypeKind::F64:
-                text << "    movsd %xmm0, 0(%rcx)\n"; break;
-            case TypeKind::Str:
-                text << "    movq %rax, 0(%rcx)\n";
-                text << "    movq %rdx, 8(%rcx)\n"; break;
-            default:
-                text << "    movq %rax, 0(%rcx)\n"; break;
-        }
-    }
-    text << "    movq %rbx, %rdi\n";
-    text << "    call free@PLT\n";
-    text << "    xorl %eax, %eax\n";
-    text << "    addq $8, %rsp\n";
-    text << "    popq %rbx\n";
-    text << "    popq %rbp\n";
-    text << "    ret\n";
-    return true;
-}
-
 // Emits the pthread-based runtime used by native concurrency operations.
 // Layouts mirror the C99 backend runtime on x86-64 Linux/glibc:
 //   rime_task  (24): 0 pthread_t thread, 8 int started, 12 int joined, 16 void* ret_ptr
@@ -2645,6 +2539,302 @@ private:
     std::map<TypeId, uint32_t> result_data_;
 };
 
+struct AbiPart {
+    bool sse = false;
+    int offset = 0;
+};
+
+// System V classification of small aggregates (<= 16 bytes): each eightbyte
+// is passed in a general-purpose register (INTEGER) or an xmm register (SSE).
+bool collect_leaf_classes_abi(const SemanticInfo& sem, Layouts& layouts, TypeId t,
+                               int base, std::vector<bool>& has_int,
+                               std::vector<bool>& has_sse, int depth) {
+    if (depth > 32) return false;
+    const auto& ti = sem.types[t];
+    auto mark_int = [&](int off) {
+        int eb = off / 8;
+        if (eb < 0 || eb >= static_cast<int>(has_int.size())) return false;
+        has_int[static_cast<size_t>(eb)] = true;
+        return true;
+    };
+    auto mark_sse = [&](int off) {
+        int eb = off / 8;
+        if (eb < 0 || eb >= static_cast<int>(has_sse.size())) return false;
+        has_sse[static_cast<size_t>(eb)] = true;
+        return true;
+    };
+    switch (ti.kind) {
+        case TypeKind::F32: case TypeKind::F64:
+            return mark_sse(base);
+        case TypeKind::Bool: case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
+        case TypeKind::I64: case TypeKind::Isize: case TypeKind::U8: case TypeKind::U16:
+        case TypeKind::U32: case TypeKind::U64: case TypeKind::Usize: case TypeKind::Char:
+            return mark_int(base);
+        case TypeKind::Str:
+            return mark_int(base) && mark_int(base + 8);
+        case TypeKind::CStr:
+        case TypeKind::String:
+        case TypeKind::Function:
+        case TypeKind::Args:
+        case TypeKind::File:
+        case TypeKind::Vec:
+        case TypeKind::Slice:
+        case TypeKind::Map:
+        case TypeKind::TcpStream:
+        case TypeKind::TcpListener:
+        case TypeKind::TlsStream:
+        case TypeKind::Channel:
+        case TypeKind::AtomicI64:
+        case TypeKind::Task:
+        case TypeKind::RegionRef:
+            return mark_int(base);
+        case TypeKind::Struct: {
+            const auto& st = sem.structs[ti.decl_id];
+            for (const auto& f : st.fields) {
+                if (!collect_leaf_classes_abi(sem, layouts, f.type_id,
+                                               base + static_cast<int>(layouts.field_offset(t, f.name)),
+                                               has_int, has_sse, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+        case TypeKind::Enum: {
+            const auto& en = sem.enums[ti.decl_id];
+            if (!mark_int(base)) return false;
+            if (!en.has_payload) return true;
+            int uoff = static_cast<int>(layouts.enum_payload_offset(t, ""));
+            for (const auto& v : en.variants) {
+                if (v.payload_type == kInvalidId) continue;
+                if (!collect_leaf_classes_abi(sem, layouts, v.payload_type, base + uoff,
+                                               has_int, has_sse, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+        case TypeKind::Option: {
+            if (!mark_int(base)) return false;
+            if (ti.elem_type != sem.unit_type())
+                return collect_leaf_classes_abi(sem, layouts, ti.elem_type,
+                                                 base + static_cast<int>(layouts.option_value_offset(t)),
+                                                 has_int, has_sse, depth + 1);
+            return true;
+        }
+        case TypeKind::Result: {
+            if (!mark_int(base)) return false;
+            int doff = base + static_cast<int>(layouts.result_data_offset(t));
+            if (!collect_leaf_classes_abi(sem, layouts, ti.elem_type, doff, has_int, has_sse, depth + 1))
+                return false;
+            return collect_leaf_classes_abi(sem, layouts, ti.err_type, doff, has_int, has_sse, depth + 1);
+        }
+        default:
+            return false;
+    }
+}
+
+bool classify_aggregate_abi(const SemanticInfo& sem, Layouts& layouts, TypeId t,
+                              std::vector<AbiPart>& parts) {
+    parts.clear();
+    uint32_t size = layouts.of(t).size;
+    if (size > 16) return false;
+    int n = static_cast<int>((size + 7) / 8);
+    if (n == 0) n = 1;
+    std::vector<bool> has_int(static_cast<size_t>(n), false);
+    std::vector<bool> has_sse(static_cast<size_t>(n), false);
+    if (!collect_leaf_classes_abi(sem, layouts, t, 0, has_int, has_sse, 0)) return false;
+    for (int i = 0; i < n; ++i) {
+        const bool sse = has_sse[static_cast<size_t>(i)] && !has_int[static_cast<size_t>(i)];
+        parts.push_back({sse, i * 8});
+    }
+    return true;
+}
+
+bool is_memory_aggregate_abi(const SemanticInfo& sem, Layouts& layouts, TypeId t) {
+    return t < sem.types.size() && is_aggregate_type_kind(sem.types[t].kind) &&
+           layouts.of(t).size > 16;
+}
+
+// Bytes reserved for one spawn argument in the native spawn argument block.
+int spawn_arg_bytes(const SemanticInfo& sem, Layouts& layouts, const MirOperand& arg) {
+    if (arg.kind == MirOperandKind::AddrOf) return 8;
+    if (arg.type_id >= sem.types.size()) return 8;
+    TypeKind k = sem.types[arg.type_id].kind;
+    if (k == TypeKind::Str) return 16;
+    if (is_aggregate_type_kind(k)) {
+        const uint32_t size = layouts.of(arg.type_id).size;
+        return std::max(8, static_cast<int>(align_up(std::max<uint32_t>(size, 1), 8)));
+    }
+    return 8;
+}
+
+// Emits the pthread start routine for one spawn site. The argument block is
+// `{ rime_task* task; args... }` with 8-byte aligned slots.
+bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
+                             Layouts& layouts, const MirStmt& st, uint32_t sid,
+                             std::string& err) {
+    const FnSig& csig = sem.functions[st.spawn_fn_idx];
+    const bool has_ret = csig.ret_type != sem.unit_type() && csig.ret_type != kInvalidId;
+    TypeKind rk = TypeKind::Unit;
+    bool ret_agg = false;
+    bool ret_mem = false;
+    std::vector<AbiPart> ret_parts;
+    if (has_ret) {
+        if (csig.ret_type >= sem.types.size()) {
+            err = "native backend: invalid spawn return type";
+            return false;
+        }
+        rk = sem.types[csig.ret_type].kind;
+        if (is_aggregate_type_kind(rk)) {
+            ret_agg = true;
+            ret_mem = is_memory_aggregate_abi(sem, layouts, csig.ret_type);
+            if (!ret_mem && !classify_aggregate_abi(sem, layouts, csig.ret_type, ret_parts)) {
+                err = "native backend: unsupported aggregate spawn return values";
+                return false;
+            }
+        }
+    }
+    struct SpawnStackItem { int size; int src; };
+    std::vector<SpawnStackItem> stack_items;
+    text << "    .p2align 4\n";
+    text << ".Lrime_spawn_fn_" << sid << ":\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    size_t gpr = ret_mem ? 1 : 0;
+    size_t xmm = 0;
+    int off = 8;
+    for (const MirOperand& arg : st.spawn_args) {
+        const int bytes = spawn_arg_bytes(sem, layouts, arg);
+        TypeKind ak = arg.type_id < sem.types.size() ? sem.types[arg.type_id].kind : TypeKind::I64;
+        if (arg.kind == MirOperandKind::AddrOf ||
+            (ak != TypeKind::Str && !is_float(ak) && !is_aggregate_type_kind(ak))) {
+            if (gpr < 6) {
+                text << "    movq " << off << "(%rbx), " << kArgRegs64[gpr] << "\n";
+                ++gpr;
+            } else {
+                stack_items.push_back({8, off});
+            }
+        } else if (ak == TypeKind::Str) {
+            for (int h = 0; h < 2; ++h) {
+                if (gpr < 6) {
+                    text << "    movq " << (off + h * 8) << "(%rbx), " << kArgRegs64[gpr] << "\n";
+                    ++gpr;
+                } else {
+                    stack_items.push_back({8, off + h * 8});
+                }
+            }
+        } else if (is_float(ak)) {
+            if (xmm < 8) {
+                text << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " " << off
+                     << "(%rbx), %xmm" << xmm << "\n";
+                ++xmm;
+            } else {
+                stack_items.push_back({8, off});
+            }
+        } else {
+            std::vector<AbiPart> parts;
+            int n_int = 0, n_sse = 0;
+            const bool classified = classify_aggregate_abi(sem, layouts, arg.type_id, parts);
+            for (const AbiPart& p : parts) {
+                if (p.sse) ++n_sse;
+                else ++n_int;
+            }
+            const bool in_regs = classified && gpr + static_cast<size_t>(n_int) <= 6 &&
+                                  xmm + static_cast<size_t>(n_sse) <= 8;
+            if (in_regs) {
+                for (const AbiPart& p : parts) {
+                    if (p.sse) {
+                        text << "    movsd " << (off + p.offset) << "(%rbx), %xmm" << xmm << "\n";
+                        ++xmm;
+                    } else {
+                        text << "    movq " << (off + p.offset) << "(%rbx), " << kArgRegs64[gpr] << "\n";
+                        ++gpr;
+                    }
+                }
+            } else {
+                stack_items.push_back({bytes, off});
+            }
+        }
+        off += bytes;
+    }
+    int total_bytes = 0;
+    for (const SpawnStackItem& it : stack_items) total_bytes += it.size;
+    const int pad = (16 - (total_bytes % 16)) % 16;
+    if (total_bytes > 0) {
+        text << "    subq $" << (total_bytes + pad) << ", %rsp\n";
+        int cursor = 0;
+        for (const SpawnStackItem& it : stack_items) {
+            for (int i = 0; i + 8 <= it.size; i += 8) {
+                text << "    movq " << (it.src + i) << "(%rbx), %rax\n";
+                text << "    movq %rax, " << (cursor + i) << "(%rsp)\n";
+            }
+            for (int i = (it.size / 8) * 8; i < it.size; ++i) {
+                text << "    movb " << (it.src + i) << "(%rbx), %al\n";
+                text << "    movb %al, " << (cursor + i) << "(%rsp)\n";
+            }
+            cursor += it.size;
+        }
+    }
+    if (ret_mem) {
+        text << "    movq 0(%rbx), %r11\n";
+        text << "    movq 16(%r11), %rdi\n";
+    }
+    if (csig.is_extern) text << "    movl $" << xmm << ", %eax\n";
+    text << "    call " << csig.c_name << (csig.is_extern ? "@PLT" : "") << "\n";
+    if (total_bytes > 0) text << "    addq $" << (total_bytes + pad) << ", %rsp\n";
+    if (has_ret) {
+        if (ret_agg) {
+            if (!ret_mem) {
+                text << "    movq 0(%rbx), %rcx\n";
+                text << "    movq 16(%rcx), %rcx\n";
+                int int_idx = 0;
+                int sse_idx = 0;
+                for (const AbiPart& p : ret_parts) {
+                    if (p.sse) {
+                        text << "    movsd %xmm" << sse_idx << ", " << p.offset << "(%rcx)\n";
+                        ++sse_idx;
+                    } else if (int_idx == 0) {
+                        text << "    movq %rax, " << p.offset << "(%rcx)\n";
+                        ++int_idx;
+                    } else {
+                        text << "    movq %rdx, " << p.offset << "(%rcx)\n";
+                        ++int_idx;
+                    }
+                }
+            }
+        } else {
+            text << "    movq 0(%rbx), %rcx\n";
+            text << "    movq 16(%rcx), %rcx\n";
+            switch (rk) {
+                case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool:
+                    text << "    movb %al, 0(%rcx)\n"; break;
+                case TypeKind::I16: case TypeKind::U16:
+                    text << "    movw %ax, 0(%rcx)\n"; break;
+                case TypeKind::I32: case TypeKind::U32: case TypeKind::Char:
+                    text << "    movl %eax, 0(%rcx)\n"; break;
+                case TypeKind::F32:
+                    text << "    movss %xmm0, 0(%rcx)\n"; break;
+                case TypeKind::F64:
+                    text << "    movsd %xmm0, 0(%rcx)\n"; break;
+                case TypeKind::Str:
+                    text << "    movq %rax, 0(%rcx)\n";
+                    text << "    movq %rdx, 8(%rcx)\n"; break;
+                default:
+                    text << "    movq %rax, 0(%rcx)\n"; break;
+            }
+        }
+    }
+    text << "    movq %rbx, %rdi\n";
+    text << "    call free@PLT\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    return true;
+}
+
 // Emits one Rime function as System V AMD64 assembly (GNU as, AT&T syntax).
 // Values live in 8-byte stack slots (16 for `str`); %rax is the accumulator
 // and %r10/%rcx are scratch. Correctness first: no register allocation yet.
@@ -2978,11 +3168,6 @@ private:
         return k == TypeKind::Unit || k == TypeKind::Str || is_integer(k);
     }
 
-    struct AbiPart {
-        bool sse = false;
-        int offset = 0;
-    };
-
     static bool is_aggregate_kind(TypeKind k) {
         return k == TypeKind::Struct || k == TypeKind::Enum ||
                k == TypeKind::Option || k == TypeKind::Result;
@@ -2991,105 +3176,11 @@ private:
     // System V classification of small aggregates (<= 16 bytes): each eightbyte
     // is passed in a general-purpose register (INTEGER) or an xmm register (SSE).
     bool classify_aggregate(TypeId t, std::vector<AbiPart>& parts) {
-        uint32_t size = layouts_.of(t).size;
-        if (size > 16) return false;
-        int n = static_cast<int>((size + 7) / 8);
-        if (n == 0) n = 1;
-        std::vector<bool> has_int(static_cast<size_t>(n), false);
-        std::vector<bool> has_sse(static_cast<size_t>(n), false);
-        if (!collect_leaf_classes(t, 0, has_int, has_sse, 0)) return false;
-        parts.clear();
-        for (int i = 0; i < n; ++i) {
-            const bool sse = has_sse[static_cast<size_t>(i)] && !has_int[static_cast<size_t>(i)];
-            parts.push_back({sse, i * 8});
-        }
-        return true;
+        return classify_aggregate_abi(sem_, layouts_, t, parts);
     }
 
     bool is_memory_aggregate(TypeId t) {
-        return is_aggregate_kind(kind(t)) && layouts_.of(t).size > 16;
-    }
-
-    bool collect_leaf_classes(TypeId t, int base, std::vector<bool>& has_int,
-                               std::vector<bool>& has_sse, int depth) {
-        if (depth > 32) return false;
-        const auto& ti = sem_.types[t];
-        auto mark_int = [&](int off) {
-            int eb = off / 8;
-            if (eb < 0 || eb >= static_cast<int>(has_int.size())) return false;
-            has_int[static_cast<size_t>(eb)] = true;
-            return true;
-        };
-        auto mark_sse = [&](int off) {
-            int eb = off / 8;
-            if (eb < 0 || eb >= static_cast<int>(has_sse.size())) return false;
-            has_sse[static_cast<size_t>(eb)] = true;
-            return true;
-        };
-        switch (ti.kind) {
-            case TypeKind::F32: case TypeKind::F64:
-                return mark_sse(base);
-            case TypeKind::Bool: case TypeKind::I8: case TypeKind::I16: case TypeKind::I32:
-            case TypeKind::I64: case TypeKind::Isize: case TypeKind::U8: case TypeKind::U16:
-            case TypeKind::U32: case TypeKind::U64: case TypeKind::Usize: case TypeKind::Char:
-                return mark_int(base);
-            case TypeKind::Str:
-                return mark_int(base) && mark_int(base + 8);
-            case TypeKind::CStr:
-            case TypeKind::String:
-            case TypeKind::Function:
-            case TypeKind::Args:
-            case TypeKind::File:
-            case TypeKind::Vec:
-            case TypeKind::Slice:
-            case TypeKind::Map:
-            case TypeKind::TcpStream:
-            case TypeKind::TcpListener:
-            case TypeKind::TlsStream:
-            case TypeKind::Channel:
-            case TypeKind::AtomicI64:
-            case TypeKind::Task:
-            case TypeKind::RegionRef:
-                return mark_int(base);
-            case TypeKind::Struct: {
-                const auto& st = sem_.structs[ti.decl_id];
-                for (const auto& f : st.fields) {
-                    if (!collect_leaf_classes(f.type_id,
-                                               base + static_cast<int>(layouts_.field_offset(t, f.name)),
-                                               has_int, has_sse, depth + 1))
-                        return false;
-                }
-                return true;
-            }
-            case TypeKind::Enum: {
-                const auto& en = sem_.enums[ti.decl_id];
-                if (!mark_int(base)) return false;
-                if (!en.has_payload) return true;
-                int uoff = static_cast<int>(layouts_.enum_payload_offset(t, ""));
-                for (const auto& v : en.variants) {
-                    if (v.payload_type == kInvalidId) continue;
-                    if (!collect_leaf_classes(v.payload_type, base + uoff, has_int, has_sse, depth + 1))
-                        return false;
-                }
-                return true;
-            }
-            case TypeKind::Option: {
-                if (!mark_int(base)) return false;
-                if (ti.elem_type != sem_.unit_type())
-                    return collect_leaf_classes(ti.elem_type,
-                                                 base + static_cast<int>(layouts_.option_value_offset(t)),
-                                                 has_int, has_sse, depth + 1);
-                return true;
-            }
-            case TypeKind::Result: {
-                if (!mark_int(base)) return false;
-                int doff = base + static_cast<int>(layouts_.result_data_offset(t));
-                if (!collect_leaf_classes(ti.elem_type, doff, has_int, has_sse, depth + 1)) return false;
-                return collect_leaf_classes(ti.err_type, doff, has_int, has_sse, depth + 1);
-            }
-            default:
-                return false;
-        }
+        return is_memory_aggregate_abi(sem_, layouts_, t);
     }
 
     // Chooses the most-referenced promotable locals. Anything that later turns
@@ -3535,6 +3626,37 @@ private:
                 }
                 max_arg_slots = std::max(max_arg_slots, slots);
             }
+            for (const MirStmt& st : bb.stmts) {
+                if (st.kind == MirStmtKind::VecPush) {
+                    max_arg_slots = std::max(max_arg_slots,
+                        size_t(1) + scratch_slots_for_type(st.rhs.b.type_id));
+                } else if (st.kind == MirStmtKind::MapInsert) {
+                    const TypeId mt = st.rhs.a.type_id;
+                    if (mt < sem_.types.size()) {
+                        max_arg_slots = std::max(max_arg_slots,
+                            size_t(1) + scratch_slots_for_type(sem_.types[mt].key_type) +
+                            scratch_slots_for_type(sem_.types[mt].elem_type));
+                    }
+                } else if (st.kind == MirStmtKind::Assign) {
+                    const MirRvalue& rv = st.rhs;
+                    if (rv.kind == MirRvalueKind::ChanSend) {
+                        max_arg_slots = std::max(max_arg_slots,
+                            size_t(1) + scratch_slots_for_type(rv.b.type_id));
+                    } else if (rv.kind == MirRvalueKind::VecSet) {
+                        max_arg_slots = std::max(max_arg_slots,
+                            size_t(2) + scratch_slots_for_type(rv.c.type_id));
+                    } else if (rv.kind == MirRvalueKind::MapGet) {
+                        if (rv.a.type_id < sem_.types.size())
+                            max_arg_slots = std::max(max_arg_slots,
+                                size_t(2) + scratch_slots_for_type(sem_.types[rv.a.type_id].key_type));
+                    } else if (rv.kind == MirRvalueKind::MapContains ||
+                               rv.kind == MirRvalueKind::MapRemove) {
+                        if (rv.a.type_id < sem_.types.size())
+                            max_arg_slots = std::max(max_arg_slots,
+                                size_t(1) + scratch_slots_for_type(sem_.types[rv.a.type_id].key_type));
+                    }
+                }
+            }
         }
         scratch_ = off - static_cast<int>(max_arg_slots * 8);
         off = scratch_;
@@ -3612,36 +3734,44 @@ private:
                 !is_pointer_local_kind(k)) {
                 TypeId ptid = fn_.locals[lid].type_id;
                 std::vector<AbiPart> parts;
-                if (!classify_aggregate(ptid, parts)) {
-                    if (!is_memory_aggregate(ptid)) {
-                        fail("native backend: unsupported aggregate parameter");
-                        return;
-                    }
-                    // MEMORY class: the aggregate was passed on the stack, 8-byte aligned.
+                const bool classified = classify_aggregate(ptid, parts);
+                if (!classified && !is_memory_aggregate(ptid)) {
+                    fail("native backend: unsupported aggregate parameter");
+                    return;
+                }
+                int n_int = 0;
+                int n_sse = 0;
+                for (const AbiPart& part : parts) {
+                    if (part.sse) ++n_sse;
+                    else ++n_int;
+                }
+                const bool in_regs = classified &&
+                                      reg + static_cast<size_t>(n_int) <= 6 &&
+                                      xreg + static_cast<size_t>(n_sse) <= 8;
+                if (!in_regs) {
+                    // MEMORY class, or not enough argument registers left:
+                    // the whole aggregate is passed on the stack, 8-byte aligned.
                     const int size = static_cast<int>(layouts_.of(ptid).size);
-                    const int slots_n = (size + 7) / 8;
-                    text_ << "    leaq " << (16 + static_cast<int>(stack_idx) * 8) << "(%rbp), %r11\n";
-                    for (int i = 0; i < slots_n; ++i) {
-                        text_ << "    movq " << (i * 8) << "(%r11), %rax\n";
-                        text_ << "    movq %rax, " << mem(slot_[lid] + i * 8) << "\n";
+                    const int base = 16 + static_cast<int>(stack_idx) * 8;
+                    text_ << "    leaq " << base << "(%rbp), %r11\n";
+                    int i = 0;
+                    for (; i + 8 <= size; i += 8) {
+                        text_ << "    movq " << i << "(%r11), %rax\n";
+                        text_ << "    movq %rax, " << mem(slot_[lid] + i) << "\n";
                     }
-                    stack_idx += static_cast<size_t>(slots_n);
+                    for (; i < size; ++i) {
+                        text_ << "    movb " << i << "(%r11), %al\n";
+                        text_ << "    movb %al, " << mem(slot_[lid] + i) << "\n";
+                    }
+                    stack_idx += static_cast<size_t>((size + 7) / 8);
                     continue;
                 }
                 for (const AbiPart& part : parts) {
                     const int dst = slot_[lid] + part.offset;
                     if (part.sse) {
-                        if (xreg >= 8) {
-                            fail("native backend: too many float parameters");
-                            return;
-                        }
                         text_ << "    movsd %xmm" << xreg << ", " << mem(dst) << "\n";
                         ++xreg;
                     } else {
-                        if (reg >= 6) {
-                            fail("native backend: too many parameters");
-                            return;
-                        }
                         text_ << "    movq " << kArgRegs64[reg] << ", " << mem(dst) << "\n";
                         ++reg;
                     }
@@ -4001,37 +4131,78 @@ private:
                     }
                     return true;
                 }
+                if (st.rhs.kind == MirRvalueKind::TaskJoin &&
+                    is_aggregate_kind(kind(st.rhs.type_id))) {
+                    if (!eval_operand(st.rhs.a)) return false;
+                    text_ << "    movq %rax, %rdi\n";
+                    text_ << "    call .Lrime_task_join\n";
+                    text_ << "    movq %rax, %r10\n";
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(st.rhs.type_id).size);
+                    int i = 0;
+                    for (; i + 8 <= size; i += 8) {
+                        text_ << "    movq " << i << "(%r10), %rax\n";
+                        text_ << "    movq %rax, " << mem_at(off + i, via_ptr) << "\n";
+                    }
+                    for (; i < size; ++i) {
+                        text_ << "    movb " << i << "(%r10), %al\n";
+                        text_ << "    movb %al, " << mem_at(off + i, via_ptr) << "\n";
+                    }
+                    return true;
+                }
+                if (st.rhs.kind == MirRvalueKind::VecIndex &&
+                    is_aggregate_kind(kind(st.rhs.type_id))) {
+                    if (!eval_operand(st.rhs.a)) return false;
+                    text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                    if (!eval_operand(st.rhs.b)) return false;
+                    text_ << "    movq %rax, %rsi\n";
+                    text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                    text_ << "    call .Lrime_vec_index\n";
+                    text_ << "    movq %rax, %r10\n";
+                    int off = 0; TypeId t = 0; bool via_ptr = false;
+                    if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
+                    const int size = static_cast<int>(layouts_.of(st.rhs.type_id).size);
+                    int i = 0;
+                    for (; i + 8 <= size; i += 8) {
+                        text_ << "    movq " << i << "(%r10), %rax\n";
+                        text_ << "    movq %rax, " << mem_at(off + i, via_ptr) << "\n";
+                    }
+                    for (; i < size; ++i) {
+                        text_ << "    movb " << i << "(%r10), %al\n";
+                        text_ << "    movb %al, " << mem_at(off + i, via_ptr) << "\n";
+                    }
+                    return true;
+                }
                 if (st.rhs.kind == MirRvalueKind::MapGet) {
                     const TypeId mt = st.rhs.a.type_id;
                     if (mt >= sem_.types.size()) return fail("native backend: invalid map type");
-                    const TypeKind kk = kind(sem_.types[mt].key_type);
-                    if (is_aggregate_kind(kk))
-                        return fail("native backend: aggregate map keys are not supported yet");
+                    const TypeId kt = sem_.types[mt].key_type;
+                    const int saved_off = 8 + static_cast<int>(scratch_slots_for_type(kt)) * 8;
                     int off = 0; TypeId t = 0; bool via_ptr = false;
                     if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
                     const int size = static_cast<int>(layouts_.of(t).size);
                     const int voff = static_cast<int>(layouts_.option_value_offset(t));
                     if (via_ptr) {
-                        text_ << "    movq %r11, " << mem(scratch_ + 24) << "\n";
+                        text_ << "    movq %r11, " << mem(scratch_ + saved_off) << "\n";
                         zero_range(off, size, true);
                     } else {
                         zero_range(off, size, false);
                     }
                     if (!eval_operand(st.rhs.a)) return false;
                     text_ << "    movq %rax, " << mem(scratch_) << "\n";
-                    if (!eval_operand(st.rhs.b)) return false;
-                    store_value_at(scratch_ + 8, false, kk);
+                    if (!emit_value_into(kt, scratch_ + 8, false, st.rhs.b)) return false;
                     text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                     text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
                     if (via_ptr) {
-                        text_ << "    movq " << mem(scratch_ + 24) << ", %r11\n";
+                        text_ << "    movq " << mem(scratch_ + saved_off) << ", %r11\n";
                         text_ << "    leaq " << (off + voff) << "(%r11), %rdx\n";
                     } else {
                         text_ << "    leaq " << mem(off + voff) << ", %rdx\n";
                     }
                     text_ << "    call .Lrime_map_get\n";
                     if (via_ptr) {
-                        text_ << "    movq " << mem(scratch_ + 24) << ", %r11\n";
+                        text_ << "    movq " << mem(scratch_ + saved_off) << ", %r11\n";
                         text_ << "    movb %al, " << off << "(%r11)\n";
                     } else {
                         text_ << "    movb %al, " << mem(off) << "\n";
@@ -4160,14 +4331,16 @@ private:
                 const uint32_t sid = it->second;
                 const FnSig& csig = sem_.functions[st.spawn_fn_idx];
                 const bool has_ret = csig.ret_type != sem_.unit_type() && csig.ret_type != kInvalidId;
-                const int ret_size = has_ret ? static_cast<int>(layouts_.of(csig.ret_type).size) : 0;
-                int arg_total = 8;
-                for (const MirOperand& arg : st.spawn_args) {
-                    int bytes = spawn_arg_bytes(sem_, arg);
-                    if (bytes < 0)
-                        return fail("native backend: aggregate spawn arguments are not supported yet");
-                    arg_total += bytes;
+                int ret_size = 0;
+                if (has_ret) {
+                    ret_size = static_cast<int>(layouts_.of(csig.ret_type).size);
+                    if (is_aggregate_kind(kind(csig.ret_type)))
+                        ret_size = std::max(8, static_cast<int>(align_up(
+                            static_cast<uint32_t>(std::max(ret_size, 1)), 8)));
                 }
+                int arg_total = 8;
+                for (const MirOperand& arg : st.spawn_args)
+                    arg_total += spawn_arg_bytes(sem_, layouts_, arg);
                 const std::string l_alloc = ".Lspawn_alloc_" + std::to_string(sid) + "_" + std::to_string(local_label_++);
                 const std::string l_ok = ".Lspawn_ok_" + std::to_string(sid) + "_" + std::to_string(local_label_++);
                 text_ << "    leaq " << mem(slot_[st.spawn_scope_local]) << ", %rdi\n";
@@ -4186,6 +4359,7 @@ private:
                 int arg_off = 8;
                 for (const MirOperand& arg : st.spawn_args) {
                     const TypeKind ak = kind(arg.type_id);
+                    const int bytes = spawn_arg_bytes(sem_, layouts_, arg);
                     if (arg.kind == MirOperandKind::AddrOf) {
                         if (!emit_addr_of(arg.place)) return false;
                         text_ << "    movq %rax, " << mem(scratch_ + 16) << "\n";
@@ -4194,14 +4368,49 @@ private:
                         text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
                         text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
                         text_ << "    movq %rdx, " << (arg_off + 8) << "(%rcx)\n";
-                        arg_off += spawn_arg_bytes(sem_, arg);
+                        arg_off += bytes;
                         continue;
                     } else if (is_float(ak)) {
                         if (!eval_operand(arg)) return false;
                         text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
                         text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd") << " %xmm0, "
                               << arg_off << "(%rcx)\n";
-                        arg_off += spawn_arg_bytes(sem_, arg);
+                        arg_off += bytes;
+                        continue;
+                    } else if (is_aggregate_kind(ak)) {
+                        const int size = static_cast<int>(layouts_.of(arg.type_id).size);
+                        text_ << "    movq " << mem(scratch_ + 8) << ", %r10\n";
+                        for (int i = 0; i + 8 <= bytes; i += 8)
+                            text_ << "    movq $0, " << (arg_off + i) << "(%r10)\n";
+                        for (int i = (bytes / 8) * 8; i < bytes; ++i)
+                            text_ << "    movb $0, " << (arg_off + i) << "(%r10)\n";
+                        if (arg.kind == MirOperandKind::Const &&
+                            (arg.constant.kind == MirConstKind::EnumUnitTag ||
+                             arg.constant.kind == MirConstKind::OptionNone)) {
+                            if (arg.constant.kind == MirConstKind::EnumUnitTag) {
+                                const int64_t tag = sem_.enums[arg.constant.enum_idx]
+                                                         .variants[arg.constant.variant_idx].tag;
+                                text_ << "    movl $" << tag << ", " << arg_off << "(%r10)\n";
+                            }
+                        } else if (arg.kind == MirOperandKind::Copy ||
+                                   arg.kind == MirOperandKind::Move) {
+                            int soff = 0;
+                            TypeId stype = 0;
+                            bool sptr = false;
+                            if (!resolve_place(arg.place, soff, stype, sptr)) return false;
+                            int i = 0;
+                            for (; i + 8 <= size; i += 8) {
+                                text_ << "    movq " << mem_at(soff + i, sptr) << ", %rax\n";
+                                text_ << "    movq %rax, " << (arg_off + i) << "(%r10)\n";
+                            }
+                            for (; i < size; ++i) {
+                                text_ << "    movb " << mem_at(soff + i, sptr) << ", %al\n";
+                                text_ << "    movb %al, " << (arg_off + i) << "(%r10)\n";
+                            }
+                        } else {
+                            return fail("native backend: unsupported aggregate spawn argument");
+                        }
+                        arg_off += bytes;
                         continue;
                     } else {
                         if (!eval_operand(arg)) return false;
@@ -4210,7 +4419,7 @@ private:
                     text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
                     text_ << "    movq " << mem(scratch_ + 16) << ", %rax\n";
                     text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
-                    arg_off += spawn_arg_bytes(sem_, arg);
+                    arg_off += bytes;
                 }
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    xorl %esi, %esi\n";
@@ -4294,13 +4503,10 @@ private:
                 text_ << "    call .Lrime_string_free\n";
                 return true;
             case MirStmtKind::VecPush: {
-                const TypeKind vk = kind(st.rhs.b.type_id);
-                if (is_aggregate_kind(vk))
-                    return fail("native backend: aggregate vec values are not supported yet");
                 if (!eval_operand(st.rhs.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
-                if (!eval_operand(st.rhs.b)) return false;
-                store_value_at(scratch_ + 8, false, vk);
+                if (!emit_value_into(st.rhs.b.type_id, scratch_ + 8, false, st.rhs.b))
+                    return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
                 text_ << "    call .Lrime_vec_push\n";
@@ -4322,21 +4528,17 @@ private:
             case MirStmtKind::MapInsert: {
                 const TypeId mt = st.rhs.a.type_id;
                 if (mt >= sem_.types.size()) return fail("native backend: invalid map type");
-                const TypeKind kk = kind(sem_.types[mt].key_type);
-                const TypeKind vk = kind(sem_.types[mt].elem_type);
-                if (is_aggregate_kind(kk))
-                    return fail("native backend: aggregate map keys are not supported yet");
-                if (is_aggregate_kind(vk))
-                    return fail("native backend: aggregate map values are not supported yet");
+                const TypeId kt = sem_.types[mt].key_type;
+                const TypeId vt = sem_.types[mt].elem_type;
+                const int key_off = 8;
+                const int val_off = key_off + static_cast<int>(scratch_slots_for_type(kt)) * 8;
                 if (!eval_operand(st.rhs.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
-                if (!eval_operand(st.rhs.b)) return false;
-                store_value_at(scratch_ + 8, false, kk);
-                if (!eval_operand(st.rhs.c)) return false;
-                store_value_at(scratch_ + 24, false, vk);
+                if (!emit_value_into(kt, scratch_ + key_off, false, st.rhs.b)) return false;
+                if (!emit_value_into(vt, scratch_ + val_off, false, st.rhs.c)) return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
-                text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
-                text_ << "    leaq " << mem(scratch_ + 24) << ", %rdx\n";
+                text_ << "    leaq " << mem(scratch_ + key_off) << ", %rsi\n";
+                text_ << "    leaq " << mem(scratch_ + val_off) << ", %rdx\n";
                 text_ << "    call .Lrime_map_insert\n";
                 return true;
             }
@@ -4609,8 +4811,27 @@ private:
                     text_ << "    xorl %eax, %eax\n";
                     return true;
                 }
-                if (is_aggregate_kind(tk))
-                    return fail("native backend: aggregate task join results are not supported yet");
+                if (is_aggregate_kind(tk)) {
+                    std::vector<AbiPart> parts;
+                    if (!classify_aggregate(rv.type_id, parts))
+                        return fail("native backend: unsupported aggregate task join result");
+                    text_ << "    movq %rax, %r11\n";
+                    int int_idx = 0;
+                    int sse_idx = 0;
+                    for (const AbiPart& part : parts) {
+                        if (part.sse) {
+                            text_ << "    movsd " << part.offset << "(%r11), %xmm" << sse_idx << "\n";
+                            ++sse_idx;
+                        } else if (int_idx == 0) {
+                            text_ << "    movq " << part.offset << "(%r11), %rax\n";
+                            ++int_idx;
+                        } else {
+                            text_ << "    movq " << part.offset << "(%r11), %rdx\n";
+                            ++int_idx;
+                        }
+                    }
+                    return true;
+                }
                 if (tk == TypeKind::Str) {
                     text_ << "    movq %rax, %r11\n";
                     text_ << "    movq 0(%r11), %rax\n";
@@ -4641,13 +4862,9 @@ private:
                 return true;
             }
             case MirRvalueKind::ChanSend: {
-                const TypeKind vk = kind(rv.b.type_id);
-                if (is_aggregate_kind(vk))
-                    return fail("native backend: aggregate channel values are not supported yet");
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
-                if (!eval_operand(rv.b)) return false;
-                store_value_at(scratch_ + 8, false, vk);
+                if (!emit_value_into(rv.b.type_id, scratch_ + 8, false, rv.b)) return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
                 text_ << "    call .Lrime_chan_send\n";
@@ -4739,8 +4956,6 @@ private:
                 return true;
             case MirRvalueKind::VecIndex: {
                 const TypeKind ek = kind(rv.type_id);
-                if (is_aggregate_kind(ek))
-                    return fail("native backend: aggregate vec elements are not supported yet");
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
                 if (!eval_operand(rv.b)) return false;
@@ -4748,6 +4963,27 @@ private:
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    call .Lrime_vec_index\n";
                 // %rax = pointer to the element; load it according to its type.
+                if (is_aggregate_kind(ek)) {
+                    std::vector<AbiPart> parts;
+                    if (!classify_aggregate(rv.type_id, parts))
+                        return fail("native backend: unsupported aggregate vec element");
+                    text_ << "    movq %rax, %r11\n";
+                    int int_idx = 0;
+                    int sse_idx = 0;
+                    for (const AbiPart& part : parts) {
+                        if (part.sse) {
+                            text_ << "    movsd " << part.offset << "(%r11), %xmm" << sse_idx << "\n";
+                            ++sse_idx;
+                        } else if (int_idx == 0) {
+                            text_ << "    movq " << part.offset << "(%r11), %rax\n";
+                            ++int_idx;
+                        } else {
+                            text_ << "    movq " << part.offset << "(%r11), %rdx\n";
+                            ++int_idx;
+                        }
+                    }
+                    return true;
+                }
                 if (ek == TypeKind::Str) {
                     text_ << "    movq 8(%rax), %rdx\n";
                     text_ << "    movq 0(%rax), %rax\n";
@@ -4760,15 +4996,11 @@ private:
                 return true;
             }
             case MirRvalueKind::VecSet: {
-                const TypeKind ek = kind(rv.elem_type);
-                if (is_aggregate_kind(ek))
-                    return fail("native backend: aggregate vec values are not supported yet");
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
                 if (!eval_operand(rv.b)) return false;
                 text_ << "    movq %rax, " << mem(scratch_ + 8) << "\n";
-                if (!eval_operand(rv.c)) return false;
-                store_value_at(scratch_ + 16, false, ek);
+                if (!emit_value_into(rv.c.type_id, scratch_ + 16, false, rv.c)) return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    movq " << mem(scratch_ + 8) << ", %rsi\n";
                 text_ << "    leaq " << mem(scratch_ + 16) << ", %rdx\n";
@@ -4829,13 +5061,10 @@ private:
                 return true;
             case MirRvalueKind::MapContains:
             case MirRvalueKind::MapRemove: {
-                const TypeKind kk = kind(sem_.types[rv.a.type_id].key_type);
-                if (is_aggregate_kind(kk))
-                    return fail("native backend: aggregate map keys are not supported yet");
+                const TypeId kt = sem_.types[rv.a.type_id].key_type;
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
-                if (!eval_operand(rv.b)) return false;
-                store_value_at(scratch_ + 8, false, kk);
+                if (!emit_value_into(kt, scratch_ + 8, false, rv.b)) return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
                 text_ << "    call "
@@ -5313,6 +5542,13 @@ private:
             text_ << "    movq $0, " << mem_at(off + i, via_ptr) << "\n";
         for (; i < size; ++i)
             text_ << "    movb $0, " << mem_at(off + i, via_ptr) << "\n";
+    }
+
+    // Number of 8-byte scratch slots needed to stage one value of this type.
+    size_t scratch_slots_for_type(TypeId t) {
+        if (t == kInvalidId || t >= sem_.types.size()) return 1;
+        const uint32_t sz = layouts_.of(t).size;
+        return std::max<size_t>(1, (sz + 7) / 8);
     }
 
     // Stores an operand value into an aggregate field/payload slot. Scalars,
@@ -8235,7 +8471,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    .text\n";
     for (const auto& kv : spawn_ids) {
         std::string err;
-        if (!emit_spawn_trampoline(text, sem, *kv.first, kv.second, err)) {
+        if (!emit_spawn_trampoline(text, sem, layouts, *kv.first, kv.second, err)) {
             out.ok = false;
             out.error = err;
             return out;

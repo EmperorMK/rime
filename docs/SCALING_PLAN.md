@@ -2,6 +2,14 @@
 
 Date: 2026-12-29. Baseline: `b04e99e` (README advantages section pushed).
 
+Status: Priority 1 complete. All 44 `tests/integration/*.rime` programs compile
+natively with zero declines and match the C99 backend byte-for-byte. Aggregate
+payload shapes (spawn arguments and returns, `Task.join` results, channels,
+`Vec` and `Map`) are supported, including System V stack spill for excess
+arguments and hidden return pointers for memory-class aggregates.
+`make test` passes 236/236 in this container (21 optional clang strict-C checks
+skipped when `clang` is absent).
+
 ## Context
 
 The native x86-64 backend (`compiler/backend/x86_64_backend.cpp`) currently
@@ -34,8 +42,10 @@ Ordered by leverage (programs unlocked per fix):
 2. **C-interop gaps (3 programs).** Function pointers (`extern_callback`),
    extern `cstr` constants (`extern_cstr`), aggregate extern parameters
    (`extern_struct`).
-3. **Concurrency payload shapes.** Aggregate spawn arguments/returns and
-   aggregate channel values (declines documented in KNOWN_LIMITATIONS.md).
+3. **Concurrency payload shapes (done).** Aggregate spawn arguments/returns,
+   aggregate join results, aggregate channel values, and aggregate `Vec`/`Map`
+   payloads are supported with System V classification, stack spill and hidden
+   return pointers. See KNOWN_LIMITATIONS.md for the remaining rarer declines.
 
 ### Verification protocol (every batch)
 

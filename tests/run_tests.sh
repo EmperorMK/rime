@@ -750,6 +750,110 @@ if "$RIME" --emit-asm "$TMP_P7/aggregates.rime" > "$TMP_P7/aggregates.s" 2>/dev/
 else
     fail "native aggregate arguments and returns match C backend"
 fi
+cat > "$TMP_P7/aggregate_payloads.rime" <<'EOF'
+pub struct Pair {
+    pub x: i32
+    pub y: i32
+}
+pub struct Big {
+    pub a: i64
+    pub b: i64
+    pub c: i64
+}
+fn sum_pair(p: Pair) -> i32 {
+    return p.x + p.y
+}
+fn sum_big(b: Big) -> i64 {
+    return b.a + b.b + b.c
+}
+fn make_pair(x: i32, y: i32) -> Pair {
+    return Pair { x: x, y: y }
+}
+fn make_big(a: i64, b: i64, c: i64) -> Big {
+    return Big { a: a, b: b, c: c }
+}
+fn many_agg(p: Pair, b: Big, n: i64, q: Pair, m: i64) -> i64 {
+    let ps = (p.x + p.y) as i64
+    let qs = (q.x + q.y) as i64
+    return ps + b.a + b.b + b.c + n + qs + m
+}
+fn producer(ch: Channel<Pair>) {
+    ch.send(Pair { x: 10, y: 20 })
+    ch.send(Pair { x: 30, y: 40 })
+    ch.close()
+}
+fn big_producer(ch: Channel<Big>) {
+    ch.send(Big { a: 100, b: 200, c: 300 })
+    ch.close()
+}
+pub fn main() -> i32 {
+    scope s {
+        let t1 = s.spawn(sum_pair(Pair { x: 3, y: 4 }))
+        let t2 = s.spawn(make_pair(5, 6))
+        let t3 = s.spawn(sum_big(Big { a: 1, b: 2, c: 3 }))
+        let t4 = s.spawn(make_big(7, 8, 9))
+        println(t1.join())
+        println(t2.join().x)
+        println(t3.join())
+        println(t4.join().c)
+    }
+    let ch = channel<Pair>(2)
+    scope s2 {
+        s2.spawn(producer(ch))
+        match ch.recv() {
+            Some(p) => println(p.x + p.y)
+            None => println(-1)
+        }
+        match ch.recv() {
+            Some(p) => println(p.x * p.y)
+            None => println(-1)
+        }
+    }
+    let bch = channel<Big>(1)
+    scope s3 {
+        s3.spawn(big_producer(bch))
+        match bch.recv() {
+            Some(b) => println(b.a + b.b + b.c)
+            None => println(-1)
+        }
+    }
+    var v = vec<Pair>(4)
+    v.push(Pair { x: 1, y: 2 })
+    v.push(Pair { x: 3, y: 4 })
+    println(v[0].x)
+    println(v[1].y)
+    println(v.len())
+    v.set(1, Pair { x: 8, y: 9 })
+    println(v[1].x + v[1].y)
+    let vb = vec<Big>(2)
+    vb.push(Big { a: 5, b: 6, c: 7 })
+    println(vb[0].b)
+    let m = map<Pair, Pair>(2)
+    m.insert(Pair { x: 1, y: 2 }, Pair { x: 3, y: 4 })
+    println(m.contains(Pair { x: 1, y: 2 }))
+    match m.get(Pair { x: 1, y: 2 }) {
+        Some(p) => println(p.y)
+        None => println(-1)
+    }
+    println(m.remove(Pair { x: 1, y: 2 }))
+    println(m.len())
+    let mb = map<Pair, Big>(2)
+    mb.insert(Pair { x: 2, y: 3 }, Big { a: 4, b: 5, c: 6 })
+    match mb.get(Pair { x: 2, y: 3 }) {
+        Some(b) => println(b.c)
+        None => println(-1)
+    }
+    println(many_agg(Pair { x: 1, y: 2 }, Big { a: 3, b: 4, c: 5 }, 6, Pair { x: 7, y: 8 }, 9))
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP_P7/aggregate_payloads.rime" > "$TMP_P7/aggregate_payloads.s" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/aggregate_payloads.s" -o "$TMP_P7/aggregate_payloads_native" 2>/dev/null \
+   && [ "$("$TMP_P7/aggregate_payloads_native")" = "$("$RIME" run "$TMP_P7/aggregate_payloads.rime")" ]; then
+    pass "native aggregate spawn, join, channel, vec and map payloads match C backend"
+else
+    fail "native aggregate spawn, join, channel, vec and map payloads match C backend"
+fi
 if "$RIME" --emit-asm tests/integration/adts_match.rime > "$TMP_P7/adts.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/adts.s" -o "$TMP_P7/adts_native" 2>/dev/null \
    && [ "$("$TMP_P7/adts_native")" = "$("$RIME" run tests/integration/adts_match.rime)" ]; then
@@ -925,20 +1029,16 @@ else
     pass "native driver rejects library mode"
 fi
 cat > "$TMP_P7/native_fallback.rime" <<'RIME_EOF'
-pub struct Pair {
-    pub x: i32
-    pub y: i32
+pub struct Named {
+    pub name: str
+    pub age: i32
 }
-fn sum_pair(p: Pair) -> i32 {
-    return p.x + p.y
+fn get_name(n: Named) -> str {
+    return n.name
 }
 pub fn main() -> i32 {
-    var total = 0
-    scope s {
-        let t = s.spawn(sum_pair(Pair { x: 3, y: 4 }))
-        total = t.join()
-    }
-    println(total)
+    let n = Named { name: "fallback", age: 3 }
+    println(get_name(n))
     return 0
 }
 RIME_EOF

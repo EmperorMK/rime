@@ -134,14 +134,19 @@ aggregates:
   (`new`/`load`/`store`/`add`/`free`), `ScopeSpawn` with per-site pthread
   trampolines and a native `.Lrime_*` runtime (`.Lrime_scope_register`,
   `.Lrime_task_join`, `.Lrime_scope_free`, `.Lrime_chan_new/send/recv/close/free`,
-  `.Lrime_atomic_new`). Mirrors `mir_c99_backend.cpp`'s runtime exactly. Limits:
-  spawn arguments are scalar/pointer/float/`str` (aggregate spawn arguments,
-  aggregate spawn returns, aggregate join results and aggregate channel values
-  are declined with a diagnostic), spawn args must fit in six integer and eight
-  float registers, and the runtime assumes x86-64 Linux/glibc pthread sizes
-  (`pthread_t` 8, `pthread_mutex_t` 40, `pthread_cond_t` 48).
-- Not yet supported: advanced spawn/channel payload shapes listed above.
-  Unsupported programs fail with a codegen diagnostic instead of miscompiling.
+  `.Lrime_atomic_new`). Mirrors `mir_c99_backend.cpp`'s runtime exactly.
+  Spawn arguments and returns, `Task.join` results, and channel values may be
+  scalars, `str` or aggregates; aggregates use the same System V classification
+  as ordinary calls (register class up to 16 bytes, stack spill when argument
+  registers run out, hidden return pointer when larger than 16 bytes).
+  `Vec`, `Map` and channels also accept aggregate elements, keys and values.
+  The runtime assumes x86-64 Linux/glibc pthread sizes (`pthread_t` 8,
+  `pthread_mutex_t` 40, `pthread_cond_t` 48).
+- Unsupported constructs fail with a codegen diagnostic instead of miscompiling
+  (under `--native` build/run the driver falls back to C99 with a note; explicit
+  `--emit-asm` reports the error). Remaining native gaps include `str` return
+  values coming from place projections (for example returning a struct field)
+  and some nested/projected aggregate destinations.
 - Nested aggregate values: struct literals with aggregate fields, enum payloads,
   `Option`/`Result` constructors with aggregate values, aggregate call
   arguments coming from place projections (e.g. `ref.read().field`), and
@@ -171,8 +176,9 @@ aggregates:
   `option_result_try`, `modules_stdlib`, `ownership_disjoint`, `regions_drop`,
   `channel_atomic`, `scope_spawn`, floats, `str` values/equality/calls, stack
   arguments, struct arguments and returns, large aggregate arguments and
-  returns, `inout`, float and str aggregate fields, plus driver-level checks
-  for `rime run --native` and `rime build --native`). All 44
+  returns, aggregate spawn/join/channel/vec/map payloads, `inout`, float and
+  str aggregate fields, plus driver-level checks for `rime run --native` and
+  `rime build --native`). All 44
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
