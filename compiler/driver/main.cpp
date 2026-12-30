@@ -89,6 +89,12 @@ std::string executable_path(std::string path) {
     return path;
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+constexpr bool kNativeX86_64Supported = true;
+#else
+constexpr bool kNativeX86_64Supported = false;
+#endif
+
 // One content-addressed binary cache shared across all projects.
 // Location: RIME_CACHE_DIR, else $XDG_CACHE_HOME/rime, else ~/.cache/rime.
 // Hard size limit: RIME_CACHE_LIMIT_MB (default 200 MB); oldest entries are
@@ -444,6 +450,10 @@ int main(int argc, char** argv) {
         std::cerr << "error: --native is only valid with build, run or --emit-asm\n";
         return 1;
     }
+    if (native_explicit && !kNativeX86_64Supported) {
+        std::cerr << "error: --native is only supported on Linux x86-64; use the portable C99 backend\n";
+        return 1;
+    }
 
     // Resolve rime.toml manifest when given a directory or manifest path
     rime::Manifest manifest;
@@ -476,14 +486,15 @@ int main(int argc, char** argv) {
         out_path = executable_path(out_path);
     }
 
-    // Debug builds use the native backend by default; it falls back to C99
-    // automatically for constructs it does not support yet. An explicit
-    // --cc/CC selects the portable C99 path (the native backend emits x86-64
-    // assembly only), --legacy-c99 forces C99, and release builds keep C99
+    // Debug builds on Linux x86-64 use the native backend by default; it falls
+    // back to C99 automatically for constructs it does not support yet. Other
+    // hosts use the portable C99 backend by default because the native backend
+    // emits Linux x86-64 SysV assembly. An explicit --cc/CC selects the
+    // portable C99 path, --legacy-c99 forces C99, and release builds keep C99
     // unless --native.
-    if (!native_backend && !no_native && !legacy_c99 && !library_static && !library_shared &&
-        !cc_explicit && profile != rime::OptProfile::Release &&
-        (cmd == "build" || cmd == "run")) {
+    if (kNativeX86_64Supported && !native_backend && !no_native && !legacy_c99 &&
+        !library_static && !library_shared && !cc_explicit &&
+        profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
         native_backend = true;
     }
 

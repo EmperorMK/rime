@@ -6,7 +6,7 @@
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 1,947,640 bytes, zero warnings; **283/283 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 1,947,640 bytes, zero warnings; **285/285 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
 >
 > **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums on [`releases`](https://github.com/EmperorMK/rime/releases).
 
@@ -23,7 +23,7 @@
   → runtime helpers: regions, channels, atomics, vec/map, arena
 ```
 
-The native backend declines with a diagnostic instead of miscompiling, and the driver falls back to C99 with a note. All 45 `tests/integration/` programs compile natively with zero declines and match C99 byte-for-byte (`tests/native_sweep.sh`, run in CI).
+The native backend declines with a diagnostic instead of miscompiling, and the driver falls back to C99 with a note. All 53 runnable `tests/integration/` programs compile natively with zero declines and match C99 byte-for-byte (`tests/native_sweep.sh`, run in CI).
 
 ## Measured (2026-12-29, 2-CPU container, indicative)
 
@@ -94,7 +94,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
 - Fresh 9-run interleaved Rime vs `gcc -O3` C harness (2026-12-29, outputs match on all five): the C99 path tracks C on the larger workloads (`fib` 0.94x, `primes` 1.13x, `collatz` 1.01x, `mandelbrot` 1.00x) and is 0.59x on the sub-2 ms `match_eval`; the native x86-64 backend is faster on `collatz` (0.89x), `match_eval` (0.83x) and `primes` (0.95x), near parity on `fib` (1.04x), and slower on `mandelbrot` (1.51x).
 - **Current limits (`rime 0.1.0-stable`):** no package registry or remote dependency resolution (local path dependencies in `rime.toml` are supported), a flat module namespace, no known valid construct declined by the native backend (declines still fall back to C99), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
-- **Tests:** `make test` reports 283 passed, 0 failed in this container without `clang`; optional clang strict-C checks are skipped when `clang` is absent.
+- **Tests:** `make test` reports 285 passed, 0 failed in this container without `clang`; optional clang strict-C checks are skipped when `clang` is absent.
 
 ## Key Documents
 - **Core specs:** [`LANGUAGE_SPEC.md`](./LANGUAGE_SPEC.md), [`TYPE_SYSTEM.md`](./TYPE_SYSTEM.md), [`MEMORY_MODEL.md`](./MEMORY_MODEL.md), [`CONCURRENCY_MODEL.md`](./CONCURRENCY_MODEL.md)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves Rime's portable C99 path on the current host platform.
+# Proves Rime's portable C99 path and default backend selection on the host platform.
 # Used by the CI matrix for Linux x86-64, Linux arm64, macOS and Windows (MSYS2).
 # Usage: bash tests/c99_platform.sh [path-to-rime]
 set -euo pipefail
@@ -52,6 +52,22 @@ check_run() {
     fi
 }
 
+check_run_default() {
+    local name="$1"
+    local file="$2"
+    local expected="$3"
+    local got rc
+    set +e
+    got="$("$RIME" run "$file" 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] && [ "$got" = "$expected" ]; then
+        pass "rime run (default): $name"
+    else
+        fail "rime run (default): $name (rc=$rc, got [$got])"
+    fi
+}
+
 check_strict() {
     local name="$1"
     local file="$2"
@@ -85,6 +101,10 @@ VEC_EXPECTED=$'10\n30\nworld\n60'
 MODULES_EXPECTED=$'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024'
 JSON_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse'
 HTTP_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue'
+
+# Default backend selection: native on Linux x86-64, portable C99 elsewhere.
+check_run_default "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
+check_run_default "http_parse" tests/integration/http_parse.rime "$HTTP_EXPECTED"
 
 check_run "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
 check_run "vec_index" tests/integration/vec_index.rime "$VEC_EXPECTED"

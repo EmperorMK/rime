@@ -167,7 +167,7 @@ aggregates:
   `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 45 integration programs compile natively
+  `--emit-asm` reports the error). All 53 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit`, ordering `str`
   values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
@@ -207,15 +207,20 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). All 45
+  --native`). All 53 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
 ## Platform and environment
 
-- Tested only on Linux/x86-64 (Debian 13). The compiler relies on POSIX headers
-  (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins;
-  Windows and other targets are untested.
+- The full test suite and native x86-64 backend are tested on Linux/x86-64
+  (Debian 13). The compiler builds and the portable C99 path is tested in CI on
+  Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 (MSYS2), via
+  `tests/c99_platform.sh`. The compiler relies on POSIX headers (`unistd.h`,
+  `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins; native
+  Windows outside an MSYS2 environment is not supported. The native x86-64
+  backend and its default Debug selection are Linux/x86-64 only; other hosts
+  default to the portable C99 backend.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - No signed releases or supply-chain verification.
