@@ -1,0 +1,103 @@
+// HTTP server breadth: request parsing, response building and one-shot serving.
+use std.http
+
+fn show_opt(value: str?) {
+    match value {
+        Some(s) => println(s)
+        None => println("none")
+    }
+}
+
+pub fn main() -> i32 {
+    let listener = tcp_listen("127.0.0.1", 0)
+    println(listener.is_open())
+    let port = listener.port()
+    let client = tcp_connect("127.0.0.1", port)
+    println(client.is_open())
+
+    // Custom accept + parse + respond path.
+    let request = "GET /hello?name=rime HTTP/1.1\r\nHost: localhost\r\nX-Test: yes\r\n\r\n"
+    println(client.send(request) > 0)
+    let server = listener.accept()
+    println(server.is_open())
+    let raw = http_read_request(server)
+    let req = http_parse_request(raw.as_str())
+    println(req.method())
+    println(req.target())
+    println(req.path())
+    println(req.query())
+    println(req.version())
+    show_opt(req.header("x-test"))
+    show_opt(req.header("missing"))
+    show_opt(http_header(raw.as_str(), "HOST"))
+
+    let response = http_response(200, "text/plain", "hello, rime")
+    println(response.as_str().starts_with("HTTP/1.1 200 OK\r\n"))
+    println(response.as_str().contains("Content-Type: text/plain\r\n"))
+    println(response.as_str().contains("Content-Length: 11\r\n"))
+    println(response.as_str().ends_with("\r\n\r\nhello, rime"))
+    println(server.send(response.as_str()) > 0)
+    server.close()
+
+    let client_raw = string_new()
+    var done = false
+    while !done {
+        match client.recv(4096) {
+            Some(chunk) => client_raw.push(chunk)
+            None => done = true
+        }
+    }
+    client.close()
+    let parsed = http_parse(client_raw.as_str())
+    println(parsed.ok())
+    println(parsed.body())
+
+    // One-shot server helper.
+    let client2 = tcp_connect("127.0.0.1", port)
+    let request2 = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping"
+    println(client2.send(request2) > 0)
+    println(http_serve_once(listener, 201, "text/plain", "created"))
+    let raw2 = string_new()
+    var done2 = false
+    while !done2 {
+        match client2.recv(4096) {
+            Some(chunk) => raw2.push(chunk)
+            None => done2 = true
+        }
+    }
+    client2.close()
+    let parsed2 = http_parse(raw2.as_str())
+    match parsed2.status_code() {
+        Some(code) => println(code == 201)
+        None => println(false)
+    }
+    println(parsed2.body() == "created")
+
+    // Content-Length request body is read before returning the request.
+    let client3 = tcp_connect("127.0.0.1", port)
+    let request3 = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping"
+    println(client3.send(request3) > 0)
+    let server3 = listener.accept()
+    let raw3 = http_read_request(server3)
+    let req3 = http_parse_request(raw3.as_str())
+    println(req3.body())
+    let empty = http_response(204, "text/plain", "")
+    println(empty.as_str().contains("HTTP/1.1 204 No Content\r\n"))
+    println(empty.as_str().ends_with("\r\n\r\n"))
+    println(server3.send(empty.as_str()) > 0)
+    server3.close()
+    let client3_raw = string_new()
+    var done3 = false
+    while !done3 {
+        match client3.recv(4096) {
+            Some(chunk) => client3_raw.push(chunk)
+            None => done3 = true
+        }
+    }
+    client3.close()
+    println(http_parse(client3_raw.as_str()).body() == "")
+
+    listener.close()
+    println(listener.is_open())
+    return 0
+}

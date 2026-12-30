@@ -1,0 +1,7 @@
+[package]
+name = "missing"
+version = "0.1.0"
+entry = "src/main.rime"
+
+[dependencies]
+ghost = { path = "../does_not_exist" }

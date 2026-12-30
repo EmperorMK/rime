@@ -24,6 +24,7 @@
 #include <sstream>
 #include <string>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -77,6 +78,15 @@ std::string shell_quote(const std::string& s) {
     }
     out.push_back('\'');
     return out;
+}
+
+std::string executable_path(std::string path) {
+#if defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)
+    if (path.size() < 4 || path.compare(path.size() - 4, 4, ".exe") != 0) {
+        path += ".exe";
+    }
+#endif
+    return path;
 }
 
 // One content-addressed binary cache shared across all projects.
@@ -462,6 +472,9 @@ int main(int argc, char** argv) {
         else if (library_shared) out_path = "librime.so";
         else out_path = "a.out";
     }
+    if ((cmd == "build" || cmd == "run") && !library_static && !library_shared) {
+        out_path = executable_path(out_path);
+    }
 
     // Debug builds use the native backend by default; it falls back to C99
     // automatically for constructs it does not support yet. An explicit
@@ -512,7 +525,11 @@ int main(int argc, char** argv) {
     const std::string main_source_key = src.text;
     rime::AstArena ast;
     std::vector<std::string> module_files;
-    if (!rime::load_program(input_path, src, ast, diags, &module_files)) {
+    std::vector<rime::ModuleDependency> module_deps;
+    for (const auto& dep : manifest.dependencies) {
+        module_deps.push_back(rime::ModuleDependency{dep.name, dep.path, dep.entry});
+    }
+    if (!rime::load_program(input_path, src, ast, diags, &module_files, module_deps)) {
         if (diags.has_errors()) std::cerr << diags.render(src);
         return 1;
     }
@@ -531,6 +548,9 @@ int main(int argc, char** argv) {
                             "|native=" + std::string(native_backend ? "1" : "0") + "|v=0.7.0" +
                             "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
+        for (const auto& dep : manifest.dependencies) {
+            key += "|dep=" + dep.name + ":" + dep.path + ":" + dep.entry;
+        }
         for (const std::string& mf : module_files) {
             std::string mtext;
             if (read_file(mf, mtext)) key += "|m=" + mtext;

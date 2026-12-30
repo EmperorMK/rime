@@ -1,0 +1,7 @@
+[package]
+name = "cycle_b"
+version = "0.1.0"
+entry = "src/main.rime"
+
+[dependencies]
+cycle_a = { path = "../cycle_a" }

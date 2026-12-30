@@ -1,0 +1,10 @@
+use helper.{greet}
+use helper.math.{add}
+use leaf.{leaf_value}
+
+pub fn main() -> i32 {
+    println(greet())
+    println(add(20, 22))
+    println(leaf_value())
+    return 0
+}

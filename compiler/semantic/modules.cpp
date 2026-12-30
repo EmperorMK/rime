@@ -119,7 +119,8 @@ std::string package_dir(const std::string& file) {
 
 } // namespace
 
-std::string resolve_module_file(const std::string& from_file, std::string_view module_path) {
+std::string resolve_module_file(const std::string& from_file, std::string_view module_path,
+                                 const std::vector<ModuleDependency>& dependencies) {
     std::vector<std::string> segs;
     size_t start = 0;
     while (start <= module_path.size()) {
@@ -130,6 +131,36 @@ std::string resolve_module_file(const std::string& from_file, std::string_view m
         start = dot + 1;
     }
     if (segs.empty()) return {};
+
+    std::error_code ec;
+    // A path dependency owns its top-level module prefix.
+    for (const auto& dep : dependencies) {
+        if (dep.name != segs[0]) continue;
+        fs::path dep_dir(dep.dir);
+        std::vector<fs::path> candidates;
+        if (segs.size() == 1) {
+            if (!dep.entry.empty()) candidates.push_back(dep_dir / dep.entry);
+            candidates.push_back(dep_dir / "src" / "main.rime");
+            candidates.push_back(dep_dir / (dep.name + ".rime"));
+        } else {
+            fs::path rel;
+            for (size_t i = 1; i < segs.size(); ++i) {
+                if (segs[i].empty()) return {};
+                rel /= segs[i];
+            }
+            rel += ".rime";
+            candidates.push_back(dep_dir / rel);
+            candidates.push_back(dep_dir / "src" / rel);
+            candidates.push_back(dep_dir / "stdlib" / rel);
+        }
+        for (const auto& candidate : candidates) {
+            if (fs::is_regular_file(candidate, ec)) {
+                return canonical_path(candidate.string());
+            }
+        }
+        return {};
+    }
+
     fs::path rel;
     for (const auto& seg : segs) {
         if (seg.empty()) return {};
@@ -137,7 +168,6 @@ std::string resolve_module_file(const std::string& from_file, std::string_view m
     }
     rel += ".rime";
 
-    std::error_code ec;
     fs::path abs = fs::absolute(fs::path(from_file), ec);
     fs::path dir_start = abs.parent_path();
     std::vector<fs::path> roots;
@@ -160,7 +190,8 @@ std::string resolve_module_file(const std::string& from_file, std::string_view m
 }
 
 bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
-                   Diagnostics& diags, std::vector<std::string>* module_files) {
+                   Diagnostics& diags, std::vector<std::string>* module_files,
+                   const std::vector<ModuleDependency>& dependencies) {
     std::string main_text;
     if (!read_all(path, main_text)) {
         diags.error("E0600", "could not open '" + path + "'", {0, 0});
@@ -186,7 +217,7 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
     std::function<void(const std::string&, const std::string&, uint32_t)> discover =
         [&](const std::string& from_file, const std::string& text, uint32_t base) {
             for (const UseSpec& us : scan_uses(text)) {
-                std::string found = resolve_module_file(from_file, us.path);
+                std::string found = resolve_module_file(from_file, us.path, dependencies);
                 if (found.empty()) continue;
                 bool is_active = false;
                 for (const auto& entry : active) {
@@ -294,7 +325,8 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         if (!mod_by_name.count(name)) {
             diags.error("E0601", "cannot find module '" + name + "' (looked for '" + name +
                                        ".rime' and stdlib/'" + name +
-                                       ".rime' in the importing file's directory and its parents)",
+                                       ".rime' in the importing file's directory, its parents, "
+                                       "and declared path dependencies)",
                          sel.span);
         }
     }

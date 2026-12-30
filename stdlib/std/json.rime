@@ -16,6 +16,10 @@
 // JSON_MAX_DEPTH). Numbers are exposed as i64 via `num`: fractional or
 // exponent forms are validated but their value is not represented (`num`
 // stays 0 and `text` keeps the raw token).
+//
+// Typed accessors (`json_bool`, `json_i64`, `json_string`), an object size
+// helper, and serialization helpers (`json_escape`, `json_quote`,
+// `json_encode`) are included for building responses from parsed values.
 
 // Upper bound used for open-ended slices; `str.slice` clamps to the string end.
 pub const JSON_VIEW_END: i64 = 9223372036854775807
@@ -550,4 +554,130 @@ pub fn json_array_at(j: Json, i: i64) -> Json? {
         pos = json_skip_ws(inner, pos + 1)
     }
     return None
+}
+
+// Number of entries in an Object's raw text, or 0 when `j` is not an Object.
+pub fn json_object_len(j: Json) -> i64 {
+    if json_kind_tag(j.kind) != 5 {
+        return 0
+    }
+    let inner = j.text
+    var pos: i64 = json_skip_ws(inner, 0)
+    var count: i64 = 0
+    loop {
+        if json_at(inner, pos) == "" {
+            return count
+        }
+        let key_end = json_scan_string(inner, pos)
+        if key_end < 0 {
+            return count
+        }
+        pos = json_skip_ws(inner, key_end)
+        if json_at(inner, pos) != ":" {
+            return count
+        }
+        pos = json_skip_ws(inner, pos + 1)
+        let end = json_scan_value(inner, pos, 0)
+        if end < 0 {
+            return count
+        }
+        count = count + 1
+        pos = json_skip_ws(inner, end)
+        if json_at(inner, pos) != "," {
+            return count
+        }
+        pos = json_skip_ws(inner, pos + 1)
+    }
+    return count
+}
+
+// Bool value when `j` is a Bool, else None.
+pub fn json_bool(j: Json) -> bool? {
+    if json_kind_tag(j.kind) == 1 {
+        return Some(j.flag)
+    }
+    return None
+}
+
+// Integer value when `j` is a Number, else None.
+pub fn json_i64(j: Json) -> i64? {
+    if json_kind_tag(j.kind) == 2 {
+        return Some(j.num)
+    }
+    return None
+}
+
+// Escapes a string for use inside JSON quotes: quote, backslash and the
+// standard short escapes (\b \f \n \r \t). Other bytes pass through.
+pub fn json_escape(s: str) -> String {
+    let out = string_new()
+    var i: i64 = 0
+    loop {
+        let c = json_at(s, i)
+        if c == "" {
+            return out
+        }
+        if c == "\"" {
+            out.push("\\\"")
+        } else if c == "\\" {
+            out.push("\\\\")
+        } else if c == "\b" {
+            out.push("\\b")
+        } else if c == "\f" {
+            out.push("\\f")
+        } else if c == "\n" {
+            out.push("\\n")
+        } else if c == "\r" {
+            out.push("\\r")
+        } else if c == "\t" {
+            out.push("\\t")
+        } else {
+            out.push(c)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// Returns a quoted JSON string literal for `s`.
+pub fn json_quote(s: str) -> String {
+    let out = string_new()
+    out.push("\"")
+    let escaped = json_escape(s)
+    out.push(escaped.as_str())
+    out.push("\"")
+    return out
+}
+
+// Serializes a parsed Json value back to JSON text. Strings and containers
+// reuse the already validated raw tokens from the input.
+pub fn json_encode(j: Json) -> String {
+    let out = string_new()
+    let tag = json_kind_tag(j.kind)
+    if tag == 0 {
+        out.push("null")
+    } else if tag == 1 {
+        if j.flag {
+            out.push("true")
+        } else {
+            out.push("false")
+        }
+    } else if tag == 2 {
+        out.push(j.text)
+    } else if tag == 3 {
+        out.push("\"")
+        out.push(j.text)
+        out.push("\"")
+    } else if tag == 4 {
+        out.push("[")
+        out.push(j.text)
+        out.push("]")
+    } else if tag == 5 {
+        out.push("{")
+        out.push(j.text)
+        out.push("}")
+    } else {
+        out.push("null")
+    }
+    return out
 }

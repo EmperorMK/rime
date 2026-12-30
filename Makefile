@@ -1,5 +1,5 @@
-CXX      := g++
-CXXFLAGS := -std=c++20 -Wall -Wextra -Werror -I.
+CXX      ?= g++
+CXXFLAGS ?= -std=c++20 -Wall -Wextra -Werror -I.
 SRCS     := compiler/diagnostics/diagnostics.cpp \
             compiler/lexer/lexer.cpp \
             compiler/ast/ast.cpp \

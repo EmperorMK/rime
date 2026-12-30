@@ -9,6 +9,12 @@
 
 namespace rime {
 
+struct ManifestDependency {
+    std::string name;
+    std::string path;
+    std::string entry = "src/main.rime";
+};
+
 struct Manifest {
     bool found = false;
     std::string name = "app";
@@ -16,6 +22,7 @@ struct Manifest {
     std::string entry = "src/main.rime";
     std::string profile = "debug";
     std::string dir;
+    std::vector<ManifestDependency> dependencies;
 };
 
 // Manifest & incremental cache helpers

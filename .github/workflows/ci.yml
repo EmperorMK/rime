@@ -24,6 +24,52 @@ jobs:
         run: make test
       - name: Native coverage and C99 parity sweep
         run: bash tests/native_sweep.sh
+      - name: Portable C99 platform proof
+        run: bash tests/c99_platform.sh ./build/rime
+
+  c99-platforms:
+    name: C99 (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-latest
+          - name: windows-x86_64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: bash make gcc
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ make gcc
+      - name: Build compiler (Unix)
+        if: runner.os != 'Windows'
+        run: make -j2
+      - name: Build compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: make -j2
+      - name: Prove C99 path (Unix)
+        if: runner.os != 'Windows'
+        run: bash tests/c99_platform.sh ./build/rime
+      - name: Prove C99 path (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash tests/c99_platform.sh ./build/rime
 
   release:
     needs: build-test

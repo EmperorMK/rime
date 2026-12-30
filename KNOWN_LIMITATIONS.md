@@ -15,8 +15,14 @@ Nothing here is claimed as implemented elsewhere.
   limits an item to its own package (modules sharing the defining module's
   source directory).
   Circular `use` imports are rejected with `E0602`.
-- **No package graph or registry:** only local files and the bundled
-  `stdlib/` are resolved; there is no remote dependency resolution.
+- **No package registry or lockfile:** manifests can declare local path
+  dependencies under `[dependencies]` (`name = { path = "../dep" }`, the
+  shorthand `name = "../dep"`, or `[dependencies.name]` with `path = "..."`),
+  resolved transitively relative to each manifest directory. A dependency name
+  is a module prefix (`use dep`, `use dep.mod`); missing directories, cycles,
+  and duplicate names pointing at different paths are rejected, and the build
+  cache key includes dependency metadata and sources. There is no remote
+  registry, version selection, lockfile, or checksum verification.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
@@ -61,7 +67,7 @@ Nothing here is claimed as implemented elsewhere.
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
   and `.close()`. Handles are auto-closed at scope exit. Implemented on both
   the C99 and native x86-64 backends. There is
-  no UDP, and no HTTP server (client helpers live in `std.http`).
+  no UDP; HTTP/1.1 client and server helpers live in `std.http`.
 - **TLS client is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,

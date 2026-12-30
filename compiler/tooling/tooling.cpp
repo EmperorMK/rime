@@ -10,9 +10,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,13 +52,6 @@ std::string trim(std::string_view sv) {
     size_t b = sv.size();
     while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
     return std::string(sv.substr(a, b - a));
-}
-
-std::string strip_quotes(std::string s) {
-    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
-        return s.substr(1, s.size() - 2);
-    }
-    return s;
 }
 
 std::string shell_quote_tool(const std::string& s) {
@@ -766,6 +761,166 @@ std::string hash_hex(uint64_t h) {
     return ss.str();
 }
 
+namespace {
+
+struct RawDependency {
+    std::string name;
+    std::string path;
+};
+
+std::string strip_toml_comment(const std::string& s) {
+    bool quoted = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '"') quoted = !quoted;
+        else if (s[i] == '#' && !quoted) return s.substr(0, i);
+    }
+    return s;
+}
+
+std::string unquote_toml_string(const std::string& s) {
+    std::string t = trim(s);
+    if (t.size() >= 2 && t.front() == '"' && t.back() == '"') {
+        return t.substr(1, t.size() - 2);
+    }
+    return t;
+}
+
+std::vector<std::string> split_inline_table(const std::string& body) {
+    std::vector<std::string> parts;
+    bool quoted = false;
+    size_t start = 0;
+    for (size_t i = 0; i < body.size(); ++i) {
+        if (body[i] == '"') quoted = !quoted;
+        if (body[i] == ',' && !quoted) {
+            parts.push_back(body.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (start <= body.size()) parts.push_back(body.substr(start));
+    return parts;
+}
+
+bool parse_dependency_value(const std::string& name, const std::string& raw,
+                             RawDependency& out, std::string& error) {
+    out.name = name;
+    std::string value = trim(strip_toml_comment(raw));
+    if (value.empty()) {
+        error = "dependency '" + name + "' has an empty value";
+        return false;
+    }
+    if (value.front() == '{') {
+        if (value.back() != '}') {
+            error = "dependency '" + name + "' has an unterminated inline table";
+            return false;
+        }
+        std::string body = value.substr(1, value.size() - 2);
+        for (const std::string& part : split_inline_table(body)) {
+            std::string piece = trim(part);
+            if (piece.empty()) continue;
+            size_t eq = piece.find('=');
+            if (eq == std::string::npos) {
+                error = "dependency '" + name + "' has malformed inline table entry '" + piece + "'";
+                return false;
+            }
+            std::string key = trim(piece.substr(0, eq));
+            std::string val = unquote_toml_string(piece.substr(eq + 1));
+            if (key == "path") {
+                out.path = val;
+            } else {
+                error = "dependency '" + name + "' has unsupported key '" + key + "' (only 'path' is supported)";
+                return false;
+            }
+        }
+        if (out.path.empty()) {
+            error = "dependency '" + name + "' must specify a 'path'";
+            return false;
+        }
+        return true;
+    }
+    out.path = unquote_toml_string(value);
+    if (out.path.empty()) {
+        error = "dependency '" + name + "' has an empty path";
+        return false;
+    }
+    return true;
+}
+
+bool parse_manifest_text(const std::string& text, Manifest& out,
+                          std::vector<RawDependency>& raw_deps, std::string& error) {
+    std::istringstream iss(text);
+    std::string section;
+    std::string line;
+    std::map<std::string, size_t> dep_index;
+    auto dep_for = [&](const std::string& name) -> RawDependency& {
+        auto it = dep_index.find(name);
+        if (it != dep_index.end()) return raw_deps[it->second];
+        dep_index[name] = raw_deps.size();
+        raw_deps.push_back(RawDependency{name, ""});
+        return raw_deps.back();
+    };
+    while (std::getline(iss, line)) {
+        std::string t = trim(line);
+        if (t.empty() || t[0] == '#') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            section = trim(t.substr(1, t.size() - 2));
+            continue;
+        }
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = trim(t.substr(0, eq));
+        std::string raw_val = t.substr(eq + 1);
+        if (section == "package") {
+            std::string v = unquote_toml_string(strip_toml_comment(raw_val));
+            if (k == "name") out.name = v;
+            else if (k == "version") out.version = v;
+            else if (k == "entry") out.entry = v;
+        } else if (section == "build") {
+            std::string v = unquote_toml_string(strip_toml_comment(raw_val));
+            if (k == "profile") out.profile = v;
+        } else if (section == "dependencies") {
+            RawDependency parsed;
+            if (!parse_dependency_value(k, raw_val, parsed, error)) return false;
+            dep_for(k).path = parsed.path;
+        } else if (section.rfind("dependencies.", 0) == 0) {
+            std::string dep_name = trim(section.substr(13));
+            if (dep_name.empty()) continue;
+            std::string v = unquote_toml_string(strip_toml_comment(raw_val));
+            if (k == "path") dep_for(dep_name).path = v;
+            else if (k != "version") {
+                error = "dependency '" + dep_name + "' has unsupported key '" + k + "' (only 'path' is supported)";
+                return false;
+            }
+        }
+    }
+    for (const auto& dep : raw_deps) {
+        if (dep.path.empty()) {
+            error = "dependency '" + dep.name + "' must specify a 'path'";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parse_manifest_file(const fs::path& mpath, Manifest& out,
+                          std::vector<RawDependency>& raw_deps, std::string& error) {
+    std::string text;
+    if (!read_file_str(mpath.string(), text)) {
+        error = "could not find '" + mpath.string() + "'";
+        return false;
+    }
+    out.found = true;
+    out.dir = mpath.has_parent_path() ? mpath.parent_path().string() : ".";
+    return parse_manifest_text(text, out, raw_deps, error);
+}
+
+std::string canonical_dir(const fs::path& p) {
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(p, ec);
+    return ec ? fs::absolute(p, ec).string() : canon.string();
+}
+
+} // namespace
+
 bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& error) {
     fs::path p(dir_or_file);
     fs::path mpath;
@@ -779,34 +934,67 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
         out.found = false;
         return true;
     }
-    std::string text;
-    if (!read_file_str(mpath.string(), text)) {
-        error = "could not find '" + mpath.string() + "'";
-        return false;
-    }
-    out.found = true;
-    std::istringstream iss(text);
-    std::string section;
-    std::string line;
-    while (std::getline(iss, line)) {
-        std::string t = trim(line);
-        if (t.empty() || t[0] == '#') continue;
-        if (t.front() == '[' && t.back() == ']') {
-            section = trim(t.substr(1, t.size() - 2));
-            continue;
-        }
-        size_t eq = t.find('=');
-        if (eq == std::string::npos) continue;
-        std::string k = trim(t.substr(0, eq));
-        std::string v = strip_quotes(trim(t.substr(eq + 1)));
-        if (section == "package") {
-            if (k == "name") out.name = v;
-            else if (k == "version") out.version = v;
-            else if (k == "entry") out.entry = v;
-        } else if (section == "build") {
-            if (k == "profile") out.profile = v;
-        }
-    }
+
+    std::vector<RawDependency> raw_deps;
+    if (!parse_manifest_file(mpath, out, raw_deps, error)) return false;
+    out.dependencies.clear();
+
+    std::set<std::string> active;
+    active.insert(canonical_dir(mpath.parent_path()));
+    std::map<std::string, std::string> seen;
+
+    std::function<bool(const std::vector<RawDependency>&, const fs::path&, std::string&)> resolve_deps =
+        [&](const std::vector<RawDependency>& deps, const fs::path& base_dir, std::string& err) -> bool {
+            for (const RawDependency& raw : deps) {
+                fs::path dep_dir(raw.path);
+                if (dep_dir.is_relative()) dep_dir = base_dir / dep_dir;
+                std::error_code ec;
+                if (!fs::is_directory(dep_dir, ec)) {
+                    err = "dependency '" + raw.name + "' path '" + raw.path + "' is not a directory";
+                    return false;
+                }
+                std::string canon = canonical_dir(dep_dir);
+                if (active.count(canon)) {
+                    err = "dependency cycle detected at '" + canon + "'";
+                    return false;
+                }
+                auto prev = seen.find(raw.name);
+                if (prev != seen.end()) {
+                    if (prev->second == canon) continue;
+                    err = "duplicate dependency name '" + raw.name + "' (resolves to both '" +
+                          prev->second + "' and '" + canon + "')";
+                    return false;
+                }
+                fs::path dep_manifest_path = fs::path(canon) / "rime.toml";
+                if (!fs::is_regular_file(dep_manifest_path, ec)) {
+                    err = "dependency '" + raw.name + "' has no rime.toml in '" + canon + "'";
+                    return false;
+                }
+                Manifest dep_manifest;
+                std::vector<RawDependency> dep_raw;
+                if (!parse_manifest_file(dep_manifest_path, dep_manifest, dep_raw, err)) return false;
+                fs::path entry_path = fs::path(canon) / dep_manifest.entry;
+                if (!fs::is_regular_file(entry_path, ec)) {
+                    err = "dependency '" + raw.name + "' entry '" + dep_manifest.entry +
+                          "' not found in '" + canon + "'";
+                    return false;
+                }
+                seen[raw.name] = canon;
+                ManifestDependency md;
+                md.name = raw.name;
+                md.path = canon;
+                md.entry = dep_manifest.entry;
+                out.dependencies.push_back(std::move(md));
+                active.insert(canon);
+                bool ok = resolve_deps(dep_raw, fs::path(canon), err);
+                active.erase(canon);
+                if (!ok) return false;
+            }
+            return true;
+        };
+
+    fs::path root_base = fs::absolute(mpath.parent_path());
+    if (!resolve_deps(raw_deps, root_base, error)) return false;
     return true;
 }
 
@@ -825,7 +1013,11 @@ int cmd_init(const std::string& dir) {
         "entry = \"src/main.rime\"\n"
         "\n"
         "[build]\n"
-        "profile = \"debug\"\n";
+        "profile = \"debug\"\n"
+        "\n"
+        "# Local path dependencies:\n"
+        "# [dependencies]\n"
+        "# helper = { path = \"../helper\" }\n";
     std::string main_src =
         "/// Entry point for " + pkg_name + ".\n"
         "pub fn main() -> i32 {\n"

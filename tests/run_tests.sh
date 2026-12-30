@@ -97,6 +97,14 @@ run_integration "http_parse"         tests/integration/http_parse.rime         $
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME"
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
+run_integration "json_build"        tests/integration/json_build.rime         $'0\n42\n-42\n1000000\ntrue\ntrue\ntrue\n4\ntrue\n-7\ntrue\ntrue\nx\ntrue\ntrue\ntrue\ntrue\n0' "$RIME"
+run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME"
+STD_IO_OUT="$(printf 'first\nsecond\nthird\nremaining' | "$RIME" run tests/integration/std_io.rime 2>&1)"
+[[ "$STD_IO_OUT" == $'alpha\n\nfirst\nsecond\nthird\nremaining' ]] \
+    && pass "std io helpers" || fail "std io helpers got [$STD_IO_OUT]"
+STD_IO_SAN_OUT="$(printf 'first\nsecond\nthird\nremaining' | "$RIME_SAN" run tests/integration/std_io.rime 2>&1)"
+[[ "$STD_IO_SAN_OUT" == $'alpha\n\nfirst\nsecond\nthird\nremaining' ]] \
+    && pass "std io helpers (sanitizer)" || fail "std io helpers (sanitizer) got [$STD_IO_SAN_OUT]"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME"
 run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME"
@@ -264,6 +272,8 @@ run_integration "http_parse"         tests/integration/http_parse.rime         $
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME_SAN"
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
+run_integration "json_build"        tests/integration/json_build.rime         $'0\n42\n-42\n1000000\ntrue\ntrue\ntrue\n4\ntrue\n-7\ntrue\ntrue\nx\ntrue\ntrue\ntrue\ntrue\n0' "$RIME_SAN"
+run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
 run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
@@ -392,6 +402,36 @@ trap 'rm -rf "$TMP_P7" "$CACHE_TMP"' EXIT
 RUN_APP="$("$RIME" run "$TMP_P7/app" 2>&1)"
 [[ "$RUN_APP" == "hello from app" ]] \
     && pass "tooling manifest run" || fail "tooling manifest run got [$RUN_APP]"
+
+# Local path dependencies in a manifest, including a transitive dependency.
+cp -R tests/manifest "$TMP_P7/manifest"
+MANIFEST_OUT="$("$RIME" run "$TMP_P7/manifest/app" --release 2>&1)"
+[[ "$MANIFEST_OUT" == $'hello from helper\n42\n7' ]] \
+    && pass "manifest local path dependency (transitive)" || fail "manifest local path dependency got [$MANIFEST_OUT]"
+MANIFEST_NATIVE_OUT="$("$RIME" run "$TMP_P7/manifest/app" 2>&1)"
+[[ "$MANIFEST_NATIVE_OUT" == "$MANIFEST_OUT" ]] \
+    && pass "manifest local path dependency native parity" || fail "manifest local path dependency native got [$MANIFEST_NATIVE_OUT]"
+"$RIME" build "$TMP_P7/manifest/app" --release >/dev/null 2>&1
+MANIFEST_CACHE_OUT="$("$RIME" build "$TMP_P7/manifest/app" --release --stats 2>&1)"
+[[ "$MANIFEST_CACHE_OUT" == *"cache: hit"* ]] \
+    && pass "manifest local path dependency cache key" || fail "manifest local path dependency cache got [$MANIFEST_CACHE_OUT]"
+MANIFEST_SAN_OUT="$("$RIME_SAN" run "$TMP_P7/manifest/app" --release 2>&1)"
+[[ "$MANIFEST_SAN_OUT" == $'hello from helper\n42\n7' ]] \
+    && pass "manifest local path dependency sanitizer" || fail "manifest local path dependency sanitizer got [$MANIFEST_SAN_OUT]"
+perl -pi -e 's/hello from helper/hello from helper v2/' "$TMP_P7/manifest/dep/src/main.rime"
+MANIFEST_CHANGED_OUT="$("$RIME" run "$TMP_P7/manifest/app" --release 2>&1)"
+[[ "$MANIFEST_CHANGED_OUT" == $'hello from helper v2\n42\n7' ]] \
+    && pass "manifest local path dependency cache invalidation" || fail "manifest local path dependency cache invalidation got [$MANIFEST_CHANGED_OUT]"
+set +e
+MISSING_DEP_OUT="$("$RIME" check "$TMP_P7/manifest/missing" 2>&1)"
+MISSING_DEP_RC=$?
+CYCLE_DEP_OUT="$("$RIME" check "$TMP_P7/manifest/cycle_a" 2>&1)"
+CYCLE_DEP_RC=$?
+set -e
+[[ "$MISSING_DEP_RC" -ne 0 && "$MISSING_DEP_OUT" == *"dependency 'ghost' path '../does_not_exist' is not a directory"* ]] \
+    && pass "manifest missing dependency path diagnostic" || fail "manifest missing dependency path got rc=$MISSING_DEP_RC [$MISSING_DEP_OUT]"
+[[ "$CYCLE_DEP_RC" -ne 0 && "$CYCLE_DEP_OUT" == *"dependency cycle detected"* ]] \
+    && pass "manifest dependency cycle diagnostic" || fail "manifest dependency cycle got rc=$CYCLE_DEP_RC [$CYCLE_DEP_OUT]"
 
 # Shared cross-project binary cache: same content in two project dirs compiles
 # once; a cache hit works even when the C compiler wrapper fails afterwards.
@@ -1416,7 +1456,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server json_parse json_array json_unescape json_build std_io vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

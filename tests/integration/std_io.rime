@@ -1,0 +1,20 @@
+// std.io helpers: newline and stdin wrappers.
+use std.io
+
+fn show_opt(value: str?) {
+    match value {
+        Some(s) => println(s)
+        None => println("eof")
+    }
+}
+
+pub fn main() -> i32 {
+    print_str("alpha")
+    print_newline()
+    show_opt(stdin_read_line())
+    show_opt(stdin_read_line())
+    show_opt(stdin_read_line())
+    println(stdin_read_line_or_empty())
+    print(stdin_read_all())
+    return 0
+}

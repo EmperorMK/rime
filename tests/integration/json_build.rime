@@ -1,0 +1,96 @@
+// JSON breadth: typed accessors, object length, escaping and re-encoding.
+use std.json
+use alloc.string.{from_i64}
+
+fn null_json() -> Json {
+    return Json { kind: JsonKind.Null, text: "", flag: false, num: 0 }
+}
+
+fn parse_or_null(doc: str) -> Json {
+    match json_parse(doc) {
+        Some(v) => { return v }
+        None => { return null_json() }
+    }
+}
+
+pub fn main() -> i32 {
+    // Integer formatting helper shared with HTTP responses.
+    println(from_i64(0).as_str())
+    println(from_i64(42).as_str())
+    println(from_i64(-42).as_str())
+    println(from_i64(1000000).as_str())
+
+    // Escaping and quoting.
+    let escaped = json_escape("a\"b\\c\n\t")
+    println(escaped.as_str() == "a\\\"b\\\\c\\n\\t")
+    let quoted = json_quote("line\n\"quote\"")
+    println(quoted.as_str() == "\"line\\n\\\"quote\\\"\"")
+    println(json_valid(quoted.as_str()))
+
+    // Typed accessors.
+    let doc = "{\"a\":true,\"b\":-7,\"c\":\"x\",\"d\":[1,2]}"
+    let obj = parse_or_null(doc)
+    println(json_object_len(obj))
+    match json_object_field(obj, "a") {
+        Some(v) => {
+            match json_bool(v) {
+                Some(b) => println(b)
+                None => println(false)
+            }
+        }
+        None => println(false)
+    }
+    match json_object_field(obj, "b") {
+        Some(v) => {
+            match json_i64(v) {
+                Some(n) => println(n)
+                None => println(0)
+            }
+        }
+        None => println(0)
+    }
+    match json_object_field(obj, "a") {
+        Some(v) => {
+            match json_i64(v) {
+                Some(_) => println(false)
+                None => println(true)
+            }
+        }
+        None => println(false)
+    }
+    match json_object_field(obj, "c") {
+        Some(v) => {
+            match json_bool(v) {
+                Some(_) => println(false)
+                None => println(true)
+            }
+        }
+        None => println(false)
+    }
+    match json_object_field(obj, "c") {
+        Some(v) => {
+            match json_string(v) {
+                Some(s) => println(s.as_str())
+                None => println("none")
+            }
+        }
+        None => println("none")
+    }
+
+    // Re-encoding parsed values preserves their JSON tokens.
+    println(json_encode(obj).as_str() == doc)
+    match json_object_field(obj, "d") {
+        Some(v) => println(json_encode(v).as_str() == "[1,2]")
+        None => println(false)
+    }
+    match json_object_field(obj, "b") {
+        Some(v) => println(json_encode(v).as_str() == "-7")
+        None => println(false)
+    }
+    match json_object_field(obj, "c") {
+        Some(v) => println(json_encode(v).as_str() == "\"x\"")
+        None => println(false)
+    }
+    println(json_object_len(null_json()))
+    return 0
+}

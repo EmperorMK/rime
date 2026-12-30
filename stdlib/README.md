@@ -5,9 +5,11 @@ Status: **Phase 8 — Done** (2026-12-23) (implemented modules are listed below;
 Implemented modules (loaded with `use <path>`; see `compiler/semantic/modules.cpp`):
 - `core/assert.rime` — `assert(bool)`, `assert_eq_i64(i64, i64)`, `assert_eq_bool(bool, bool)`, `assert_eq_str(str, str)`, `assert_ne_i64(i64, i64)`, `assert_ne_bool(bool, bool)`; aborts via C `exit(1)` with a message on failure. `assert_eq_str` compares string contents (`str ==`/`!=` lowers to `rime_str_eq`), not pointers.
 - `alloc/arena.rime` — region-backed helpers over `region`/`r.alloc`: `alloc_i64(i64)`, `alloc_sum(i64, i64)`, `alloc_roundtrip(i64, i64)`.
-- `alloc/string.rime` — safe helpers over the built-in growable `String`: `concat(str, str) -> String`, `join3(str, str, str) -> String`, `repeat(str, i64) -> String`.
+- `alloc/string.rime` — safe helpers over the built-in growable `String`: `concat(str, str) -> String`, `join3(str, str, str) -> String`, `repeat(str, i64) -> String`, `from_i64(i64) -> String`.
 - `alloc/vec.rime` — generic helpers over the built-in `Vec<T>`/`Slice<T>` handles: `extend(v, items)`, `from_slice(items) -> Vec<T>`, `with_capacity(cap) -> Vec<T>`.
-- `std/io.rime` — typed print wrappers: `print_i64`, `print_bool`, `print_str`, `print_f64` (over the built-in `println`).
+- `std/io.rime` — typed print wrappers (`print_i64`, `print_bool`, `print_str`, `print_f64`, `print_newline`) and stdin helpers (`stdin_read_line() -> str?`, `stdin_read_line_or_empty() -> str`, `stdin_read_all() -> str`).
+- `std/json.rime` — non-owning JSON parser and helpers: `json_parse`, `json_valid`, `json_object_field`, `json_object_len`, `json_array_len`, `json_array_at`, `json_string`, `json_bool`, `json_i64`, `json_unescape`, `json_escape`, `json_quote`, `json_encode`.
+- `std/http.rime` — HTTP/1.1 over `TcpStream`/`TcpListener`: client helpers `http_get`, `http_request`, `https_get`, `https_request`, `https_get_insecure`, `https_request_insecure`; response parsing `http_parse`, `http_header`, `http_body`; request parsing `http_parse_request`, `http_read_request`, `http_request_method`, `http_request_target`, `http_request_path`, `http_request_query`, `http_request_version`, `http_content_length`; and server helpers `http_response`, `http_response_headers`, `http_reason`, `http_send_response`, `http_serve_once`.
 - `std/fs.rime` — safe file IO helpers over the built-in `File` handle: `read_file(path) -> str?`, `write_file(path, contents) -> bool`, `append_file(path, contents) -> bool`.
 - `std/math.rime` — `abs_i64`, `min_i64`, `max_i64`, `clamp_i64`, `sign_i64`, `gcd_i64`, `pow_i64`, `abs_f64`.
 - `std/string.rime` — `length(str) -> i64`, `is_empty(str) -> bool`, `equals_literal(str, str) -> bool` (calls C `strlen` through `extern "C"`). The built-in `str` type also has `len()`, `is_empty()`, `rfind(needle) -> i64?` and `contains(needle) -> bool` methods.
@@ -24,7 +26,7 @@ pub fn main() -> i32 {
 }
 ```
 
-Module resolution: for an importing file in directory `D`, the compiler searches `D` and each parent directory for `<path>.rime` and `<dir>/stdlib/<path>.rime` (local modules shadow the standard library).
+Module resolution: for an importing file in directory `D`, the compiler searches `D` and each parent directory for `<path>.rime` and `<dir>/stdlib/<path>.rime` (local modules shadow the standard library). Manifests can declare local path dependencies under `[dependencies]`; a dependency name is a top-level module prefix (`use helper`, `use helper.math`).
 
 Planned strict separation (still to implement):
 - `core/` — Allocator-free, OS-free primitives (`Option`, `Result`, slices, atomics, numerics, traits, `Pool` interfaces).

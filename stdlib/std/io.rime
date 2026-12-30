@@ -1,7 +1,7 @@
 // std // io
 //
-// Thin wrappers over Rime's built-in printing builtins for callers that want
-// explicitly named helpers.
+// Thin wrappers over Rime's built-in printing and stdin reading builtins for
+// callers that want explicitly named helpers.
 //
 // Usage:
 //     use std.io
@@ -20,4 +20,28 @@ pub fn print_str(value: str) {
 
 pub fn print_f64(value: f64) {
     println(value)
+}
+
+// Prints an empty line.
+pub fn print_newline() {
+    println("")
+}
+
+// Reads one line from stdin without the trailing newline, or None at EOF.
+pub fn stdin_read_line() -> str? {
+    return read_line()
+}
+
+// Reads one line from stdin, or an empty string at EOF.
+pub fn stdin_read_line_or_empty() -> str {
+    match read_line() {
+        Some(line) => { return line }
+        None => { return "" }
+    }
+    return ""
+}
+
+// Reads all remaining stdin into one string.
+pub fn stdin_read_all() -> str {
+    return read_all()
 }
