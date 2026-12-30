@@ -1,0 +1,44 @@
+// Slice lifetime checks: slices may be used while live, and the Vec can be
+// mutated after the slice's last use (non-lexical lifetime).
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(10)
+    v.push(20)
+    v.push(30)
+
+    let all = v.as_slice()
+    let mid = v.slice(1, 3)
+    println(all.len())
+    match mid.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+
+    // Last use of both slices is above, so mutating v here is allowed.
+    v.push(40)
+    println(v.len())
+
+    // A slice declared in an inner scope dies before the Vec is mutated.
+    {
+        let inner = v.slice(0, 2)
+        match inner.get(1) {
+            Some(x) => println(x)
+            None => println("none")
+        }
+    }
+    match v.pop() {
+        Some(x) => println(x)
+        None => println("none")
+    }
+
+    // Slice aliases keep the borrow alive until their last use.
+    let a = v.as_slice()
+    let b = a
+    match b.get(0) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    v.clear()
+    println(v.len())
+    return 0
+}

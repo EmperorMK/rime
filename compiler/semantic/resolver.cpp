@@ -2636,6 +2636,7 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             }
             if (const VarBinding* v = lookup_var(name)) {
                 result = v->type_id;
+                cur_meta().ident_bindings[id] = v->decl_span.start;
             } else if (uint32_t cid = find_const_in_scope(name); cid != kInvalidId) {
                 result = sem_.consts[cid].type_id;
             } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {

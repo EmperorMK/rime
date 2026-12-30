@@ -1,0 +1,13 @@
+fn view_len(s: Slice<i64>) -> i64 {
+    return s.len()
+}
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(1)
+    let s = v.as_slice()
+    scope sc {
+        let t = sc.spawn(view_len(s))
+        println(t.join())
+    }
+    return 0
+}

@@ -1,0 +1,9 @@
+pub fn main() -> i32 {
+    let ch = channel<Slice<i64>>(1)
+    let v = vec<i64>(2)
+    v.push(1)
+    let s = v.as_slice()
+    let ok = ch.send(s)
+    println(ok)
+    return 0
+}

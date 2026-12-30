@@ -230,6 +230,8 @@ struct ComptimeValue {
 // Per-concrete-function resolved metadata so monomorphized instances never collide.
 struct BodyMeta {
     std::unordered_map<NodeId, TypeId> node_types;
+    // Ident NodeId -> declaration span start of the variable it resolves to.
+    std::unordered_map<NodeId, uint32_t> ident_bindings;
     std::unordered_map<NodeId, ResolvedCall> calls;
     std::unordered_map<NodeId, VariantRef> variant_refs;
     std::unordered_map<NodeId, TypeId> none_types; // NodeId of `None` ident -> concrete Option<T>

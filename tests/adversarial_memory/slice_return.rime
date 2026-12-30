@@ -1,0 +1,10 @@
+fn first(v: Vec<i64>) -> Slice<i64> {
+    return v.as_slice()
+}
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(3)
+    let s = first(v)
+    println(s.len())
+    return 0
+}

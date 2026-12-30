@@ -30,9 +30,15 @@ Nothing here is claimed as implemented elsewhere.
   key), or modified by `.remove`: managing handles (`String`, `File`, nested
   containers, channels, atomics, TCP/TLS handles) and user `Drop` types are
   released on both the C99 and native x86-64 backends. Pushing or inserting a
-  managed handle transfers its cleanup ownership to the container. Slices are non-owning views and are invalidated by
-  any Vec growth; there is no borrow checker tying a Slice's lifetime to its
-  Vec. There are no fixed arrays. `str` plus the built-in growable `String`
+  managed handle transfers its cleanup ownership to the container. Slices are non-owning views with
+  a borrow-checked lifetime tied to their source Vec: the ownership pass tracks each
+  `Slice<T>` binding to the Vec it views (including slice aliases) with non-lexical last-use
+  analysis. Mutating the Vec (`.push`, `.pop`, `.set`, `.clear`) or passing it to a call while a
+  slice is still live is rejected (`E0440`); returning or otherwise letting a slice outlive the
+  Vec's scope is rejected (`E0441`, `E0442`); passing a Vec and a slice of it to the same call
+  is rejected (`E0443`); storing or sending a slice in a struct, container, channel, or spawned
+  task is rejected (`E0444`); and slicing a temporary Vec is rejected (`E0445`). Slices are
+  still invalidated by Vec growth, and fixed arrays are not yet implemented. `str` plus the built-in growable `String`
   handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until

@@ -1,0 +1,11 @@
+fn take(v: Vec<i64>) -> i64 {
+    return v.len()
+}
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(1)
+    let s = v.as_slice()
+    println(take(v))
+    println(s.len())
+    return 0
+}

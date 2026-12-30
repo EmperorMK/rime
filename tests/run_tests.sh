@@ -98,6 +98,7 @@ run_integration "json_parse"         tests/integration/json_parse.rime         $
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME"
+run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME"
 run_integration "vec_index"          tests/integration/vec_index.rime           $'10\n30\nworld\n60' "$RIME"
@@ -264,6 +265,7 @@ run_integration "json_parse"         tests/integration/json_parse.rime         $
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
+run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
 run_integration "vec_core"           tests/integration/vec_core.rime            $'0\n2\ntrue\n3\ntrue\n5\n7\n2\n0\ntrue' "$RIME_SAN"
 run_integration "vec_index"          tests/integration/vec_index.rime           $'10\n30\nworld\n60' "$RIME_SAN"
@@ -317,6 +319,23 @@ run_negative "partial_move_conflict"   tests/adversarial_memory/partial_move_con
 run_negative "move_borrowed_param"     tests/adversarial_memory/move_borrowed_param.rime     "E0405" "$RIME_SAN"
 run_negative "alias_outlives_source"    tests/adversarial_memory/alias_outlives_source.rime    "E0406" "$RIME_SAN"
 run_negative "alias_used_after_scope"   tests/adversarial_memory/alias_used_after_source_scope.rime "E0406" "$RIME_SAN"
+run_negative "slice_push_while_live"    tests/adversarial_memory/slice_push_while_live.rime    "E0440" "$RIME_SAN"
+run_negative "slice_pop_while_live"     tests/adversarial_memory/slice_pop_while_live.rime     "E0440" "$RIME_SAN"
+run_negative "slice_set_while_live"     tests/adversarial_memory/slice_set_while_live.rime     "E0440" "$RIME_SAN"
+run_negative "slice_clear_while_live"   tests/adversarial_memory/slice_clear_while_live.rime   "E0440" "$RIME_SAN"
+run_negative "slice_pass_vec_while_live" tests/adversarial_memory/slice_pass_vec_while_live.rime "E0440" "$RIME_SAN"
+run_negative "slice_return"            tests/adversarial_memory/slice_return.rime            "E0441" "$RIME_SAN"
+run_negative "slice_outlives_vec"      tests/adversarial_memory/slice_outlives_vec.rime      "E0442" "$RIME_SAN"
+run_negative "slice_call_conflict"     tests/adversarial_memory/slice_call_conflict.rime     "E0443" "$RIME_SAN"
+run_negative "slice_store_struct"      tests/adversarial_memory/slice_store_struct.rime      "E0444" "$RIME_SAN"
+run_negative "slice_store_vec"         tests/adversarial_memory/slice_store_vec.rime         "E0444" "$RIME_SAN"
+run_negative "slice_store_map"         tests/adversarial_memory/slice_store_map.rime         "E0444" "$RIME_SAN"
+run_negative "slice_temp_vec"          tests/adversarial_memory/slice_temp_vec.rime          "E0445" "$RIME_SAN"
+run_negative "slice_alias_mutate"     tests/adversarial_memory/slice_alias_mutate.rime     "E0440" "$RIME_SAN"
+run_negative "slice_alias_mutate_from_alias" tests/adversarial_memory/slice_alias_mutate_from_alias.rime "E0440" "$RIME_SAN"
+run_negative "slice_wrap_option"      tests/adversarial_memory/slice_wrap_option.rime      "E0444" "$RIME_SAN"
+run_negative "slice_spawn"            tests/adversarial_memory/slice_spawn.rime            "E0444" "$RIME_SAN"
+run_negative "slice_channel"          tests/adversarial_memory/slice_channel.rime          "E0444" "$RIME_SAN"
 run_negative "aliasing_inout_inout"    tests/adversarial_memory/aliasing_inout_inout.rime    "E0410" "$RIME_SAN"
 run_negative "aliasing_inout_read"     tests/adversarial_memory/aliasing_inout_read.rime     "E0411" "$RIME_SAN"
 run_negative "region_escape_return"    tests/adversarial_memory/region_escape_return.rime    "E0420" "$RIME_SAN"
@@ -1397,7 +1416,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

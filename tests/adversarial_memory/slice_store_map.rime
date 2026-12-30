@@ -1,0 +1,8 @@
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(1)
+    let holder = map<str, Slice<i64>>(1)
+    holder.insert("items", v.as_slice())
+    println(holder.len())
+    return 0
+}

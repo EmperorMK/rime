@@ -1,0 +1,11 @@
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(1)
+    let s = v.as_slice()
+    match v.pop() {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(s.len())
+    return 0
+}

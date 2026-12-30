@@ -1,0 +1,12 @@
+pub fn main() -> i32 {
+    let base = vec<i64>(1)
+    base.push(5)
+    var s = base.as_slice()
+    {
+        let v = vec<i64>(1)
+        v.push(7)
+        s = v.as_slice()
+    }
+    println(s.len())
+    return 0
+}

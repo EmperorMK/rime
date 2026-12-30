@@ -1,0 +1,10 @@
+pub fn main() -> i32 {
+    let v = vec<i64>(2)
+    v.push(1)
+    let wrapped = Some(v.as_slice())
+    match wrapped {
+        Some(s) => println(s.len())
+        None => println("none")
+    }
+    return 0
+}

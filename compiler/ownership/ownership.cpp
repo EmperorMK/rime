@@ -53,6 +53,10 @@ struct Binding {
     VarState state = VarState::Live;
     Span move_span;
     std::unordered_map<std::string, Span> moved_fields; // field path suffix -> move span
+    // Canonical source bindings for this handle's allocation: Vec aliases share roots.
+    std::vector<NodeId> vec_roots;
+    // Source Vec bindings this slice may view: (canonical root, name).
+    std::vector<std::pair<NodeId, std::string>> slice_sources;
 };
 
 struct ScopeFrame {
@@ -89,10 +93,13 @@ public:
 
         scopes_.clear();
         bindings_.clear();
+        name_stacks_.clear();
         region_depths_.clear();
         region_stack_.clear();
         loop_depth_ = 0;
+        loop_starts_.clear();
         unsafe_depth_ = sig.is_unsafe ? 1 : 0;
+        build_last_uses();
 
         push_scope(false, kInvalidId);
         for (size_t i = 0; i < sig.param_names.size(); ++i) {
@@ -105,7 +112,7 @@ public:
             b.has_drop = (b.param_mode == ParamMode::Move) && (sem_.lookup_drop(b.type_id) != kInvalidId);
             b.decl_region_depth = 0;
             b.scope_idx = static_cast<int>(scopes_.size()) - 1;
-            b.decl_span = n.span;
+            b.decl_span = ast_.params[n.aux_start + i].name;
             define_binding(std::move(b));
         }
 
@@ -141,6 +148,8 @@ private:
 
     int loop_depth_ = 0;
     std::vector<int> loop_scope_floors_;
+    std::vector<uint32_t> loop_starts_;
+    std::unordered_map<uint32_t, uint32_t> last_use_pos_;
     int unsafe_depth_ = 0;
     uint8_t direct_effects_ = EFF_NONE;
 
@@ -172,6 +181,9 @@ private:
     }
 
     void define_binding(Binding b) {
+        if (b.vec_roots.empty() && is_vec_type(b.type_id)) {
+            b.vec_roots.push_back(b.decl_span.start);
+        }
         size_t idx = bindings_.size();
         std::string nm = b.name;
         scopes_.back().names.push_back(nm);
@@ -277,6 +289,201 @@ private:
                               b.param_mode == ParamMode::Inout);
     }
 
+    bool is_slice_type(TypeId t) const {
+        return t != 0 && t < sem_.types.size() && sem_.types[t].kind == TypeKind::Slice;
+    }
+
+    bool is_vec_type(TypeId t) const {
+        return t != 0 && t < sem_.types.size() && sem_.types[t].kind == TypeKind::Vec;
+    }
+
+    bool type_contains_slice(TypeId t, std::unordered_set<TypeId>& seen) const {
+        if (t == 0 || t >= sem_.types.size() || !seen.insert(t).second) return false;
+        const auto& ti = sem_.types[t];
+        if (ti.kind == TypeKind::Slice) return true;
+        if (ti.kind == TypeKind::Option || ti.kind == TypeKind::Result) {
+            if (type_contains_slice(ti.elem_type, seen)) return true;
+            return ti.kind == TypeKind::Result && type_contains_slice(ti.err_type, seen);
+        }
+        if (ti.kind == TypeKind::Struct && ti.decl_id < sem_.structs.size()) {
+            for (const auto& f : sem_.structs[ti.decl_id].fields) {
+                if (type_contains_slice(f.type_id, seen)) return true;
+            }
+        }
+        if (ti.kind == TypeKind::Enum && ti.decl_id < sem_.enums.size()) {
+            for (const auto& v : sem_.enums[ti.decl_id].variants) {
+                if (v.payload_type != kInvalidId && type_contains_slice(v.payload_type, seen)) return true;
+            }
+        }
+        return false;
+    }
+
+    bool type_contains_slice(TypeId t) const {
+        std::unordered_set<TypeId> seen;
+        return type_contains_slice(t, seen);
+    }
+
+    void build_last_uses() {
+        last_use_pos_.clear();
+        for (const auto& [ident_id, decl_key] : meta().ident_bindings) {
+            uint32_t end = ast_.nodes[ident_id].span.end;
+            auto it = last_use_pos_.find(decl_key);
+            if (it == last_use_pos_.end() || end > it->second) last_use_pos_[decl_key] = end;
+        }
+    }
+
+    const Binding* lookup_by_decl_key(uint32_t key) const {
+        for (const auto& [nm, stack] : name_stacks_) {
+            (void)nm;
+            if (stack.empty()) continue;
+            const Binding& b = bindings_[stack.back()];
+            if (b.decl_span.start == key) return &b;
+        }
+        return nullptr;
+    }
+
+    bool slice_live_at(const Binding& sb, uint32_t pos) const {
+        uint32_t last = sb.decl_span.start;
+        auto it = last_use_pos_.find(sb.decl_span.start);
+        if (it != last_use_pos_.end()) last = it->second;
+        if (last > pos) return true;
+        // A slice declared outside a loop and used inside it must stay borrowed
+        // across every iteration, even if its last textual use precedes a mutation.
+        if (loop_depth_ > 0 && !loop_scope_floors_.empty() && !loop_starts_.empty() &&
+            sb.scope_idx < loop_scope_floors_.back() && last > loop_starts_.back()) {
+            return true;
+        }
+        return false;
+    }
+
+    void slice_source_from_expr(NodeId id, std::vector<std::pair<NodeId, std::string>>& out) const {
+        NodeId cur = id;
+        while (cur != kInvalidId &&
+               (ast_.nodes[cur].kind == NodeKind::Cast || ast_.nodes[cur].kind == NodeKind::ModeArg)) {
+            cur = ast_.nodes[cur].a;
+        }
+        if (cur == kInvalidId) return;
+        const auto& en = ast_.nodes[cur];
+        if (en.kind == NodeKind::Call) {
+            auto cit = meta().calls.find(cur);
+            if (cit != meta().calls.end() &&
+                (cit->second.kind == CallKind::VecAsSlice || cit->second.kind == CallKind::VecSlice)) {
+                const auto& callee = ast_.nodes[en.a];
+                PlacePath rp = extract_place(callee.a);
+                if (rp.valid() && rp.fields.empty()) {
+                    if (const Binding* vb = lookup(rp.root); vb && is_vec_type(vb->type_id)) {
+                        if (vb->vec_roots.empty()) out.push_back({vb->decl_span.start, vb->name});
+                        for (NodeId root : vb->vec_roots) out.push_back({root, vb->name});
+                    }
+                }
+            }
+            return;
+        }
+        if (is_slice_type(node_type(cur))) {
+            PlacePath p = extract_place(cur);
+            if (p.valid() && p.fields.empty()) {
+                if (const Binding* sb = lookup(p.root); sb && is_slice_type(sb->type_id)) {
+                    for (const auto& src : sb->slice_sources) out.push_back(src);
+                }
+            }
+        }
+    }
+
+    void check_vec_slice_conflict(const Binding& vb, uint32_t pos, const std::string& action, Span span) {
+        if (!is_vec_type(vb.type_id)) return;
+        for (auto& [nm, stack] : name_stacks_) {
+            (void)nm;
+            if (stack.empty()) continue;
+            const Binding& sb = bindings_[stack.back()];
+            if (sb.decl_span.start == vb.decl_span.start) continue;
+            if (!is_slice_type(sb.type_id)) continue;
+            if (sb.state == VarState::Moved) continue;
+            bool sourced = false;
+            for (const auto& src : sb.slice_sources) {
+                bool matches = false;
+                if (vb.vec_roots.empty()) {
+                    matches = (src.first == vb.decl_span.start);
+                } else {
+                    for (NodeId root : vb.vec_roots) {
+                        if (root == src.first) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+                if (matches) {
+                    sourced = true;
+                    break;
+                }
+            }
+            if (!sourced || !slice_live_at(sb, pos)) continue;
+            diags_.error("E0440",
+                         "cannot use Vec '" + vb.name + "' while slice '" + sb.name +
+                             "' borrows it: " + action,
+                         span,
+                         "use the slice before mutating the Vec, or copy the elements you need");
+            diags_.note("slice borrowed here", sb.decl_span);
+            return;
+        }
+    }
+
+    void check_slice_sources_scope(const std::string& dest_name, TypeId dest_t, int dest_scope,
+                                    const std::vector<std::pair<NodeId, std::string>>& sources, Span span) {
+        if (!is_slice_type(dest_t)) return;
+        for (const auto& [key, name] : sources) {
+            (void)name;
+            const Binding* src = lookup_by_decl_key(key);
+            if (!src) continue;
+            if (src->scope_idx > dest_scope) {
+                diags_.error("E0442",
+                             "slice '" + dest_name + "' would outlive its source Vec '" + src->name + "'",
+                             span,
+                             "keep the slice in the same or an inner scope as the Vec it views");
+                return;
+            }
+        }
+    }
+
+    void check_call_slice_conflicts(const std::vector<NodeId>& args, Span span) {
+        std::vector<std::pair<NodeId, std::string>> vec_args;
+        for (NodeId arg : args) {
+            if (!is_vec_type(node_type(arg))) continue;
+            PlacePath p = extract_place(arg);
+            if (!p.valid() || !p.fields.empty()) continue;
+            if (const Binding* vb = lookup(p.root)) {
+                if (vb->vec_roots.empty()) {
+                    vec_args.push_back({vb->decl_span.start, vb->name});
+                } else {
+                    for (NodeId root : vb->vec_roots) vec_args.push_back({root, vb->name});
+                }
+                check_vec_slice_conflict(*vb, span.start, "pass", span);
+            }
+        }
+        if (vec_args.empty()) return;
+        for (NodeId arg : args) {
+            if (!is_slice_type(node_type(arg))) continue;
+            PlacePath p = extract_place(arg);
+            if (p.valid() && p.fields.empty()) {
+                if (const Binding* sb = lookup(p.root); sb && is_slice_type(sb->type_id)) continue;
+            }
+            std::vector<std::pair<NodeId, std::string>> srcs;
+            slice_source_from_expr(arg, srcs);
+            for (const auto& [skey, sname] : srcs) {
+                (void)sname;
+                for (const auto& [vkey, vname] : vec_args) {
+                    if (skey == vkey) {
+                        diags_.error("E0443",
+                                     "cannot pass Vec '" + vname +
+                                         "' and a slice of it to the same call",
+                                     span,
+                                     "copy the slice's elements or pass a distinct Vec");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     // Heap handles are Copy in the front end: assigning one to another only aliases
     // the underlying allocation, it does not transfer ownership. An alias that
     // outlives the source binding's cleanup scope therefore dangles.
@@ -362,6 +569,10 @@ private:
         if (!p.valid() || sem_.is_copy(t)) return;
         Binding* b = lookup(p.root);
         if (!b) return;
+
+        if (p.fields.empty() && is_vec_type(t)) {
+            check_vec_slice_conflict(*b, move_span.start, "move", move_span);
+        }
 
         // Cannot move out of a borrowed parameter (default / read / inout)
         if (is_borrowed_param(*b)) {
@@ -465,13 +676,15 @@ private:
         VarState state;
         Span move_span;
         std::unordered_map<std::string, Span> moved_fields;
+        std::vector<NodeId> vec_roots;
+        std::vector<std::pair<NodeId, std::string>> slice_sources;
     };
 
     std::vector<SavedState> snapshot() const {
         std::vector<SavedState> s;
         s.reserve(bindings_.size());
         for (const auto& b : bindings_) {
-            s.push_back({b.state, b.move_span, b.moved_fields});
+            s.push_back({b.state, b.move_span, b.moved_fields, b.vec_roots, b.slice_sources});
         }
         return s;
     }
@@ -481,6 +694,8 @@ private:
             bindings_[i].state = s[i].state;
             bindings_[i].move_span = s[i].move_span;
             bindings_[i].moved_fields = s[i].moved_fields;
+            bindings_[i].vec_roots = s[i].vec_roots;
+            bindings_[i].slice_sources = s[i].slice_sources;
         }
     }
 
@@ -497,6 +712,26 @@ private:
                 for (const auto& [k, v] : other[i].moved_fields) {
                     if (!acc[i].moved_fields.count(k)) acc[i].moved_fields[k] = v;
                 }
+            }
+            for (NodeId root : other[i].vec_roots) {
+                bool seen = false;
+                for (NodeId cur : acc[i].vec_roots) {
+                    if (cur == root) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) acc[i].vec_roots.push_back(root);
+            }
+            for (const auto& src : other[i].slice_sources) {
+                bool seen = false;
+                for (const auto& cur : acc[i].slice_sources) {
+                    if (cur.first == src.first) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) acc[i].slice_sources.push_back(src);
             }
         }
     }
@@ -563,6 +798,13 @@ private:
                 check_alias_outlives(std::string(src_.slice(n.name)), t,
                                      static_cast<int>(scopes_.size()) - 1,
                                      extract_place(n.a), n.name);
+                std::vector<std::pair<NodeId, std::string>> slice_sources;
+                if (is_slice_type(t)) {
+                    slice_source_from_expr(n.a, slice_sources);
+                    check_slice_sources_scope(std::string(src_.slice(n.name)), t,
+                                               static_cast<int>(scopes_.size()) - 1,
+                                               slice_sources, n.name);
+                }
                 Binding b;
                 b.name = std::string(src_.slice(n.name));
                 b.type_id = t;
@@ -572,6 +814,15 @@ private:
                 b.decl_region_depth = static_cast<int>(region_stack_.size());
                 b.scope_idx = static_cast<int>(scopes_.size()) - 1;
                 b.decl_span = n.name;
+                if (is_vec_type(t)) {
+                    PlacePath ap = extract_place(n.a);
+                    if (ap.valid() && ap.fields.empty()) {
+                        if (const Binding* src = lookup(ap.root); src && is_vec_type(src->type_id)) {
+                            b.vec_roots = src->vec_roots;
+                        }
+                    }
+                }
+                b.slice_sources = std::move(slice_sources);
                 define_binding(std::move(b));
                 break;
             }
@@ -580,6 +831,13 @@ private:
                 std::string moved_ret_var;
                 if (n.a != kInvalidId) {
                     TypeId rt = node_type(n.a);
+                    if (rt != 0 && type_contains_slice(rt)) {
+                        diags_.error("E0441",
+                                     "cannot return '" + sem_.type_name(rt) +
+                                         "' from a function: a slice borrows a Vec that is dropped when the function returns",
+                                     ast_.nodes[n.a].span,
+                                     "consume the slice before returning, or return an owned Vec<T>");
+                    }
                     // Region escape check: returning a handle bound to any lexical region
                     auto rnodes = regions_in_type(rt);
                     if (!rnodes.empty()) {
@@ -648,9 +906,11 @@ private:
                 analyze_expr(n.a, /*is_move_ctx=*/false);
                 auto base = snapshot();
                 ++loop_depth_;
+                loop_starts_.push_back(ast_.nodes[n.b].span.start);
                 push_scope(true, kInvalidId);
                 analyze_block_body(n.b, true, n.b);
                 pop_scope();
+                loop_starts_.pop_back();
                 --loop_depth_;
                 auto after = snapshot();
                 merge_into(after, base);
@@ -661,9 +921,11 @@ private:
             case NodeKind::LoopStmt: {
                 auto base = snapshot();
                 ++loop_depth_;
+                loop_starts_.push_back(ast_.nodes[n.b].span.start);
                 push_scope(true, kInvalidId);
                 analyze_block_body(n.b, true, n.b);
                 pop_scope();
+                loop_starts_.pop_back();
                 --loop_depth_;
                 auto after = snapshot();
                 merge_into(after, base);
@@ -769,7 +1031,7 @@ private:
                     PlacePath lp = extract_place(n.a);
                     if (lp.valid()) {
                         if (is_plain_assign) {
-                            if (const Binding* lb = lookup(lp.root)) {
+                            if (Binding* lb = lookup(lp.root)) {
                                 NodeId dest_rn = kInvalidId;
                                 TypeId lt = node_type(n.a);
                                 if (lt != 0 && sem_.types[lt].kind == TypeKind::RegionRef) {
@@ -779,6 +1041,27 @@ private:
                                                           n.b != kInvalidId ? ast_.nodes[n.b].span : n.span);
                                 check_alias_outlives(lb->name, lb->type_id, lb->scope_idx,
                                                      extract_place(n.b), n.span);
+                                if (is_vec_type(lb->type_id)) {
+                                    check_vec_slice_conflict(*lb, n.span.start, "assign to",
+                                                              ast_.nodes[n.a].span);
+                                    std::vector<NodeId> new_roots;
+                                    PlacePath ap = extract_place(n.b);
+                                    if (ap.valid() && ap.fields.empty()) {
+                                        if (const Binding* src = lookup(ap.root);
+                                            src && is_vec_type(src->type_id)) {
+                                            new_roots = src->vec_roots;
+                                        }
+                                    }
+                                    if (new_roots.empty()) new_roots.push_back(lb->decl_span.start);
+                                    lb->vec_roots = std::move(new_roots);
+                                }
+                                if (is_slice_type(lb->type_id)) {
+                                    std::vector<std::pair<NodeId, std::string>> sources;
+                                    slice_source_from_expr(n.b, sources);
+                                    check_slice_sources_scope(lb->name, lb->type_id, lb->scope_idx,
+                                                               sources, n.span);
+                                    lb->slice_sources = std::move(sources);
+                                }
                             }
                         }
                         access_reinit(lp, id, is_plain_assign);
@@ -794,7 +1077,15 @@ private:
 
             case NodeKind::StructLit: {
                 for (uint32_t i = 0; i < n.aux_len; ++i) {
-                    analyze_expr(ast_.field_inits[n.aux_start + i].value, /*is_move_ctx=*/true);
+                    NodeId val = ast_.field_inits[n.aux_start + i].value;
+                    if (type_contains_slice(node_type(val))) {
+                        diags_.error("E0444",
+                                     "cannot store slice '" + sem_.type_name(node_type(val)) +
+                                         "' in a struct field; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[val].span,
+                                     "copy the elements into an owned container or consume the slice first");
+                    }
+                    analyze_expr(val, /*is_move_ctx=*/true);
                 }
                 break;
             }
@@ -1115,6 +1406,15 @@ private:
 
         if (rc.kind == CallKind::VecGet || rc.kind == CallKind::VecPop) {
             const auto& fa = ast_.nodes[n.a];
+            if (rc.kind == CallKind::VecPop) {
+                PlacePath rp = extract_place(fa.a);
+                if (rp.valid() && rp.fields.empty()) {
+                    if (const Binding* vb = lookup(rp.root)) {
+                        check_vec_slice_conflict(*vb, ast_.nodes[id].span.start, "mutate",
+                                                  ast_.nodes[id].span);
+                    }
+                }
+            }
             analyze_expr(fa.a, false);
             for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
             return;
@@ -1138,11 +1438,30 @@ private:
             rc.kind == CallKind::VecSet) {
             direct_effects_ |= EFF_ALLOC;
             const auto& fa = ast_.nodes[n.a];
+            PlacePath rp = extract_place(fa.a);
+            if (rp.valid() && rp.fields.empty()) {
+                if (const Binding* vb = lookup(rp.root)) {
+                    check_vec_slice_conflict(*vb, ast_.nodes[id].span.start, "mutate",
+                                              ast_.nodes[id].span);
+                }
+            }
             analyze_expr(fa.a, false);
             for (uint32_t i = 0; i < n.list_len; ++i) {
+                NodeId arg = ast_.node_ids[n.list_start + i];
+                if ((rc.kind == CallKind::VecPush) ||
+                    (rc.kind == CallKind::VecSet && i == 1 && n.list_len > 1)) {
+                    TypeId at = node_type(arg);
+                    if (type_contains_slice(at)) {
+                        diags_.error("E0444",
+                                     "cannot store slice '" + sem_.type_name(at) +
+                                         "' in a Vec; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[arg].span,
+                                     "copy the elements into an owned container or consume the slice first");
+                    }
+                }
                 bool consume = (rc.kind == CallKind::VecPush && i == 0) ||
                                (rc.kind == CallKind::VecSet && i == 1);
-                analyze_expr(ast_.node_ids[n.list_start + i], consume);
+                analyze_expr(arg, consume);
             }
             return;
         }
@@ -1150,6 +1469,14 @@ private:
         if (rc.kind == CallKind::VecAsSlice || rc.kind == CallKind::VecSlice) {
             direct_effects_ |= EFF_ALLOC;
             const auto& fa = ast_.nodes[n.a];
+            PlacePath rp = extract_place(fa.a);
+            const Binding* src_b = (rp.valid() && rp.fields.empty()) ? lookup(rp.root) : nullptr;
+            if (!src_b || !is_vec_type(src_b->type_id)) {
+                diags_.error("E0445",
+                             "cannot create a slice of a temporary or non-local Vec; bind the Vec to a variable first",
+                             ast_.nodes[fa.a].span,
+                             "let v = vec<T>(cap); let s = v.as_slice()");
+            }
             analyze_expr(fa.a, false);
             for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
             return;
@@ -1233,7 +1560,18 @@ private:
             const auto& fa = ast_.nodes[n.a];
             analyze_expr(fa.a, false);
             for (uint32_t i = 0; i < n.list_len; ++i) {
-                analyze_expr(ast_.node_ids[n.list_start + i], rc.kind == CallKind::MapInsert);
+                NodeId arg = ast_.node_ids[n.list_start + i];
+                if (rc.kind == CallKind::MapInsert) {
+                    TypeId at = node_type(arg);
+                    if (type_contains_slice(at)) {
+                        diags_.error("E0444",
+                                     "cannot store slice '" + sem_.type_name(at) +
+                                         "' in a Map; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[arg].span,
+                                     "copy the elements into an owned container or consume the slice first");
+                    }
+                }
+                analyze_expr(arg, rc.kind == CallKind::MapInsert);
             }
             return;
         }
@@ -1299,6 +1637,13 @@ private:
                     const auto& an = ast_.nodes[raw];
                     NodeId arg_expr = (an.kind == NodeKind::ModeArg) ? an.a : raw;
                     TypeId at = node_type(arg_expr);
+                    if (type_contains_slice(at)) {
+                        diags_.error("E0444",
+                                     "cannot send slice '" + sem_.type_name(at) +
+                                         "' into spawned task; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[arg_expr].span,
+                                     "copy the elements into an owned container before spawning");
+                    }
                     // Non-Send check (E0503): Task handles or inner-region Ref handles cannot be spawned.
                     if (at != 0 && sem_.types[at].kind == TypeKind::Task) {
                         diags_.error("E0503",
@@ -1374,13 +1719,37 @@ private:
             direct_effects_ |= EFF_ASYNC;
             const auto& fa = ast_.nodes[n.a];
             analyze_expr(fa.a, false);
-            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                NodeId arg = ast_.node_ids[n.list_start + i];
+                if (rc.kind == CallKind::ChanSend) {
+                    TypeId at = node_type(arg);
+                    if (type_contains_slice(at)) {
+                        diags_.error("E0444",
+                                     "cannot send slice '" + sem_.type_name(at) +
+                                         "' through a channel; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[arg].span,
+                                     "copy the elements into an owned container before sending");
+                    }
+                }
+                analyze_expr(arg, false);
+            }
             return;
         }
 
         if (rc.kind == CallKind::OptionSome || rc.kind == CallKind::ResultOk ||
             rc.kind == CallKind::ResultErr || rc.kind == CallKind::EnumVariantCtor) {
-            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], true);
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                NodeId arg = ast_.node_ids[n.list_start + i];
+                TypeId at = node_type(arg);
+                if (type_contains_slice(at)) {
+                    diags_.error("E0444",
+                                 "cannot store slice '" + sem_.type_name(at) +
+                                     "' in an Option, Result, or enum value; a slice borrows a Vec and must stay a local view",
+                                 ast_.nodes[arg].span,
+                                 "copy the elements into an owned container or consume the slice first");
+                }
+                analyze_expr(arg, /*is_move_ctx=*/true);
+            }
             return;
         }
 
@@ -1392,6 +1761,16 @@ private:
                              "' requires an 'unsafe' block or 'unsafe fn'",
                          n.span,
                          "wrap the call in 'unsafe { ... }' after verifying its invariants");
+        }
+
+        {
+            std::vector<NodeId> call_args;
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                NodeId raw = ast_.node_ids[n.list_start + i];
+                const auto& an = ast_.nodes[raw];
+                call_args.push_back(an.kind == NodeKind::ModeArg ? an.a : raw);
+            }
+            check_call_slice_conflicts(call_args, n.span);
         }
 
         std::vector<ArgAccess> accesses;

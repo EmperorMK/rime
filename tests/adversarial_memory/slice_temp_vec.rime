@@ -1,0 +1,5 @@
+pub fn main() -> i32 {
+    let s = vec<i64>(1).as_slice()
+    println(s.len())
+    return 0
+}
