@@ -1,0 +1,6 @@
+use greet.{greeting}
+
+pub fn main() -> i32 {
+    println(greeting())
+    return 0
+}

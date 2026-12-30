@@ -13,6 +13,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -766,7 +767,422 @@ namespace {
 struct RawDependency {
     std::string name;
     std::string path;
+    std::string version;
 };
+
+std::string strip_toml_comment(const std::string& s);
+std::string unquote_toml_string(const std::string& s);
+
+struct SemVer {
+    uint64_t major = 0;
+    uint64_t minor = 0;
+    uint64_t patch = 0;
+};
+
+bool parse_semver(const std::string& raw, SemVer& out) {
+    std::string s = trim(raw);
+    if (s.empty()) return false;
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == '.') {
+            parts.push_back(s.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (parts.size() != 3) return false;
+    uint64_t nums[3] = {0, 0, 0};
+    for (size_t i = 0; i < 3; ++i) {
+        const std::string& p = parts[i];
+        if (p.empty()) return false;
+        uint64_t val = 0;
+        for (char c : p) {
+            if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+            const uint64_t digit = static_cast<uint64_t>(c - '0');
+            if (val > (std::numeric_limits<uint64_t>::max() - digit) / 10) return false;
+            val = val * 10 + digit;
+        }
+        nums[i] = val;
+    }
+    out = SemVer{nums[0], nums[1], nums[2]};
+    return true;
+}
+
+int compare_semver(const SemVer& a, const SemVer& b) {
+    if (a.major != b.major) return a.major < b.major ? -1 : 1;
+    if (a.minor != b.minor) return a.minor < b.minor ? -1 : 1;
+    if (a.patch != b.patch) return a.patch < b.patch ? -1 : 1;
+    return 0;
+}
+
+enum class ConstraintOp {
+    Eq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Caret,
+    Tilde,
+};
+
+struct VersionTerm {
+    ConstraintOp op = ConstraintOp::Eq;
+    SemVer version;
+};
+
+struct VersionConstraint {
+    std::vector<VersionTerm> terms;
+};
+
+bool parse_version_constraint(const std::string& raw, VersionConstraint& out, std::string& error) {
+    out = VersionConstraint{};
+    std::string s = trim(raw);
+    if (s.empty() || s == "*") return true;
+    size_t start = 0;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i != s.size() && s[i] != ',') continue;
+        std::string term = trim(s.substr(start, i - start));
+        start = i + 1;
+        if (term.empty()) {
+            error = "empty term in version constraint '" + raw + "'";
+            return false;
+        }
+        ConstraintOp op = ConstraintOp::Eq;
+        std::string v = term;
+        if (term.rfind(">=", 0) == 0) {
+            op = ConstraintOp::Gte;
+            v = trim(term.substr(2));
+        } else if (term.rfind("<=", 0) == 0) {
+            op = ConstraintOp::Lte;
+            v = trim(term.substr(2));
+        } else if (term.rfind("^", 0) == 0) {
+            op = ConstraintOp::Caret;
+            v = trim(term.substr(1));
+        } else if (term.rfind("~", 0) == 0) {
+            op = ConstraintOp::Tilde;
+            v = trim(term.substr(1));
+        } else if (term.rfind(">", 0) == 0) {
+            op = ConstraintOp::Gt;
+            v = trim(term.substr(1));
+        } else if (term.rfind("<", 0) == 0) {
+            op = ConstraintOp::Lt;
+            v = trim(term.substr(1));
+        } else if (term.rfind("=", 0) == 0) {
+            op = ConstraintOp::Eq;
+            v = trim(term.substr(1));
+        }
+        if (v == "*" && op == ConstraintOp::Eq) continue;
+        SemVer sv;
+        if (!parse_semver(v, sv)) {
+            error = "invalid version '" + v + "' in constraint '" + raw + "'";
+            return false;
+        }
+        out.terms.push_back(VersionTerm{op, sv});
+    }
+    return true;
+}
+
+bool version_satisfies(const SemVer& v, const VersionConstraint& c) {
+    for (const VersionTerm& t : c.terms) {
+        if (t.op == ConstraintOp::Eq) {
+            if (compare_semver(v, t.version) != 0) return false;
+        } else if (t.op == ConstraintOp::Gt) {
+            if (compare_semver(v, t.version) <= 0) return false;
+        } else if (t.op == ConstraintOp::Gte) {
+            if (compare_semver(v, t.version) < 0) return false;
+        } else if (t.op == ConstraintOp::Lt) {
+            if (compare_semver(v, t.version) >= 0) return false;
+        } else if (t.op == ConstraintOp::Lte) {
+            if (compare_semver(v, t.version) > 0) return false;
+        } else if (t.op == ConstraintOp::Caret) {
+            if (compare_semver(v, t.version) < 0) return false;
+            SemVer upper;
+            if (t.version.major > 0) upper = SemVer{t.version.major + 1, 0, 0};
+            else if (t.version.minor > 0) upper = SemVer{0, t.version.minor + 1, 0};
+            else upper = SemVer{0, 0, t.version.patch + 1};
+            if (compare_semver(v, upper) >= 0) return false;
+        } else if (t.op == ConstraintOp::Tilde) {
+            if (compare_semver(v, t.version) < 0) return false;
+            SemVer upper{t.version.major, t.version.minor + 1, 0};
+            if (compare_semver(v, upper) >= 0) return false;
+        }
+    }
+    return true;
+}
+
+struct LockEntry {
+    std::string name;
+    std::string version;
+    std::string source;
+    std::string checksum;
+};
+
+std::string registry_root() {
+    const char* env = std::getenv("RIME_REGISTRY");
+    if (env && *env) return env;
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && *xdg) return (fs::path(xdg) / "rime" / "registry").string();
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) home = std::getenv("USERPROFILE");
+    if (home && *home) return (fs::path(home) / ".cache" / "rime" / "registry").string();
+    return "rime-registry";
+}
+
+std::string package_checksum(const fs::path& dir) {
+    std::vector<std::pair<std::string, fs::path>> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (!it->is_regular_file(fec)) continue;
+        fs::path rel = fs::relative(it->path(), dir, fec);
+        files.emplace_back(fec ? it->path().filename().string() : rel.generic_string(), it->path());
+    }
+    std::sort(files.begin(), files.end());
+    std::string blob;
+    for (const auto& f : files) {
+        std::string content;
+        if (!read_file_str(f.second.string(), content)) continue;
+        blob += f.first;
+        blob.push_back('\0');
+        blob += content;
+        blob.push_back('\0');
+    }
+    return "fnv1a64:" + hash_hex(hash_bytes(blob));
+}
+
+bool read_lockfile(const fs::path& lock_path, std::map<std::string, LockEntry>& out,
+                    std::string& error) {
+    std::error_code ec;
+    if (!fs::is_regular_file(lock_path, ec)) return true;
+    std::string text;
+    if (!read_file_str(lock_path.string(), text)) {
+        error = "could not read lockfile '" + lock_path.string() + "'";
+        return false;
+    }
+    std::istringstream iss(text);
+    std::string section;
+    std::string line;
+    while (std::getline(iss, line)) {
+        std::string t = trim(line);
+        if (t.empty() || t[0] == '#') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            std::string name = trim(t.substr(1, t.size() - 2));
+            if (name.rfind("package.", 0) == 0) {
+                section = name.substr(8);
+                out[section].name = section;
+            } else {
+                section.clear();
+            }
+            continue;
+        }
+        if (section.empty()) continue;
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) {
+            error = "malformed line in lockfile '" + lock_path.string() + "': '" + t + "'";
+            return false;
+        }
+        std::string k = trim(t.substr(0, eq));
+        std::string v = unquote_toml_string(strip_toml_comment(t.substr(eq + 1)));
+        if (k == "version") out[section].version = v;
+        else if (k == "source") out[section].source = v;
+        else if (k == "checksum") out[section].checksum = v;
+    }
+    return true;
+}
+
+bool is_registry_url(const std::string& root) {
+    return root.rfind("http://", 0) == 0 || root.rfind("https://", 0) == 0;
+}
+
+std::string registry_cache_root() {
+    const char* env = std::getenv("RIME_REGISTRY_CACHE");
+    if (env && *env) return env;
+    const char* build_cache = std::getenv("RIME_CACHE_DIR");
+    if (build_cache && *build_cache) return (fs::path(build_cache) / "registry").string();
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && *xdg) return (fs::path(xdg) / "rime" / "registry").string();
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) home = std::getenv("USERPROFILE");
+    if (home && *home) return (fs::path(home) / ".cache" / "rime" / "registry").string();
+    return "rime-registry-cache";
+}
+
+std::string quote_shell_arg(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+}
+
+bool fetch_url(const std::string& url, const fs::path& out_path) {
+    std::string cmd = "curl -fsSL --retry 2 " + quote_shell_arg(url) + " -o " +
+                      quote_shell_arg(out_path.string()) + " 2>/dev/null";
+    return std::system(cmd.c_str()) == 0 && fs::is_regular_file(out_path);
+}
+
+bool extract_tarball(const fs::path& tarball, const fs::path& dest) {
+    std::error_code ec;
+    fs::remove_all(dest, ec);
+    fs::create_directories(dest, ec);
+    if (ec) return false;
+    std::string cmd = "tar -xzf " + quote_shell_arg(tarball.string()) + " -C " +
+                      quote_shell_arg(dest.string()) + " 2>/dev/null";
+    return std::system(cmd.c_str()) == 0;
+}
+
+// Fetches a package from a static HTTP(S) registry:
+//   <root>/<name>/index              newline-separated versions
+//   <root>/<name>/<version>.tar.gz   package archive (rime.toml at root or one top-level dir)
+bool prepare_remote_registry_package(const std::string& root, const std::string& name,
+                                      const VersionConstraint& constraint,
+                                      const std::string& constraint_text,
+                                      const LockEntry* locked, fs::path& out_dir,
+                                      std::string& out_version, std::string& error) {
+    fs::path cache = fs::path(registry_cache_root()) / name;
+    std::error_code ec;
+    fs::create_directories(cache, ec);
+    if (ec) {
+        error = "could not create registry cache '" + cache.string() + "'";
+        return false;
+    }
+    std::string locked_version;
+    if (locked && locked->source == "registry") {
+        SemVer lv;
+        if (parse_semver(locked->version, lv) && version_satisfies(lv, constraint)) {
+            fs::path locked_dir = cache / locked->version;
+            if (fs::is_regular_file(locked_dir / "rime.toml", ec)) {
+                out_dir = locked_dir;
+                out_version = locked->version;
+                return true;
+            }
+            locked_version = locked->version;
+        }
+    }
+    std::string target_version = locked_version;
+    if (target_version.empty()) {
+        fs::path index_path = cache / ".index.tmp";
+        std::string index_url = root + "/" + name + "/index";
+        if (!fetch_url(index_url, index_path)) {
+            error = "could not fetch registry index '" + index_url + "'";
+            return false;
+        }
+        std::string index_text;
+        if (!read_file_str(index_path.string(), index_text)) {
+            error = "could not read registry index '" + index_url + "'";
+            return false;
+        }
+        fs::remove(index_path, ec);
+        bool found = false;
+        SemVer best;
+        std::string best_str;
+        std::istringstream iss(index_text);
+        std::string line;
+        while (std::getline(iss, line)) {
+            std::string v = trim(strip_toml_comment(line));
+            if (v.empty()) continue;
+            SemVer sv;
+            if (!parse_semver(v, sv)) continue;
+            if (!version_satisfies(sv, constraint)) continue;
+            if (!found || compare_semver(sv, best) > 0) {
+                found = true;
+                best = sv;
+                best_str = v;
+            }
+        }
+        if (!found) {
+            std::string req = constraint_text.empty() ? "*" : constraint_text;
+            error = "no version of dependency '" + name + "' in registry '" + root +
+                    "' satisfies '" + req + "'";
+            return false;
+        }
+        target_version = best_str;
+    }
+    fs::path package_dir = cache / target_version;
+    if (!fs::is_regular_file(package_dir / "rime.toml", ec)) {
+        std::string url = root + "/" + name + "/" + target_version + ".tar.gz";
+        fs::path tarball = cache / ("." + target_version + ".tar.gz");
+        if (!fetch_url(url, tarball)) {
+            error = "could not fetch registry package '" + url + "'";
+            return false;
+        }
+        fs::path staging = cache / ("." + target_version + ".extract");
+        if (!extract_tarball(tarball, staging)) {
+            fs::remove(tarball, ec);
+            fs::remove_all(staging, ec);
+            error = "could not extract registry package '" + url + "' (requires tar)";
+            return false;
+        }
+        fs::path package_root = staging;
+        if (!fs::is_regular_file(package_root / "rime.toml", ec)) {
+            bool found_sub = false;
+            fs::path sub;
+            std::error_code it_ec;
+            for (fs::directory_iterator it(staging, it_ec), end; !it_ec && it != end; it.increment(it_ec)) {
+                std::error_code fec;
+                if (it->is_directory(fec) && fs::is_regular_file(it->path() / "rime.toml", fec)) {
+                    if (found_sub) {
+                        found_sub = false;
+                        break;
+                    }
+                    found_sub = true;
+                    sub = it->path();
+                }
+            }
+            if (!found_sub) {
+                fs::remove(tarball, ec);
+                fs::remove_all(staging, ec);
+                error = "registry package '" + url + "' has no rime.toml";
+                return false;
+            }
+            package_root = sub;
+        }
+        fs::remove_all(package_dir, ec);
+        fs::rename(package_root, package_dir, ec);
+        if (ec) {
+            error = "could not install registry package into '" + package_dir.string() + "': " + ec.message();
+            fs::remove(tarball, ec);
+            fs::remove_all(staging, ec);
+            return false;
+        }
+        fs::remove_all(staging, ec);
+        fs::remove(tarball, ec);
+    }
+    out_dir = package_dir;
+    out_version = target_version;
+    return true;
+}
+
+bool write_lockfile(const fs::path& lock_path, const std::vector<ManifestDependency>& deps,
+                     std::string& error) {
+    std::error_code ec;
+    if (deps.empty() && !fs::is_regular_file(lock_path, ec)) return true;
+    std::vector<const ManifestDependency*> sorted;
+    sorted.reserve(deps.size());
+    for (const ManifestDependency& d : deps) sorted.push_back(&d);
+    std::sort(sorted.begin(), sorted.end(), [](const ManifestDependency* a, const ManifestDependency* b) {
+        return a->name < b->name;
+    });
+    std::ostringstream oss;
+    oss << "# Generated by rime. Do not edit manually.\n";
+    oss << "lock_version = 1\n";
+    for (const ManifestDependency* d : sorted) {
+        oss << "\n[package." << d->name << "]\n";
+        oss << "version = \"" << d->version << "\"\n";
+        oss << "source = \"" << d->source << "\"\n";
+        if (!d->checksum.empty()) oss << "checksum = \"" << d->checksum << "\"\n";
+    }
+    std::string content = oss.str();
+    std::string existing;
+    if (read_file_str(lock_path.string(), existing) && existing == content) return true;
+    if (!write_file_str(lock_path.string(), content)) {
+        error = "could not write lockfile '" + lock_path.string() + "'";
+        return false;
+    }
+    return true;
+}
 
 std::string strip_toml_comment(const std::string& s) {
     bool quoted = false;
@@ -826,13 +1242,16 @@ bool parse_dependency_value(const std::string& name, const std::string& raw,
             std::string val = unquote_toml_string(piece.substr(eq + 1));
             if (key == "path") {
                 out.path = val;
+            } else if (key == "version") {
+                out.version = val;
             } else {
-                error = "dependency '" + name + "' has unsupported key '" + key + "' (only 'path' is supported)";
+                error = "dependency '" + name + "' has unsupported key '" + key +
+                        "' (supported keys: 'path', 'version')";
                 return false;
             }
         }
-        if (out.path.empty()) {
-            error = "dependency '" + name + "' must specify a 'path'";
+        if (out.path.empty() && out.version.empty()) {
+            error = "dependency '" + name + "' must specify a 'path' or 'version'";
             return false;
         }
         return true;
@@ -855,7 +1274,7 @@ bool parse_manifest_text(const std::string& text, Manifest& out,
         auto it = dep_index.find(name);
         if (it != dep_index.end()) return raw_deps[it->second];
         dep_index[name] = raw_deps.size();
-        raw_deps.push_back(RawDependency{name, ""});
+        raw_deps.push_back(RawDependency{name, "", ""});
         return raw_deps.back();
     };
     while (std::getline(iss, line)) {
@@ -880,21 +1299,25 @@ bool parse_manifest_text(const std::string& text, Manifest& out,
         } else if (section == "dependencies") {
             RawDependency parsed;
             if (!parse_dependency_value(k, raw_val, parsed, error)) return false;
-            dep_for(k).path = parsed.path;
+            RawDependency& dest = dep_for(k);
+            dest.path = parsed.path;
+            dest.version = parsed.version;
         } else if (section.rfind("dependencies.", 0) == 0) {
             std::string dep_name = trim(section.substr(13));
             if (dep_name.empty()) continue;
             std::string v = unquote_toml_string(strip_toml_comment(raw_val));
             if (k == "path") dep_for(dep_name).path = v;
-            else if (k != "version") {
-                error = "dependency '" + dep_name + "' has unsupported key '" + k + "' (only 'path' is supported)";
+            else if (k == "version") dep_for(dep_name).version = v;
+            else {
+                error = "dependency '" + dep_name + "' has unsupported key '" + k +
+                        "' (supported keys: 'path', 'version')";
                 return false;
             }
         }
     }
     for (const auto& dep : raw_deps) {
-        if (dep.path.empty()) {
-            error = "dependency '" + dep.name + "' must specify a 'path'";
+        if (dep.path.empty() && dep.version.empty()) {
+            error = "dependency '" + dep.name + "' must specify a 'path' or 'version'";
             return false;
         }
     }
@@ -939,6 +1362,10 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
     if (!parse_manifest_file(mpath, out, raw_deps, error)) return false;
     out.dependencies.clear();
 
+    fs::path lock_path = mpath.parent_path() / "rime.lock";
+    std::map<std::string, LockEntry> lock;
+    if (!read_lockfile(lock_path, lock, error)) return false;
+
     std::set<std::string> active;
     active.insert(canonical_dir(mpath.parent_path()));
     std::map<std::string, std::string> seen;
@@ -946,16 +1373,117 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
     std::function<bool(const std::vector<RawDependency>&, const fs::path&, std::string&)> resolve_deps =
         [&](const std::vector<RawDependency>& deps, const fs::path& base_dir, std::string& err) -> bool {
             for (const RawDependency& raw : deps) {
-                fs::path dep_dir(raw.path);
-                if (dep_dir.is_relative()) dep_dir = base_dir / dep_dir;
-                std::error_code ec;
-                if (!fs::is_directory(dep_dir, ec)) {
-                    err = "dependency '" + raw.name + "' path '" + raw.path + "' is not a directory";
+                VersionConstraint constraint;
+                if (!parse_version_constraint(raw.version, constraint, err)) {
+                    err = "dependency '" + raw.name + "' has invalid version constraint '" + raw.version + "': " + err;
                     return false;
+                }
+                fs::path dep_dir;
+                std::string source;
+                std::string resolved_version;
+                if (!raw.path.empty()) {
+                    source = "path";
+                    dep_dir = fs::path(raw.path);
+                    if (dep_dir.is_relative()) dep_dir = base_dir / dep_dir;
+                    std::error_code ec;
+                    if (!fs::is_directory(dep_dir, ec)) {
+                        err = "dependency '" + raw.name + "' path '" + raw.path + "' is not a directory";
+                        return false;
+                    }
+                } else {
+                    source = "registry";
+                    std::string root = registry_root();
+                    auto lock_it = lock.find(raw.name);
+                    const LockEntry* locked = lock_it == lock.end() ? nullptr : &lock_it->second;
+                    if (is_registry_url(root)) {
+                        if (!prepare_remote_registry_package(root, raw.name, constraint, raw.version,
+                                                             locked, dep_dir, resolved_version, err)) {
+                            return false;
+                        }
+                    } else {
+                        fs::path pkg_root = fs::path(root) / raw.name;
+                        std::error_code ec;
+                        if (!fs::is_directory(pkg_root, ec)) {
+                            err = "dependency '" + raw.name + "' not found in registry '" + root + "'";
+                            return false;
+                        }
+                        std::string candidate_version;
+                        if (locked && locked->source == "registry") {
+                            SemVer lv;
+                            if (parse_semver(locked->version, lv) && version_satisfies(lv, constraint)) {
+                                fs::path locked_dir = pkg_root / locked->version;
+                                if (fs::is_directory(locked_dir, ec)) {
+                                    candidate_version = locked->version;
+                                } else {
+                                    err = "locked version '" + locked->version + "' of dependency '" +
+                                          raw.name + "' not found in registry '" + root + "'";
+                                    return false;
+                                }
+                            }
+                        }
+                        if (candidate_version.empty()) {
+                            bool found = false;
+                            SemVer best;
+                            std::string best_str;
+                            for (fs::directory_iterator it(pkg_root, ec), end; !ec && it != end; it.increment(ec)) {
+                                if (!it->is_directory(ec)) continue;
+                                std::string vname = it->path().filename().string();
+                                SemVer sv;
+                                if (!parse_semver(vname, sv)) continue;
+                                if (!version_satisfies(sv, constraint)) continue;
+                                if (!found || compare_semver(sv, best) > 0) {
+                                    found = true;
+                                    best = sv;
+                                    best_str = vname;
+                                }
+                            }
+                            if (!found) {
+                                std::string req = raw.version.empty() ? "*" : raw.version;
+                                err = "no version of dependency '" + raw.name + "' in registry '" +
+                                      root + "' satisfies '" + req + "'";
+                                return false;
+                            }
+                            candidate_version = best_str;
+                        }
+                        dep_dir = pkg_root / candidate_version;
+                        resolved_version = candidate_version;
+                    }
                 }
                 std::string canon = canonical_dir(dep_dir);
                 if (active.count(canon)) {
                     err = "dependency cycle detected at '" + canon + "'";
+                    return false;
+                }
+                fs::path dep_manifest_path = fs::path(canon) / "rime.toml";
+                std::error_code ec;
+                if (!fs::is_regular_file(dep_manifest_path, ec)) {
+                    err = "dependency '" + raw.name + "' has no rime.toml in '" + canon + "'";
+                    return false;
+                }
+                Manifest dep_manifest;
+                std::vector<RawDependency> dep_raw;
+                if (!parse_manifest_file(dep_manifest_path, dep_manifest, dep_raw, err)) return false;
+                if (source == "registry" || !raw.version.empty()) {
+                    SemVer dep_semver;
+                    if (!parse_semver(dep_manifest.version, dep_semver)) {
+                        err = "dependency '" + raw.name + "' has invalid version '" + dep_manifest.version + "'";
+                        return false;
+                    }
+                    if (source == "registry" && dep_manifest.version != resolved_version) {
+                        err = "registry package '" + raw.name + "' at version '" + resolved_version +
+                              "' declares version '" + dep_manifest.version + "'";
+                        return false;
+                    }
+                    if (!version_satisfies(dep_semver, constraint)) {
+                        err = "dependency '" + raw.name + "' version '" + dep_manifest.version +
+                              "' does not satisfy '" + raw.version + "'";
+                        return false;
+                    }
+                }
+                fs::path entry_path = fs::path(canon) / dep_manifest.entry;
+                if (!fs::is_regular_file(entry_path, ec)) {
+                    err = "dependency '" + raw.name + "' entry '" + dep_manifest.entry +
+                          "' not found in '" + canon + "'";
                     return false;
                 }
                 auto prev = seen.find(raw.name);
@@ -965,25 +1493,24 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                           prev->second + "' and '" + canon + "')";
                     return false;
                 }
-                fs::path dep_manifest_path = fs::path(canon) / "rime.toml";
-                if (!fs::is_regular_file(dep_manifest_path, ec)) {
-                    err = "dependency '" + raw.name + "' has no rime.toml in '" + canon + "'";
-                    return false;
-                }
-                Manifest dep_manifest;
-                std::vector<RawDependency> dep_raw;
-                if (!parse_manifest_file(dep_manifest_path, dep_manifest, dep_raw, err)) return false;
-                fs::path entry_path = fs::path(canon) / dep_manifest.entry;
-                if (!fs::is_regular_file(entry_path, ec)) {
-                    err = "dependency '" + raw.name + "' entry '" + dep_manifest.entry +
-                          "' not found in '" + canon + "'";
-                    return false;
-                }
-                seen[raw.name] = canon;
                 ManifestDependency md;
                 md.name = raw.name;
                 md.path = canon;
                 md.entry = dep_manifest.entry;
+                md.version = dep_manifest.version;
+                md.constraint = raw.version;
+                md.source = source;
+                if (source == "registry") {
+                    md.checksum = package_checksum(dep_dir);
+                    auto lock_it = lock.find(raw.name);
+                    if (lock_it != lock.end() && lock_it->second.source == "registry" &&
+                        lock_it->second.version == md.version && !lock_it->second.checksum.empty() &&
+                        lock_it->second.checksum != md.checksum) {
+                        err = "checksum mismatch for dependency '" + raw.name + "' version '" + md.version + "'";
+                        return false;
+                    }
+                }
+                seen[raw.name] = canon;
                 out.dependencies.push_back(std::move(md));
                 active.insert(canon);
                 bool ok = resolve_deps(dep_raw, fs::path(canon), err);
@@ -995,6 +1522,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
 
     fs::path root_base = fs::absolute(mpath.parent_path());
     if (!resolve_deps(raw_deps, root_base, error)) return false;
+    if (!write_lockfile(lock_path, out.dependencies, error)) return false;
     return true;
 }
 

@@ -1,6 +1,6 @@
 # Known Limitations
 
-Honest list of what Rime does not do yet, as of 2026-12-23 (see [`ROADMAP.md`](./ROADMAP.md) for what is in progress).
+Honest list of what Rime does not do yet, as of 2026-12-30 (see [`ROADMAP.md`](./ROADMAP.md) for what is in progress).
 Nothing here is claimed as implemented elsewhere.
 
 ## Language and compiler
@@ -15,14 +15,25 @@ Nothing here is claimed as implemented elsewhere.
   limits an item to its own package (modules sharing the defining module's
   source directory).
   Circular `use` imports are rejected with `E0602`.
-- **No package registry or lockfile:** manifests can declare local path
+- **Package manager uses local/static registries only:** manifests can declare
   dependencies under `[dependencies]` (`name = { path = "../dep" }`, the
-  shorthand `name = "../dep"`, or `[dependencies.name]` with `path = "..."`),
-  resolved transitively relative to each manifest directory. A dependency name
-  is a module prefix (`use dep`, `use dep.mod`); missing directories, cycles,
-  and duplicate names pointing at different paths are rejected, and the build
-  cache key includes dependency metadata and sources. There is no remote
-  registry, version selection, lockfile, or checksum verification.
+  shorthand `name = "../dep"`, or `[dependencies.name]` with `path` and/or
+  `version`), resolved transitively. Path dependencies resolve relative to the
+  declaring manifest. Registry dependencies use `version = "..."` and resolve
+  from `RIME_REGISTRY`: either a directory tree `<root>/<name>/<version>/`
+  (default `$XDG_CACHE_HOME/rime/registry` or `~/.cache/rime/registry`) or a
+  static HTTP(S) URL serving `<root>/<name>/index` and
+  `<root>/<name>/<version>.tar.gz` (cached under `RIME_REGISTRY_CACHE` or the
+  registry cache directory; requires `curl` and `tar`). Version constraints
+  support `=`, `>`, `>=`, `<`, `<=`, `^`, `~`, comma-separated terms, and
+  `*`; the highest satisfying version is selected. `rime.lock` records resolved
+  versions, sources, and FNV-1a checksums, and pins registry versions across
+  builds. Missing packages, unsatisfied constraints, cycles, conflicting
+  duplicate names, tampered registry packages, and lockfile parse errors are
+  rejected. A dependency name is a module prefix (`use dep`, `use dep.mod`),
+  and the build cache key includes dependency metadata, versions, sources,
+  and checksums. There is no hosted registry, publishing workflow,
+  authentication, or cross-package constraint unification.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked

@@ -16,7 +16,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            git ca-certificates g++ make clang libssl-dev python3
+            git ca-certificates g++ make clang libssl-dev python3 curl
       - uses: actions/checkout@v4
       - name: Build compiler
         run: make -j2

@@ -1,0 +1,3 @@
+pub fn greeting() -> str {
+    return "greet 2.0.0"
+}

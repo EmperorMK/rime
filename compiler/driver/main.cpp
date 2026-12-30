@@ -560,7 +560,8 @@ int main(int argc, char** argv) {
                             "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
         for (const auto& dep : manifest.dependencies) {
-            key += "|dep=" + dep.name + ":" + dep.path + ":" + dep.entry;
+            key += "|dep=" + dep.name + ":" + dep.path + ":" + dep.entry + ":" + dep.version +
+                   ":" + dep.source + ":" + dep.checksum;
         }
         for (const std::string& mf : module_files) {
             std::string mtext;

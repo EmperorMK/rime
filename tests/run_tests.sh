@@ -433,6 +433,124 @@ set -e
 [[ "$CYCLE_DEP_RC" -ne 0 && "$CYCLE_DEP_OUT" == *"dependency cycle detected"* ]] \
     && pass "manifest dependency cycle diagnostic" || fail "manifest dependency cycle got rc=$CYCLE_DEP_RC [$CYCLE_DEP_OUT]"
 
+# Lockfile records resolved path dependencies, including transitive ones.
+MANIFEST_LOCK="$TMP_P7/manifest/app/rime.lock"
+if [[ -f "$MANIFEST_LOCK" ]] \
+   && grep -q '^\[package\.helper\]$' "$MANIFEST_LOCK" \
+   && grep -q '^\[package\.leaf\]$' "$MANIFEST_LOCK" \
+   && grep -q '^version = "0\.2\.0"$' "$MANIFEST_LOCK"; then
+    pass "manifest lockfile records resolved dependencies"
+else
+    fail "manifest lockfile records resolved dependencies: $(cat "$MANIFEST_LOCK" 2>/dev/null)"
+fi
+
+# Version constraints on path dependencies.
+cp -R tests/manifest "$TMP_P7/manifest_versions"
+perl -pi -e 's/helper = \{ path = "\.\.\/dep" \}/helper = { path = "..\/dep", version = "^0.2.0" }/' "$TMP_P7/manifest_versions/app/rime.toml"
+VERSION_OK_OUT="$("$RIME" run "$TMP_P7/manifest_versions/app" --release 2>&1)"
+[[ "$VERSION_OK_OUT" == $'hello from helper\n42\n7' ]] \
+    && pass "manifest path dependency version constraint" || fail "manifest path dependency version constraint got [$VERSION_OK_OUT]"
+perl -pi -e 's/\^0\.2\.0/^1.0.0/' "$TMP_P7/manifest_versions/app/rime.toml"
+set +e
+VERSION_FAIL_OUT="$("$RIME" run "$TMP_P7/manifest_versions/app" --release 2>&1)"
+VERSION_FAIL_RC=$?
+set -e
+[[ "$VERSION_FAIL_RC" -ne 0 && "$VERSION_FAIL_OUT" == *"dependency 'helper' version '0.2.0' does not satisfy '^1.0.0'"* ]] \
+    && pass "manifest version constraint mismatch diagnostic" || fail "manifest version constraint mismatch got rc=$VERSION_FAIL_RC [$VERSION_FAIL_OUT]"
+
+# Local registry resolution, highest matching version, lockfile pinning, checksums.
+cp -R tests/registry "$TMP_P7/registry"
+REGISTRY_ROOT="$TMP_P7/registry"
+REG_CACHE="$TMP_P7/registry_cache"
+REG_OUT="$(RIME_REGISTRY="$REGISTRY_ROOT" RIME_CACHE_DIR="$REG_CACHE" "$RIME" run "$TMP_P7/registry/app" --release 2>&1)"
+[[ "$REG_OUT" == "greet 1.3.0" ]] \
+    && pass "registry resolves highest matching version" || fail "registry resolves highest matching version got [$REG_OUT]"
+REG_LOCK="$TMP_P7/registry/app/rime.lock"
+if [[ -f "$REG_LOCK" ]] && grep -q '^version = "1\.3\.0"$' "$REG_LOCK" && grep -q '^checksum = "fnv1a64:' "$REG_LOCK"; then
+    pass "registry lockfile records version and checksum"
+else
+    fail "registry lockfile records version and checksum: $(cat "$REG_LOCK" 2>/dev/null)"
+fi
+cp -R "$REGISTRY_ROOT/greet/1.3.0" "$REGISTRY_ROOT/greet/1.4.0"
+perl -pi -e 's/1\.3\.0/1.4.0/g' "$REGISTRY_ROOT/greet/1.4.0/rime.toml" "$REGISTRY_ROOT/greet/1.4.0/src/main.rime"
+rm -rf "$TMP_P7/registry/app/target" "$REG_CACHE"
+REG_PIN_OUT="$(RIME_REGISTRY="$REGISTRY_ROOT" RIME_CACHE_DIR="$REG_CACHE" "$RIME" run "$TMP_P7/registry/app" --release 2>&1)"
+[[ "$REG_PIN_OUT" == "greet 1.3.0" ]] \
+    && pass "registry lockfile pins resolved version" || fail "registry lockfile pins resolved version got [$REG_PIN_OUT]"
+perl -pi -e 's/greet 1\.3\.0/greet tampered/' "$REGISTRY_ROOT/greet/1.3.0/src/main.rime"
+rm -rf "$TMP_P7/registry/app/target" "$REG_CACHE"
+set +e
+REG_BAD_OUT="$(RIME_REGISTRY="$REGISTRY_ROOT" RIME_CACHE_DIR="$REG_CACHE" "$RIME" run "$TMP_P7/registry/app" --release 2>&1)"
+REG_BAD_RC=$?
+set -e
+[[ "$REG_BAD_RC" -ne 0 && "$REG_BAD_OUT" == *"checksum mismatch for dependency 'greet' version '1.3.0'"* ]] \
+    && pass "registry checksum mismatch diagnostic" || fail "registry checksum mismatch got rc=$REG_BAD_RC [$REG_BAD_OUT]"
+perl -pi -e 's/greet tampered/greet 1.3.0/' "$REGISTRY_ROOT/greet/1.3.0/src/main.rime"
+rm -f "$REG_LOCK"
+rm -rf "$TMP_P7/registry/app/target" "$REG_CACHE"
+REG_UNLOCKED_OUT="$(RIME_REGISTRY="$REGISTRY_ROOT" RIME_CACHE_DIR="$REG_CACHE" "$RIME" run "$TMP_P7/registry/app" --release 2>&1)"
+[[ "$REG_UNLOCKED_OUT" == "greet 1.4.0" ]] \
+    && pass "registry re-resolves without lockfile" || fail "registry re-resolves without lockfile got [$REG_UNLOCKED_OUT]"
+cp -R tests/registry/app "$TMP_P7/registry/app_nomatch"
+perl -pi -e 's/\^1\.2\.0/^9.0.0/' "$TMP_P7/registry/app_nomatch/rime.toml"
+rm -rf "$TMP_P7/registry/app_nomatch/target"
+set +e
+REG_NOMATCH_OUT="$(RIME_REGISTRY="$REGISTRY_ROOT" RIME_CACHE_DIR="$REG_CACHE" "$RIME" check "$TMP_P7/registry/app_nomatch" 2>&1)"
+REG_NOMATCH_RC=$?
+set -e
+[[ "$REG_NOMATCH_RC" -ne 0 && "$REG_NOMATCH_OUT" == *"satisfies '^9.0.0'"* ]] \
+    && pass "registry no matching version diagnostic" || fail "registry no matching version got rc=$REG_NOMATCH_RC [$REG_NOMATCH_OUT]"
+
+# Static HTTP registry: index plus per-version tarballs, cached and pinned offline.
+HTTP_REG_PID=""
+cleanup_http_registry() {
+    if [[ -n "$HTTP_REG_PID" ]]; then
+        kill "$HTTP_REG_PID" 2>/dev/null || true
+        wait "$HTTP_REG_PID" 2>/dev/null || true
+        HTTP_REG_PID=""
+    fi
+}
+trap 'cleanup_http_registry; rm -rf "$TMP_P7" "$CACHE_TMP"' EXIT
+mkdir -p "$TMP_P7/http_registry/greet"
+cp -R tests/registry/greet/. "$TMP_P7/http_registry/greet/"
+for v in 1.2.0 1.3.0 2.0.0; do
+    tar -czf "$TMP_P7/http_registry/greet/$v.tar.gz" -C "$TMP_P7/http_registry/greet/$v" .
+done
+printf '1.2.0\n1.3.0\n2.0.0\n' > "$TMP_P7/http_registry/greet/index"
+cp -R tests/registry/app "$TMP_P7/http_app"
+cat > "$TMP_P7/registry_server.py" <<'PY'
+import http.server, os, sys
+os.chdir(sys.argv[1])
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+with open(sys.argv[2], "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+python3 "$TMP_P7/registry_server.py" "$TMP_P7/http_registry" "$TMP_P7/http_port" >/dev/null 2>&1 &
+HTTP_REG_PID=$!
+for _ in $(seq 1 50); do
+    [[ -s "$TMP_P7/http_port" ]] && break
+    sleep 0.1
+done
+HTTP_REG_PORT="$(cat "$TMP_P7/http_port")"
+HTTP_REG_URL="http://127.0.0.1:$HTTP_REG_PORT"
+HTTP_REG_CACHE="$TMP_P7/http_registry_cache"
+HTTP_REG_OUT="$(RIME_REGISTRY="$HTTP_REG_URL" RIME_REGISTRY_CACHE="$HTTP_REG_CACHE" "$RIME" run "$TMP_P7/http_app" --release 2>&1)"
+[[ "$HTTP_REG_OUT" == "greet 1.3.0" ]] \
+    && pass "HTTP registry resolves highest matching version" || fail "HTTP registry resolves highest matching version got [$HTTP_REG_OUT]"
+if [[ -f "$HTTP_REG_CACHE/greet/1.3.0/rime.toml" ]] \
+   && grep -q '^version = "1\.3\.0"$' "$TMP_P7/http_app/rime.lock" \
+   && grep -q '^checksum = "fnv1a64:' "$TMP_P7/http_app/rime.lock"; then
+    pass "HTTP registry caches package and records lockfile"
+else
+    fail "HTTP registry caches package and records lockfile"
+fi
+cleanup_http_registry
+rm -rf "$TMP_P7/http_app/target"
+HTTP_REG_OFFLINE_OUT="$(RIME_REGISTRY="$HTTP_REG_URL" RIME_REGISTRY_CACHE="$HTTP_REG_CACHE" "$RIME" run "$TMP_P7/http_app" --release 2>&1)"
+[[ "$HTTP_REG_OFFLINE_OUT" == "greet 1.3.0" ]] \
+    && pass "HTTP registry lockfile works offline from cache" || fail "HTTP registry offline lockfile got [$HTTP_REG_OFFLINE_OUT]"
+
 # Shared cross-project binary cache: same content in two project dirs compiles
 # once; a cache hit works even when the C compiler wrapper fails afterwards.
 mkdir -p "$TMP_P7/proj1" "$TMP_P7/proj2" "$TMP_P7/shared_cache"

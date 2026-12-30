@@ -13,6 +13,10 @@ struct ManifestDependency {
     std::string name;
     std::string path;
     std::string entry = "src/main.rime";
+    std::string version;
+    std::string constraint;
+    std::string source = "path";
+    std::string checksum;
 };
 
 struct Manifest {
