@@ -1,0 +1,8 @@
+// Same-module private consts fold in expressions (phase 10 issue #1 follow-up).
+use mod_scope
+pub fn main() -> i32 {
+    println(mod_priv_const())
+    println(mod_priv_double())
+    println(OPEN)
+    return 0
+}

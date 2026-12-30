@@ -1,0 +1,4 @@
+use const_priv_mod
+pub fn main() -> i32 {
+    return HIDDEN
+}

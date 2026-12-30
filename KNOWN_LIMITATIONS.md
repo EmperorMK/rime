@@ -8,10 +8,12 @@ Nothing here is claimed as implemented elsewhere.
 - **Module system:** merged module items carry a module index; private functions and
   generic templates resolve from exported functions of the same module through
   per-module scope tables (C symbols carry a `_m<module>` suffix to stay unique).
-  Two modules still cannot export the same name in the flat namespace. Remaining
-  flat surfaces: private-const value folding in expressions, structs/enums, and
-  impl methods. `pub(pkg)` limits an item to its own package (modules sharing the
-  defining module's source directory).
+  Two modules still cannot export the same name in the flat namespace. Private
+  consts now resolve and fold inside their own module, in expressions and in
+  const initializers alike (a private const stays invisible from other
+  modules); structs/enums and impl methods remain flat-namespace. `pub(pkg)`
+  limits an item to its own package (modules sharing the defining module's
+  source directory).
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.

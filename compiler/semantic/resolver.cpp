@@ -953,15 +953,15 @@ bool Resolver::eval_comptime_expr(NodeId id, ComptimeValue& out,
             const auto& callee = ast_.nodes[n.a];
             if (callee.kind != NodeKind::Ident) return false;
             std::string fname(src_.slice(callee.name));
-            auto fit = sem_.fn_by_name.find(fname);
-            if (fit == sem_.fn_by_name.end() || !sem_.functions[fit->second].is_comptime) return false;
+            uint32_t comptime_fn = find_fn_in_scope(fname);
+            if (comptime_fn == kInvalidId || !sem_.functions[comptime_fn].is_comptime) return false;
             std::vector<ComptimeValue> args;
             for (uint32_t i = 0; i < n.list_len; ++i) {
                 ComptimeValue av;
                 if (!eval_comptime_expr(ast_.node_ids[n.list_start + i], av, env, steps)) return false;
                 args.push_back(av);
             }
-            return eval_comptime_fn(fit->second, args, out, steps, n.span);
+            return eval_comptime_fn(comptime_fn, args, out, steps, n.span);
         }
         default:
             return false;
@@ -1061,6 +1061,15 @@ bool Resolver::eval_comptime_fn(uint32_t fn_idx, const std::vector<ComptimeValue
 void Resolver::check_const(ConstInfo& ci) {
     const auto& n = ast_.nodes[ci.decl_node];
     if (n.a == kInvalidId) return;
+    // Pre-evaluation runs before any function body, so there is no current
+    // function to take a module scope from: names in the initializer resolve
+    // in the const's own module.
+    struct ConstScopeGuard {
+        uint32_t& slot;
+        uint32_t prev;
+        ~ConstScopeGuard() { slot = prev; }
+    } const_scope{const_lookup_module_, const_lookup_module_};
+    const_lookup_module_ = n.module_idx;
     std::unordered_map<std::string, ComptimeValue> env;
     int steps = 0;
     ComptimeValue cv;

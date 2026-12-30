@@ -113,6 +113,9 @@ private:
     std::vector<LoopCtx> loop_stack_;
 
     const BodyMeta& meta() const { return sem_.functions[fn_idx_].meta; }
+    uint32_t fn_module_idx() const {
+        return ast_.nodes[sem_.functions[fn_idx_].decl_node].module_idx;
+    }
 
     TypeId node_type(NodeId id) const {
         auto it = meta().node_types.find(id);
@@ -581,8 +584,9 @@ private:
                     c.type_id = (nit != meta().none_types.end()) ? nit->second : t;
                     return MirOperand::cval(std::move(c));
                 }
-                if (sem_.const_by_name.count(name)) {
-                    const auto& ci = sem_.consts[sem_.const_by_name.at(name)];
+                uint32_t const_id = sem_.find_const_in_module(name, fn_module_idx());
+                if (const_id != kInvalidId) {
+                    const auto& ci = sem_.consts[const_id];
                     MirConst c;
                     c.type_id = ci.type_id;
                     if (ci.is_bool) {

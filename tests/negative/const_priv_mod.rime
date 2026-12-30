@@ -1,0 +1,2 @@
+const HIDDEN = 99
+pub fn exposed() -> i32 { return HIDDEN }

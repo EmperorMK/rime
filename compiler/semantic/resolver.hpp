@@ -310,6 +310,21 @@ struct SemanticInfo {
     std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gen_fn_by_mod;
     std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> const_by_mod;
 
+    // Scope-aware const lookup: the flat table first, then the given module's
+    // private consts. kInvalidId as module_idx means main-file scope (flat only).
+    uint32_t find_const_in_module(const std::string& name, uint32_t module_idx) const {
+        auto it = const_by_name.find(name);
+        if (it != const_by_name.end()) return it->second;
+        if (module_idx != kInvalidId) {
+            auto mod_it = const_by_mod.find(module_idx);
+            if (mod_it != const_by_mod.end()) {
+                auto mit = mod_it->second.find(name);
+                if (mit != mod_it->second.end()) return mit->second;
+            }
+        }
+        return kInvalidId;
+    }
+
     std::unordered_map<std::string, TypeId> option_cache;
     std::unordered_map<std::string, TypeId> result_cache;
     std::unordered_map<std::string, TypeId> region_ref_cache;
@@ -379,6 +394,9 @@ private:
     std::vector<std::pair<std::string, NodeId>> conc_scopes_;
     std::vector<uint32_t> pending_fn_checks_;
     uint32_t current_fn_idx_ = kInvalidId;
+    // Module scope for const initializer pre-evaluation (check_const);
+    // kInvalidId means use the calling function's module as usual.
+    uint32_t const_lookup_module_ = kInvalidId;
     TypeId current_ret_type_ = 1;
     int loop_depth_ = 0;
     const std::unordered_map<std::string, TypeId>* active_subst_ = nullptr;
@@ -437,14 +455,20 @@ private:
 
     BodyMeta& cur_meta() { return sem_.functions[current_fn_idx_].meta; }
     uint32_t caller_module_idx() const {
+        if (current_fn_idx_ == kInvalidId || current_fn_idx_ >= sem_.functions.size()) return kInvalidId;
         return ast_.nodes[sem_.functions[current_fn_idx_].decl_node].module_idx;
+    }
+    // Module scope for a name lookup: the const being pre-evaluated when one
+    // is (check_const sets const_lookup_module_), else the calling function's.
+    uint32_t lookup_module() const {
+        return const_lookup_module_ != kInvalidId ? const_lookup_module_ : caller_module_idx();
     }
     // Scope-aware lookup: flat name first, then the calling function's module
     // scope for private module items (phase 10 issue #1).
     uint32_t find_fn_in_scope(const std::string& name) const {
         auto it = sem_.fn_by_name.find(name);
         if (it != sem_.fn_by_name.end()) return it->second;
-        uint32_t m = caller_module_idx();
+        uint32_t m = lookup_module();
         if (m != kInvalidId) {
             auto mod_it = sem_.fn_by_mod.find(m);
             if (mod_it != sem_.fn_by_mod.end()) {
@@ -457,7 +481,7 @@ private:
     uint32_t find_gen_in_scope(const std::string& name) const {
         auto it = sem_.gen_fn_by_name.find(name);
         if (it != sem_.gen_fn_by_name.end()) return it->second;
-        uint32_t m = caller_module_idx();
+        uint32_t m = lookup_module();
         if (m != kInvalidId) {
             auto mod_it = sem_.gen_fn_by_mod.find(m);
             if (mod_it != sem_.gen_fn_by_mod.end()) {
@@ -468,17 +492,7 @@ private:
         return kInvalidId;
     }
     uint32_t find_const_in_scope(const std::string& name) const {
-        auto it = sem_.const_by_name.find(name);
-        if (it != sem_.const_by_name.end()) return it->second;
-        uint32_t m = caller_module_idx();
-        if (m != kInvalidId) {
-            auto mod_it = sem_.const_by_mod.find(m);
-            if (mod_it != sem_.const_by_mod.end()) {
-                auto mit = mod_it->second.find(name);
-                if (mit != mod_it->second.end()) return mit->second;
-            }
-        }
-        return kInvalidId;
+        return sem_.find_const_in_module(name, lookup_module());
     }
 };
 

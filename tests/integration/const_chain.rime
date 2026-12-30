@@ -1,0 +1,7 @@
+// A const initializer may reference an earlier const (phase 10 issue #1 follow-up).
+const BASE = 6
+const DOUBLE = BASE * 7
+pub fn main() -> i32 {
+    println(DOUBLE)
+    return 0
+}

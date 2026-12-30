@@ -149,8 +149,9 @@ public:
         }
 
         // Consts
-        for (const auto& ci : sem_.consts) {
-            out_ << "static const " << c_type(ci.type_id) << " RM_CONST_" << ci.name << " = ";
+        for (uint32_t cid = 0; cid < sem_.consts.size(); ++cid) {
+            const auto& ci = sem_.consts[cid];
+            out_ << "static const " << c_type(ci.type_id) << " " << const_c_name(cid) << " = ";
             if (ci.is_bool) out_ << (ci.bool_val ? "true" : "false");
             else if (ci.is_float) out_ << ci.float_val;
             else out_ << ci.int_val;
@@ -249,6 +250,20 @@ private:
     int indent_ = 0;
 
     const BodyMeta& meta() const { return sem_.functions[cur_fn_idx_].meta; }
+    uint32_t cur_module_idx() const {
+        if (cur_fn_idx_ >= sem_.functions.size()) return kInvalidId;
+        return ast_.nodes[sem_.functions[cur_fn_idx_].decl_node].module_idx;
+    }
+    // C symbol for a const: flat consts keep RM_CONST_<name>; private module
+    // consts carry their module so two modules can share a name.
+    std::string const_c_name(uint32_t cid) const {
+        const auto& ci = sem_.consts[cid];
+        uint32_t mod = ast_.nodes[ci.decl_node].module_idx;
+        if (mod != kInvalidId && !sem_.const_by_name.count(ci.name)) {
+            return "RM_CONST_" + ci.name + "_m" + std::to_string(mod);
+        }
+        return "RM_CONST_" + ci.name;
+    }
 
     TypeId node_type(NodeId id) const {
         auto it = meta().node_types.find(id);
@@ -1018,8 +1033,8 @@ private:
                     auto nit = meta().none_types.find(id);
                     TypeId ot = (nit != meta().none_types.end()) ? nit->second : 0;
                     ss << "(" << c_type(ot) << "){0}";
-                } else if (sem_.const_by_name.count(name)) {
-                    ss << "RM_CONST_" << name;
+                } else if (uint32_t cid = sem_.find_const_in_module(name, cur_module_idx()); cid != kInvalidId) {
+                    ss << const_c_name(cid);
                 } else if (inout_params_.count(name)) {
                     ss << "(*v_" << name << ")";
                 } else if (lookup_var_type(name) != 0) {
