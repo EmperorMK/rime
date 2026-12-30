@@ -302,6 +302,14 @@ struct SemanticInfo {
     std::vector<GenericFnTemplate> gen_fns;
     std::unordered_map<std::string, uint32_t> gen_fn_by_name;
 
+    // Per-module scope for private module items (phase 10 issue #1): private
+    // functions, generic templates and consts of a module live here, keyed by
+    // the defining module, so same-module calls resolve without polluting the
+    // flat namespace or colliding across modules.
+    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> fn_by_mod;
+    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gen_fn_by_mod;
+    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> const_by_mod;
+
     std::unordered_map<std::string, TypeId> option_cache;
     std::unordered_map<std::string, TypeId> result_cache;
     std::unordered_map<std::string, TypeId> region_ref_cache;
@@ -428,6 +436,50 @@ private:
     void define_var(const std::string& name, TypeId t, bool is_mut, Span sp);
 
     BodyMeta& cur_meta() { return sem_.functions[current_fn_idx_].meta; }
+    uint32_t caller_module_idx() const {
+        return ast_.nodes[sem_.functions[current_fn_idx_].decl_node].module_idx;
+    }
+    // Scope-aware lookup: flat name first, then the calling function's module
+    // scope for private module items (phase 10 issue #1).
+    uint32_t find_fn_in_scope(const std::string& name) const {
+        auto it = sem_.fn_by_name.find(name);
+        if (it != sem_.fn_by_name.end()) return it->second;
+        uint32_t m = caller_module_idx();
+        if (m != kInvalidId) {
+            auto mod_it = sem_.fn_by_mod.find(m);
+            if (mod_it != sem_.fn_by_mod.end()) {
+                auto mit = mod_it->second.find(name);
+                if (mit != mod_it->second.end()) return mit->second;
+            }
+        }
+        return kInvalidId;
+    }
+    uint32_t find_gen_in_scope(const std::string& name) const {
+        auto it = sem_.gen_fn_by_name.find(name);
+        if (it != sem_.gen_fn_by_name.end()) return it->second;
+        uint32_t m = caller_module_idx();
+        if (m != kInvalidId) {
+            auto mod_it = sem_.gen_fn_by_mod.find(m);
+            if (mod_it != sem_.gen_fn_by_mod.end()) {
+                auto mit = mod_it->second.find(name);
+                if (mit != mod_it->second.end()) return mit->second;
+            }
+        }
+        return kInvalidId;
+    }
+    uint32_t find_const_in_scope(const std::string& name) const {
+        auto it = sem_.const_by_name.find(name);
+        if (it != sem_.const_by_name.end()) return it->second;
+        uint32_t m = caller_module_idx();
+        if (m != kInvalidId) {
+            auto mod_it = sem_.const_by_mod.find(m);
+            if (mod_it != sem_.const_by_mod.end()) {
+                auto mit = mod_it->second.find(name);
+                if (mit != mod_it->second.end()) return mit->second;
+            }
+        }
+        return kInvalidId;
+    }
 };
 
 } // namespace rime

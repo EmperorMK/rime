@@ -1,0 +1,2 @@
+fn hidden_helper() -> i32 { return 5 }
+pub fn exposed() -> i32 { return hidden_helper() }

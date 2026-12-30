@@ -1,0 +1,4 @@
+fn helper() -> i32 { return 21 }
+fn identity<T>(x: T) -> T { return x }
+pub fn mod_priv_pub() -> i32 { return helper() }
+pub fn wrap_id() -> i32 { return identity(7) }

@@ -1,0 +1,5 @@
+use scope_mod
+
+pub fn main() -> i32 {
+    return hidden_helper()
+}

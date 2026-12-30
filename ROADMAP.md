@@ -187,7 +187,7 @@ Loop-invariant local promotion: `select_promotions` in `compiler/backend/x86_64_
 
 ## Phase 10: Post-Stable Backlog — Planned
 Tracked against the repository issue tracker; none of these block 0.1.0-stable.
-- [ ] Module scoping (issue #1): a private helper in a module is not resolvable from an exported function of the same module (`E0232`). Plan: per-module resolution scope or a mangled merge; flat-namespace export collisions remain until then.
+- [x] Module scoping (issue #1): a private helper in a module is now resolvable from an exported function of the same module. Merged module items carry a module index; private functions and generic templates register in per-module scope tables with module-suffixed C symbols, and call sites fall back to the caller's module on a flat-lookup miss. Cross-module privacy holds: `use` of a private name still errors and a cross-module call still reports `E0232`. Follow-ups: private-const value folding in expressions still reads the flat path (evaluates to 0), and structs/enums/impl methods stay flat-namespace.
 - [ ] Package graph and registry (issue #2).
 - [ ] Element destructors on Vec/Map free/clear (issue #3): managing handles stored in containers still leak.
 - [ ] Borrow-checked Slice lifetimes tied to their Vec; fixed arrays (issue #4).

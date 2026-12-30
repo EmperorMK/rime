@@ -75,6 +75,8 @@ run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "pkg_visibility"      tests/integration/pkg_vis_use.rime        $'10' "$RIME"
+run_integration "mod_private_scope"   tests/integration/mod_priv_scope.rime     $'21\n7' "$RIME"
+run_negative "cross_mod_private_call" tests/negative/cross_mod_call.rime        "E0232" "$RIME"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
 RIME_CSTR_TEST=hello run_integration "extern_cstr"      tests/integration/extern_cstr.rime      $'4\n5\nhello\nhello'            "$RIME"
 run_integration "extern_callback"    tests/integration/extern_callback.rime    $'hi\nbye'                  "$RIME"

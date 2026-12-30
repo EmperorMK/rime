@@ -1,0 +1,7 @@
+// Same-module private helpers resolve from exported functions (phase 10 issue #1).
+use mod_scope
+pub fn main() -> i32 {
+    println(mod_priv_pub())
+    println(wrap_id())
+    return 0
+}

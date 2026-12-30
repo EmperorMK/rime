@@ -5,10 +5,13 @@ Nothing here is claimed as implemented elsewhere.
 
 ## Language and compiler
 
-- **Module system:** single flat namespace. Two modules cannot export the same
-  name, and an exported module function cannot call a private helper in its own
-  module (non-`pub` items are not merged). `pub(pkg)` limits an item to its
-  own package (modules sharing the defining module's source directory).
+- **Module system:** merged module items carry a module index; private functions and
+  generic templates resolve from exported functions of the same module through
+  per-module scope tables (C symbols carry a `_m<module>` suffix to stay unique).
+  Two modules still cannot export the same name in the flat namespace. Remaining
+  flat surfaces: private-const value folding in expressions, structs/enums, and
+  impl methods. `pub(pkg)` limits an item to its own package (modules sharing the
+  defining module's source directory).
   Circular `use` imports are rejected with `E0602`.
 - **No package graph or registry:** only local files and the bundled
   `stdlib/` are resolved; there is no remote dependency resolution.

@@ -326,11 +326,18 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         for (NodeId id : mod_items[m]) {
             const Node& n = ast.nodes[id];
             if (n.kind == NodeKind::UseDecl) continue;
+            ast.nodes[id].module_idx = static_cast<uint32_t>(m);
             if (n.kind == NodeKind::ImplBlock || n.kind == NodeKind::CIncludeDecl || n.is_extern) {
                 merged.push_back(id);
                 continue;
             }
-            if (n.visibility == Visibility::Private) continue;
+            // Private items stay in the merged list so same-module calls can
+            // resolve them (issue #1); the resolver registers them in the
+            // per-module tables instead of the flat namespace.
+            if (n.visibility == Visibility::Private) {
+                merged.push_back(id);
+                continue;
+            }
             if (n.visibility == Visibility::Package && !same_pkg) continue;
             std::string iname(main_src.slice(n.name));
             pub_names.insert(iname);

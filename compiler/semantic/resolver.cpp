@@ -707,6 +707,9 @@ void Resolver::collect_declarations() {
         NodeId id = ast_.node_ids[prog.list_start + i];
         const auto& n = ast_.nodes[id];
         std::string name(src_.slice(n.name));
+        // Private items of a merged module live in the per-module tables so
+        // same-module calls resolve while the flat namespace stays export-only.
+        bool scoped = (n.module_idx != kInvalidId && n.visibility == Visibility::Private);
         if (n.kind == NodeKind::FnDecl) {
             if (n.is_extern && n.gen_len > 0) {
                 diags_.error("E0207", "extern \"C\" function '" + name + "' cannot be generic", n.name);
@@ -719,17 +722,27 @@ void Resolver::collect_declarations() {
                     gt.type_params.emplace_back(src_.slice(gp.name));
                     gt.type_bounds.emplace_back(gp.bound.len() > 0 ? src_.slice(gp.bound) : std::string_view{});
                 }
-                sem_.gen_fn_by_name[name] = static_cast<uint32_t>(sem_.gen_fns.size());
+                if (scoped) {
+                    if (sem_.gen_fn_by_mod[n.module_idx].count(name)) {
+                        diags_.error("E0205", "duplicate generic function '" + name + "' in module", n.name);
+                        continue;
+                    }
+                    sem_.gen_fn_by_mod[n.module_idx][name] = static_cast<uint32_t>(sem_.gen_fns.size());
+                } else {
+                    sem_.gen_fn_by_name[name] = static_cast<uint32_t>(sem_.gen_fns.size());
+                }
                 sem_.gen_fns.push_back(std::move(gt));
                 continue;
             }
-            if (sem_.fn_by_name.count(name)) {
+            if (scoped ? sem_.fn_by_mod[n.module_idx].count(name) : sem_.fn_by_name.count(name)) {
                 diags_.error("E0205", "duplicate function '" + name + "'", n.name);
                 continue;
             }
             FnSig sig;
             sig.name = name;
-            sig.c_name = n.is_extern ? name : ("rm_fn_" + name);
+            sig.c_name = n.is_extern ? name
+                                     : (scoped ? ("rm_fn_" + name + "_m" + std::to_string(n.module_idx))
+                                               : ("rm_fn_" + name));
             sig.decl_node = id;
             sig.is_pub = n.is_pub();
             sig.is_comptime = n.is_comptime;
@@ -744,11 +757,12 @@ void Resolver::collect_declarations() {
                 sig.param_types.push_back(resolve_type_ref(pd.type));
             }
             uint32_t fi = static_cast<uint32_t>(sem_.functions.size());
-            sem_.fn_by_name[name] = fi;
+            if (scoped) sem_.fn_by_mod[n.module_idx][name] = fi;
+            else sem_.fn_by_name[name] = fi;
             sem_.functions.push_back(std::move(sig));
             pending_fn_checks_.push_back(fi);
         } else if (n.kind == NodeKind::ConstDecl) {
-            if (sem_.const_by_name.count(name)) {
+            if (scoped ? sem_.const_by_mod[n.module_idx].count(name) : sem_.const_by_name.count(name)) {
                 diags_.error("E0206", "duplicate const '" + name + "'", n.name);
                 continue;
             }
@@ -756,7 +770,8 @@ void Resolver::collect_declarations() {
             ci.name = name;
             ci.decl_node = id;
             ci.type_id = (n.type_ref != kInvalidId) ? resolve_type_ref(n.type_ref) : kInvalidId;
-            sem_.const_by_name[name] = static_cast<uint32_t>(sem_.consts.size());
+            if (scoped) sem_.const_by_mod[n.module_idx][name] = static_cast<uint32_t>(sem_.consts.size());
+            else sem_.const_by_name[name] = static_cast<uint32_t>(sem_.consts.size());
             sem_.consts.push_back(std::move(ci));
         } else if (n.kind == NodeKind::ImplBlock) {
             std::string trait_name(src_.slice(n.extra_name));
@@ -896,9 +911,9 @@ bool Resolver::eval_comptime_expr(NodeId id, ComptimeValue& out,
             std::string name(src_.slice(n.name));
             auto it = env.find(name);
             if (it != env.end()) { out = it->second; return true; }
-            auto cit = sem_.const_by_name.find(name);
-            if (cit != sem_.const_by_name.end()) {
-                const auto& c = sem_.consts[cit->second];
+            uint32_t cid = find_const_in_scope(name);
+            if (cid != kInvalidId) {
+                const auto& c = sem_.consts[cid];
                 out.is_bool = c.is_bool;
                 out.int_val = c.int_val;
                 out.bool_val = c.bool_val;
@@ -2165,9 +2180,8 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
     }
 
     // Generic function call (explicit `f<T>(x)` or inferred `f(x)`)
-    auto git = sem_.gen_fn_by_name.find(fname);
-    if (git != sem_.gen_fn_by_name.end()) {
-        uint32_t gidx = git->second;
+    uint32_t gidx = find_gen_in_scope(fname);
+    if (gidx != kInvalidId) {
         const auto& gt = sem_.gen_fns[gidx];
         std::vector<TypeId> targs;
         if (n.type_ref != kInvalidId) {
@@ -2230,12 +2244,11 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         return sig.ret_type;
     }
 
-    auto it = sem_.fn_by_name.find(fname);
-    if (it == sem_.fn_by_name.end()) {
+    uint32_t fi = find_fn_in_scope(fname);
+    if (fi == kInvalidId) {
         diags_.error("E0232", "undefined function '" + fname + "'", callee.span);
         return 0;
     }
-    uint32_t fi = it->second;
     const auto& sig = sem_.functions[fi];
     if (raw_args.size() != sig.param_types.size()) {
         diags_.error("E0233",
@@ -2593,8 +2606,8 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             }
             if (const VarBinding* v = lookup_var(name)) {
                 result = v->type_id;
-            } else if (auto cit = sem_.const_by_name.find(name); cit != sem_.const_by_name.end()) {
-                result = sem_.consts[cit->second].type_id;
+            } else if (uint32_t cid = find_const_in_scope(name); cid != kInvalidId) {
+                result = sem_.consts[cid].type_id;
             } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
                 const auto& fsig = sem_.functions[fit->second];
                 cur_meta().fn_refs.push_back(fit->second);

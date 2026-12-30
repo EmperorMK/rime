@@ -183,6 +183,7 @@ enum class Visibility : uint8_t { Private, Package, Public };
 struct Node {
     NodeKind kind = NodeKind::Program;
     Visibility visibility = Visibility::Private;
+    uint32_t module_idx = kInvalidId; // module owning a merged item; kInvalidId = main file
     bool is_pub() const { return visibility == Visibility::Public; }
     bool is_comptime = false;
     bool is_unsafe = false;
