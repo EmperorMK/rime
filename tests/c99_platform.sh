@@ -96,6 +96,20 @@ check_strict() {
 
 echo "=== C99 platform proof: $(uname -s 2>/dev/null || echo unknown) $(uname -m 2>/dev/null || echo unknown) ==="
 
+VERSION_OUT="$("$RIME" --version 2>&1)" && VERSION_RC=0 || VERSION_RC=$?
+if [ "$VERSION_RC" -eq 0 ] && [[ "$VERSION_OUT" == "rime 0.1.0-stable"* ]] && [[ "$VERSION_OUT" == *"default-debug-backend:"* ]]; then
+    pass "rime --version"
+else
+    fail "rime --version (rc=$VERSION_RC, got [$VERSION_OUT])"
+fi
+
+DOCTOR_OUT="$("$RIME" doctor 2>&1)" && DOCTOR_RC=0 || DOCTOR_RC=$?
+if [ "$DOCTOR_RC" -eq 0 ] && [[ "$DOCTOR_OUT" == *"c compiler:"*"(ok)"* ]] && [[ "$DOCTOR_OUT" == *"cache limit:"* ]] && [[ "$DOCTOR_OUT" == *"registry:"* ]]; then
+    pass "rime doctor"
+else
+    fail "rime doctor (rc=$DOCTOR_RC, got [$DOCTOR_OUT])"
+fi
+
 HELLO_EXPECTED="hello from rime"
 VEC_EXPECTED=$'10\n30\nworld\n60'
 MODULES_EXPECTED=$'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024'

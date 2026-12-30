@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 55 integration programs run natively with zero declines, both backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (303 tests without clang) plus a committed native coverage sweep gate every change in CI.
+Rime is early but measured: all 55 integration programs run natively with zero declines, both backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (307 tests without clang) plus a committed native coverage sweep gate every change in CI.
 
 ## Install
 
@@ -10,7 +10,7 @@ Build from source (Linux, x86-64, g++ with C++20):
 
     make -j2 && ./build/rime --version
 
-Prebuilt linux x86-64 binaries with SHA-256 checksums are attached to each GitHub release.
+Prebuilt Linux x86-64, Linux arm64, macOS arm64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums and a combined `SHA256SUMS` are attached to each GitHub release.
 
 ## CLI
 
@@ -18,6 +18,8 @@ Prebuilt linux x86-64 binaries with SHA-256 checksums are attached to each GitHu
     rime build|run|check [path] compile (Debug: native on Linux x86-64, otherwise C99; Release: C99)
     rime emit c|h|asm [file]     emit C source, C header, or assembly
     rime fmt|lint|doc|test       format, lint, document, run tests
+    rime doctor                  check compiler, tools, cache, and registry setup
+    rime --version|version      print compiler version and default backend
     rime explain <CODE>          look up a diagnostic code
     rime lsp                     language server
 

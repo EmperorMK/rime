@@ -19,8 +19,10 @@ SRCS     := compiler/diagnostics/diagnostics.cpp \
 BUILD    := build
 RIME     := $(BUILD)/rime
 RIME_SAN := $(BUILD)/rime-san
+PREFIX   ?= /usr/local
+BINDIR   ?= $(PREFIX)/bin
 
-.PHONY: all san test clean
+.PHONY: all san test install clean
 
 all: $(RIME)
 
@@ -37,6 +39,10 @@ $(RIME_SAN): $(SRCS) | $(BUILD)
 
 test: $(RIME) $(RIME_SAN)
 	bash tests/run_tests.sh
+
+install: $(RIME)
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 0755 $(RIME) "$(DESTDIR)$(BINDIR)/rime"
 
 clean:
 	rm -rf $(BUILD)

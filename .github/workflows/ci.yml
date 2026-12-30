@@ -71,24 +71,75 @@ jobs:
         shell: msys2 {0}
         run: bash tests/c99_platform.sh ./build/rime
 
+  release-build:
+    if: startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86-64
+            os: ubuntu-latest
+            artifact: rime-linux-x86-64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            artifact: rime-linux-arm64
+          - name: macos-arm64
+            os: macos-latest
+            artifact: rime-macos-arm64
+          - name: windows-x86-64
+            os: windows-latest
+            artifact: rime-windows-x86-64.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: bash make gcc
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ make gcc
+      - name: Build release binary (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          make -j2
+          cp build/rime "${{ matrix.artifact }}"
+          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+      - name: Build release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          make -j2
+          cp build/rime.exe "${{ matrix.artifact }}"
+          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            ${{ matrix.artifact }}
+            ${{ matrix.artifact }}.sha256
+
   release:
-    needs: build-test
+    needs: [build-test, release-build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write combined checksums
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ make
-      - name: Build release binary
-        run: |
-          make -j2
-          cp build/rime rime-linux-x86-64
-      - name: Write checksums
-        run: sha256sum rime-linux-x86-64 > rime-linux-x86-64.sha256
+          cd dist
+          sha256sum rime-linux-x86-64 rime-linux-arm64 rime-macos-arm64 rime-windows-x86-64.exe > SHA256SUMS
       - name: Upload to the tag release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,4 +147,4 @@ jobs:
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes "Automated release for ${GITHUB_REF_NAME}; binaries attached."
           fi
-          gh release upload "${GITHUB_REF_NAME}" rime-linux-x86-64 rime-linux-x86-64.sha256 --clobber
+          gh release upload "${GITHUB_REF_NAME}" dist/* --clobber

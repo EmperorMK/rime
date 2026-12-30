@@ -128,6 +128,11 @@ Nothing here is claimed as implemented elsewhere.
   offers keywords, built-in types, document declarations, and member-method
   names; references and rename are lexical matches of identifier tokens within
   that file.
+- **Debug info:** the C99 backend emits `#line` directives mapping generated C
+  back to `.rime`; Debug/Dev builds compile with `-g`, and `--debug-info` adds
+  `-g` to Release builds. The native x86-64 backend emits assembly without
+  DWARF line tables. `rime --version`/`rime version` and `rime doctor` report
+  version, default backend, detected tools, cache, and registry configuration.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not
   AST-aware and does not re-wrap long lines.
@@ -245,7 +250,10 @@ aggregates:
   default to the portable C99 backend.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
-- No signed releases or supply-chain verification.
+- Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows
+  x86-64 (MSYS2) are built on version tags, with per-file SHA-256 files and a
+  combined `SHA256SUMS`; there is no release signing or supply-chain
+  attestation yet.
 - The bootstrap `--legacy-c99` emitter does not support built-in str method calls (out-of-range function index); the supported C99 path is the MIR backend, reached via the native fallback.
 
 ## Performance

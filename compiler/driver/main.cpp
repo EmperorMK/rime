@@ -223,19 +223,24 @@ bool shared_cache_store(const std::string& dir, const std::string& hash,
     return true;
 }
 
+constexpr const char* kRimeVersion = "0.1.0-stable";
+constexpr const char* kCacheKeyVersion = "0.8.0";
+
 void print_usage() {
-    std::cerr << "rime 0.1.0-stable (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
+    std::cerr << "rime " << kRimeVersion << " (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
-              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--stats] [--legacy-c99] [--native]\n"
+              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native]\n"
               << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
-              << "  rime run   [file.rime|dir] [--dev|--release] [--stats] [--legacy-c99] [--native] [--link <lib>]\n"
+              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--link <lib>]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
               << "  rime doc   <file.rime|dir>... [-o <out.md>]\n"
               << "  rime test  [file.rime|dir]\n"
               << "  rime lsp\n"
+              << "  rime doctor                            check compiler, tools, cache, and registry setup\n"
+              << "  rime --version|version                 print compiler version and default backend\n"
               << "  rime --tokens  <file.rime>\n"
               << "  rime --ast     <file.rime>\n"
               << "  rime --mir-raw <file.rime>\n"
@@ -245,6 +250,41 @@ void print_usage() {
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
               << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
               << "  rime explain <CODE>                    diagnostic code reference\n";
+}
+
+void print_version() {
+    std::cout << "rime " << kRimeVersion << "\n";
+    std::cout << "default-debug-backend: "
+              << (kNativeX86_64Supported ? "native-x86-64" : "c99") << "\n";
+}
+
+bool tool_available(const std::string& tool) {
+    std::string cmd = shell_quote(tool) + " --version >/dev/null 2>&1";
+    return std::system(cmd.c_str()) == 0;
+}
+
+int run_doctor() {
+    const char* env_cc = std::getenv("CC");
+    std::string cc = (env_cc && *env_cc) ? env_cc : "gcc";
+    bool cc_ok = tool_available(cc);
+    std::cout << "rime " << kRimeVersion << "\n";
+    std::cout << "native backend: "
+              << (kNativeX86_64Supported ? "available (linux-x86-64)"
+                                          : "unavailable (portable C99 default)")
+              << "\n";
+    std::cout << "c compiler: " << cc << " (" << (cc_ok ? "ok" : "missing") << ")\n";
+    const char* tools[] = {"clang", "curl", "tar", "openssl", "python3", "sha256sum"};
+    for (const char* tool : tools) {
+        std::cout << "tool " << tool << ": " << (tool_available(tool) ? "ok" : "missing") << "\n";
+    }
+    std::string cache = shared_cache_dir();
+    std::cout << "cache dir: " << (cache.empty() ? "(unavailable)" : cache) << "\n";
+    std::cout << "cache limit: " << (shared_cache_limit_bytes() / (1024ULL * 1024ULL)) << " MB\n";
+    const char* reg = std::getenv("RIME_REGISTRY");
+    std::cout << "registry: " << ((reg && *reg) ? reg : "(unset)") << "\n";
+    const char* reg_cache = std::getenv("RIME_REGISTRY_CACHE");
+    std::cout << "registry cache: " << ((reg_cache && *reg_cache) ? reg_cache : "(default)") << "\n";
+    return cc_ok ? 0 : 1;
 }
 
 double ms_since(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
@@ -309,6 +349,13 @@ int main(int argc, char** argv) {
     if (cmd == "explain") {
         return rime::cmd_explain(argc >= 3 ? argv[2] : "");
     }
+    if (cmd == "--version" || cmd == "version") {
+        print_version();
+        return 0;
+    }
+    if (cmd == "doctor" || cmd == "--doctor") {
+        return run_doctor();
+    }
 
     // Phase 7 tooling commands
     if (cmd == "lsp") {
@@ -357,6 +404,7 @@ int main(int argc, char** argv) {
     std::string out_path;
     rime::OptProfile profile = rime::OptProfile::Debug;
     bool profile_explicit = false;
+    bool debug_info = false;
     bool show_stats = false;
     bool legacy_c99 = false;
     bool native_backend = false;
@@ -399,6 +447,8 @@ int main(int argc, char** argv) {
         } else if (a == "--dev") {
             profile = rime::OptProfile::Dev;
             profile_explicit = true;
+        } else if (a == "--debug-info") {
+            debug_info = true;
         } else if (a == "--stats") {
             show_stats = true;
         } else if (a == "--legacy-c99") {
@@ -556,8 +606,9 @@ int main(int argc, char** argv) {
     if ((cmd == "build" || cmd == "run") && !legacy_c99 &&
         !library_static && !library_shared) {
         std::string key = main_source_key + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc +
-                            "|native=" + std::string(native_backend ? "1" : "0") + "|v=0.7.0" +
-                            "|exe=" + compiler_fingerprint(argv[0]);
+                            "|native=" + std::string(native_backend ? "1" : "0") +
+                            "|dbg=" + std::string(debug_info ? "1" : "0") +
+                            "|v=" + kCacheKeyVersion + "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
         for (const auto& dep : manifest.dependencies) {
             key += "|dep=" + dep.name + ":" + dep.path + ":" + dep.entry + ":" + dep.version +
@@ -778,7 +829,7 @@ int main(int argc, char** argv) {
 
     std::string opt_flag = "-O0 -g";
     if (profile == rime::OptProfile::Dev) opt_flag = "-O1 -g";
-    else if (profile == rime::OptProfile::Release) opt_flag = "-O3";
+    else if (profile == rime::OptProfile::Release) opt_flag = debug_info ? "-O3 -g" : "-O3";
 
     std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
     std::string link_flags;
@@ -854,7 +905,7 @@ int main(int argc, char** argv) {
         }
     } else if (gen_native) {
         // The native backend already emitted x86-64 assembly; only assemble and link.
-        std::string cc_cmd = shell_quote(cc) + " " + shell_quote(c_path.string()) + " -o " +
+        std::string cc_cmd = shell_quote(cc) + " " + (debug_info ? "-g " : "") + shell_quote(c_path.string()) + " -o " +
                               shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
     } else {

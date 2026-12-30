@@ -385,6 +385,40 @@ echo "=== Phase 7 tooling checks (init / cache / test / fmt / lint / doc / lsp) 
 TMP_P7="$(mktemp -d /tmp/rime_p7_XXXXXX)"
 trap 'rm -rf "$TMP_P7" "$CACHE_TMP"' EXIT
 
+VERSION_OUT="$("$RIME" --version 2>&1)"
+VERSION_ALIAS_OUT="$("$RIME" version 2>&1)"
+if [[ "$VERSION_OUT" == *"rime 0.1.0-stable"* ]] \
+   && [[ "$VERSION_OUT" == *"default-debug-backend:"* ]] \
+   && [[ "$VERSION_OUT" == "$VERSION_ALIAS_OUT" ]]; then
+    pass "cli --version"
+else
+    fail "cli --version got [$VERSION_OUT] / [$VERSION_ALIAS_OUT]"
+fi
+DOCTOR_OUT="$("$RIME" doctor 2>&1)" && DOCTOR_RC=0 || DOCTOR_RC=$?
+if [ "$DOCTOR_RC" -eq 0 ] \
+   && [[ "$DOCTOR_OUT" == *"c compiler:"*"(ok)"* ]] \
+   && [[ "$DOCTOR_OUT" == *"cache limit:"* ]] \
+   && [[ "$DOCTOR_OUT" == *"registry:"* ]]; then
+    pass "cli doctor"
+else
+    fail "cli doctor (rc=$DOCTOR_RC) got [$DOCTOR_OUT]"
+fi
+DEBUG_INFO_BIN="$TMP_P7/debug_info_bin"
+if "$RIME" build tests/integration/hello.rime --release --debug-info --no-native -o "$DEBUG_INFO_BIN" >/dev/null 2>&1 \
+   && [[ "$("$DEBUG_INFO_BIN")" == "hello from rime" ]] \
+   && readelf -S "$DEBUG_INFO_BIN" 2>/dev/null | grep -q '\.debug_info'; then
+    pass "cli --release --debug-info emits DWARF"
+else
+    fail "cli --release --debug-info emits DWARF"
+fi
+if make install DESTDIR="$TMP_P7/install" PREFIX=/usr >/dev/null 2>&1 \
+   && [[ -x "$TMP_P7/install/usr/bin/rime" ]] \
+   && [[ "$("$TMP_P7/install/usr/bin/rime" --version)" == *"rime 0.1.0-stable"* ]]; then
+    pass "make install"
+else
+    fail "make install"
+fi
+
 "$RIME" init "$TMP_P7/app" >/dev/null \
     && [[ -f "$TMP_P7/app/rime.toml" && -f "$TMP_P7/app/src/main.rime" && -f "$TMP_P7/app/tests/basic_test.rime" ]] \
     && pass "tooling init" || fail "tooling init"
