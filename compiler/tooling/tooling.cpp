@@ -743,6 +743,47 @@ std::string word_at_pos(const SourceFile& src, uint32_t line_0, uint32_t col_0) 
     return std::string(lt.substr(a, b - a));
 }
 
+uint32_t offset_at_pos(const SourceFile& src, uint32_t line_0, uint32_t col_0) {
+    size_t pos = 0;
+    uint32_t line = 0;
+    while (line < line_0 && pos < src.text.size()) {
+        if (src.text[pos] == '\n') ++line;
+        ++pos;
+    }
+    size_t line_end = src.text.find('\n', pos);
+    if (line_end == std::string::npos) line_end = src.text.size();
+    size_t off = pos + col_0;
+    if (off > line_end) off = line_end;
+    return static_cast<uint32_t>(off);
+}
+
+std::string lsp_range_json(const SourceFile& src, uint32_t start, uint32_t end) {
+    LineCol a = src.locate(start);
+    LineCol b = src.locate(end);
+    std::ostringstream oss;
+    oss << "{\"start\":{\"line\":" << (a.line - 1) << ",\"character\":" << (a.col - 1)
+        << "},\"end\":{\"line\":" << (b.line - 1) << ",\"character\":" << (b.col - 1) << "}}";
+    return oss.str();
+}
+
+std::string lsp_location_json(const std::string& uri, const SourceFile& src,
+                               uint32_t start, uint32_t end) {
+    return "{\"uri\":\"" + json_escape(uri) + "\",\"range\":" +
+           lsp_range_json(src, start, end) + "}";
+}
+
+bool is_ident_name(const std::string& s) {
+    if (s.empty()) return false;
+    auto first = [](char c) {
+        return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+    };
+    if (!first(s[0])) return false;
+    for (char c : s) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') return false;
+    }
+    return true;
+}
+
 } // namespace
 
 // ---------- Public APIs ----------
@@ -2010,6 +2051,40 @@ int cmd_test(const std::string& target, const std::string& rime_exe) {
 int cmd_lsp() {
     std::unordered_map<std::string, std::string> docs;
 
+    auto collect_reference_spans = [](const SourceFile& src, const std::string& word,
+                                       bool include_declaration) {
+        std::vector<Span> spans;
+        std::set<uint32_t> decl_starts;
+        if (!include_declaration) {
+            Diagnostics diags;
+            Lexer lexer(src, diags);
+            auto toks = lexer.tokenize();
+            Parser parser(src, toks, diags);
+            AstArena ast = parser.parse();
+            if (ast.root != kInvalidId) {
+                const auto& root = ast.nodes[ast.root];
+                for (uint32_t i = 0; i < root.list_len; ++i) {
+                    const auto& n = ast.nodes[ast.node_ids[root.list_start + i]];
+                    if (n.kind == NodeKind::FnDecl || n.kind == NodeKind::StructDecl ||
+                        n.kind == NodeKind::EnumDecl || n.kind == NodeKind::ConstDecl ||
+                        n.kind == NodeKind::TraitDecl) {
+                        decl_starts.insert(n.name.start);
+                    }
+                }
+            }
+        }
+        Diagnostics diags;
+        Lexer lexer(src, diags);
+        auto toks = lexer.tokenize();
+        for (const auto& t : toks) {
+            if (t.kind != TokenKind::Ident) continue;
+            if (src.slice(t.span) != word) continue;
+            if (!include_declaration && decl_starts.count(t.span.start)) continue;
+            spans.push_back(t.span);
+        }
+        return spans;
+    };
+
     auto publish_diags = [&](const std::string& uri, const std::string& text) {
         SourceFile src(uri_to_path(uri), text);
         Diagnostics diags;
@@ -2056,8 +2131,10 @@ int cmd_lsp() {
             std::string resp =
                 "{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
                 ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,"
-                "\"hoverProvider\":true,\"documentSymbolProvider\":true,\"definitionProvider\":true},"
-                "\"serverInfo\":{\"name\":\"rime-lsp\",\"version\":\"0.7.0\"}}}";
+                "\"hoverProvider\":true,\"documentSymbolProvider\":true,\"definitionProvider\":true,"
+                "\"completionProvider\":{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},"
+                "\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true}},"
+                "\"serverInfo\":{\"name\":\"rime-lsp\",\"version\":\"0.8.0\"}}}";
             lsp_send(resp);
         } else if (method == "textDocument/didOpen") {
             std::string uri, text;
@@ -2202,6 +2279,187 @@ int cmd_lsp() {
                 }
             }
             lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) + ",\"result\":" + loc + "}");
+        } else if (method == "textDocument/completion") {
+            std::string uri;
+            json_extract_string(msg, "uri", uri);
+            int64_t line = 0, ch = 0;
+            size_t pos_off = msg.find("\"position\"");
+            if (pos_off != std::string::npos) {
+                json_extract_int(msg, "line", line, pos_off);
+                json_extract_int(msg, "character", ch, pos_off);
+            }
+            std::ostringstream items;
+            bool first = true;
+            auto add_item = [&](const std::string& label, int kind) {
+                if (!first) items << ",";
+                first = false;
+                items << "{\"label\":\"" << json_escape(label) << "\",\"kind\":" << kind << "}";
+            };
+            auto dit = docs.find(uri);
+            if (dit != docs.end()) {
+                SourceFile src(uri_to_path(uri), dit->second);
+                uint32_t offset = offset_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
+                                                static_cast<uint32_t>(std::max<int64_t>(0, ch)));
+                auto is_ident_char = [](char c) {
+                    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+                };
+                size_t word_start = offset;
+                while (word_start > 0 && is_ident_char(src.text[word_start - 1])) --word_start;
+                size_t back = word_start;
+                while (back > 0 && (src.text[back - 1] == ' ' || src.text[back - 1] == '\t')) --back;
+                bool member_ctx = back > 0 && src.text[back - 1] == '.';
+                if (member_ctx) {
+                    static const char* methods[] = {
+                        "len", "is_empty", "rfind", "contains", "push", "push_char",
+                        "clear", "as_str", "get", "pop", "set", "slice", "as_slice",
+                        "insert", "remove"};
+                    for (const char* m : methods) add_item(m, 2);
+                } else {
+                    static const char* keywords[] = {
+                        "fn", "let", "var", "const", "struct", "enum", "pub", "if", "else",
+                        "while", "for", "in", "loop", "break", "continue", "return", "true",
+                        "false", "read", "inout", "move", "as", "unsafe", "match", "trait",
+                        "impl", "self", "comptime", "region", "scope", "extern", "use"};
+                    for (const char* kw : keywords) add_item(kw, 14);
+                    static const char* types[] = {
+                        "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64",
+                        "u128", "f32", "f64", "bool", "str", "cstr"};
+                    for (const char* ty : types) add_item(ty, 22);
+                    Diagnostics diags;
+                    Lexer lexer(src, diags);
+                    auto toks = lexer.tokenize();
+                    Parser parser(src, toks, diags);
+                    AstArena ast = parser.parse();
+                    if (ast.root != kInvalidId) {
+                        const auto& root = ast.nodes[ast.root];
+                        for (uint32_t i = 0; i < root.list_len; ++i) {
+                            const auto& n = ast.nodes[ast.node_ids[root.list_start + i]];
+                            std::string name(src.slice(n.name));
+                            if (name.empty()) continue;
+                            if (n.kind == NodeKind::FnDecl) add_item(name, 3);
+                            else if (n.kind == NodeKind::StructDecl) add_item(name, 22);
+                            else if (n.kind == NodeKind::EnumDecl) add_item(name, 13);
+                            else if (n.kind == NodeKind::ConstDecl) add_item(name, 21);
+                            else if (n.kind == NodeKind::TraitDecl) add_item(name, 8);
+                        }
+                    }
+                }
+            }
+            lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
+                     ",\"result\":[" + items.str() + "]}");
+        } else if (method == "textDocument/references") {
+            std::string uri;
+            json_extract_string(msg, "uri", uri);
+            int64_t line = 0, ch = 0;
+            size_t pos_off = msg.find("\"position\"");
+            if (pos_off != std::string::npos) {
+                json_extract_int(msg, "line", line, pos_off);
+                json_extract_int(msg, "character", ch, pos_off);
+            }
+            bool include_declaration = true;
+            size_t inc = msg.find("\"includeDeclaration\"");
+            if (inc != std::string::npos) {
+                size_t colon = msg.find(':', inc);
+                if (colon != std::string::npos) {
+                    size_t v = msg.find_first_not_of(" \t\r\n", colon + 1);
+                    if (v != std::string::npos && msg.compare(v, 5, "false") == 0) include_declaration = false;
+                }
+            }
+            std::string result = "[]";
+            auto dit = docs.find(uri);
+            if (dit != docs.end()) {
+                SourceFile src(uri_to_path(uri), dit->second);
+                std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
+                                               static_cast<uint32_t>(std::max<int64_t>(0, ch)));
+                if (!word.empty()) {
+                    auto spans = collect_reference_spans(src, word, include_declaration);
+                    std::ostringstream oss;
+                    oss << "[";
+                    bool first = true;
+                    for (const auto& sp : spans) {
+                        if (!first) oss << ",";
+                        first = false;
+                        oss << lsp_location_json(uri, src, sp.start, sp.end);
+                    }
+                    oss << "]";
+                    result = oss.str();
+                }
+            }
+            lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
+                     ",\"result\":" + result + "}");
+        } else if (method == "textDocument/prepareRename") {
+            std::string uri;
+            json_extract_string(msg, "uri", uri);
+            int64_t line = 0, ch = 0;
+            size_t pos_off = msg.find("\"position\"");
+            if (pos_off != std::string::npos) {
+                json_extract_int(msg, "line", line, pos_off);
+                json_extract_int(msg, "character", ch, pos_off);
+            }
+            std::string result = "null";
+            auto dit = docs.find(uri);
+            if (dit != docs.end()) {
+                SourceFile src(uri_to_path(uri), dit->second);
+                uint32_t off = offset_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
+                                             static_cast<uint32_t>(std::max<int64_t>(0, ch)));
+                auto is_ident_char = [](char c) {
+                    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+                };
+                uint32_t a = off;
+                uint32_t b = off;
+                while (a > 0 && is_ident_char(src.text[a - 1])) --a;
+                while (b < src.text.size() && is_ident_char(src.text[b])) ++b;
+                if (a < b) {
+                    std::string word = src.text.substr(a, b - a);
+                    if (is_ident_name(word)) {
+                        result = "{\"range\":" + lsp_range_json(src, a, b) +
+                                 ",\"placeholder\":\"" + json_escape(word) + "\"}";
+                    }
+                }
+            }
+            lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
+                     ",\"result\":" + result + "}");
+        } else if (method == "textDocument/rename") {
+            std::string uri;
+            json_extract_string(msg, "uri", uri);
+            std::string new_name;
+            json_extract_string(msg, "newName", new_name);
+            if (!is_ident_name(new_name)) {
+                lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
+                         ",\"error\":{\"code\":-32602,\"message\":\"Invalid new name\"}}");
+                continue;
+            }
+            int64_t line = 0, ch = 0;
+            size_t pos_off = msg.find("\"position\"");
+            if (pos_off != std::string::npos) {
+                json_extract_int(msg, "line", line, pos_off);
+                json_extract_int(msg, "character", ch, pos_off);
+            }
+            std::string result = "null";
+            auto dit = docs.find(uri);
+            if (dit != docs.end()) {
+                SourceFile src(uri_to_path(uri), dit->second);
+                std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
+                                               static_cast<uint32_t>(std::max<int64_t>(0, ch)));
+                if (!word.empty()) {
+                    auto spans = collect_reference_spans(src, word, true);
+                    if (!spans.empty()) {
+                        std::ostringstream oss;
+                        oss << "{\"changes\":{\"" << json_escape(uri) << "\":[";
+                        bool first = true;
+                        for (const auto& sp : spans) {
+                            if (!first) oss << ",";
+                            first = false;
+                            oss << "{\"range\":" << lsp_range_json(src, sp.start, sp.end)
+                                << ",\"newText\":\"" << json_escape(new_name) << "\"}";
+                        }
+                        oss << "]}}";
+                        result = oss.str();
+                    }
+                }
+            }
+            lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
+                     ",\"result\":" + result + "}");
         } else if (method == "shutdown") {
             lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) + ",\"result\":null}");
         } else if (method == "exit") {

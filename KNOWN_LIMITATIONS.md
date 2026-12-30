@@ -114,9 +114,12 @@ Nothing here is claimed as implemented elsewhere.
 
 ## Tooling
 
-- **LSP** covers diagnostics, document symbols, hover, and definition only; it
-  has no completion, rename, or semantic tokens, and it does not resolve `use`
-  imports (it analyzes one in-memory file).
+- **LSP** covers diagnostics, document symbols, hover, definition, completion,
+  references, prepareRename, and rename; it has no semantic tokens, and it
+  analyzes one in-memory file without resolving `use` imports. Completion
+  offers keywords, built-in types, document declarations, and member-method
+  names; references and rename are lexical matches of identifier tokens within
+  that file.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not
   AST-aware and does not re-wrap long lines.

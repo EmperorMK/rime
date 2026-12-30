@@ -6,7 +6,7 @@
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus a direct native x86-64 backend) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,002,072 bytes, zero warnings; **297/297 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,020,608 bytes, zero warnings; **297/297 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, MIR, optimizer, `--native`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
 >
 > **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums on [`releases`](https://github.com/EmperorMK/rime/releases).
 

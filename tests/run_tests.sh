@@ -706,14 +706,23 @@ def frame(obj):
     return f"Content-Length: {len(b)}\r\n\r\n".encode("ascii") + b
 good = "fn greet(x: i32) -> i32 {\n    return x + 1;\n}\nfn main() -> i32 {\n    return greet(41);\n}\n"
 bad = "fn broken() -> i32 { return missing_var; }\n"
+dot = "fn main() -> i32 {\n    let s = \"hi\".len()\n    return 0\n}\n"
 inp = b"".join([
     frame({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
     frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///a.rime", "languageId": "rime", "version": 1, "text": good}}}),
     frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///bad.rime", "languageId": "rime", "version": 1, "text": bad}}}),
+    frame({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///dot.rime", "languageId": "rime", "version": 1, "text": dot}}}),
     frame({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "file:///a.rime"}}}),
     frame({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
     frame({"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
-    frame({"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None}),
+    frame({"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
+    frame({"jsonrpc": "2.0", "id": 6, "method": "textDocument/references", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}, "context": {"includeDeclaration": True}}}),
+    frame({"jsonrpc": "2.0", "id": 7, "method": "textDocument/references", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}, "context": {"includeDeclaration": False}}}),
+    frame({"jsonrpc": "2.0", "id": 8, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}}}),
+    frame({"jsonrpc": "2.0", "id": 9, "method": "textDocument/rename", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}, "newName": "welcome"}}),
+    frame({"jsonrpc": "2.0", "id": 10, "method": "textDocument/rename", "params": {"textDocument": {"uri": "file:///a.rime"}, "position": {"line": 4, "character": 12}, "newName": "1bad"}}),
+    frame({"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///dot.rime"}, "position": {"line": 1, "character": 17}}}),
+    frame({"jsonrpc": "2.0", "id": 12, "method": "shutdown", "params": None}),
     frame({"jsonrpc": "2.0", "method": "exit", "params": None}),
 ])
 p = subprocess.run([rime, "lsp"], input=inp, capture_output=True)
@@ -725,10 +734,26 @@ while i < len(raw):
     msgs.append(json.loads(raw[end+4:end+4+ln]))
     i = end + 4 + ln
 assert any(m.get("id") == 1 and "capabilities" in m.get("result", {}) for m in msgs)
+init = next(m for m in msgs if m.get("id") == 1)["result"]["capabilities"]
+assert "completionProvider" in init and init.get("referencesProvider") and "renameProvider" in init
 assert any(m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == "file:///bad.rime" and m["params"]["diagnostics"] for m in msgs)
 assert any(m.get("id") == 2 and len(m.get("result", [])) == 2 for m in msgs)
 assert any(m.get("id") == 3 and m.get("result") is not None for m in msgs)
 assert any(m.get("id") == 4 and m.get("result") is not None for m in msgs)
+c5 = next(m for m in msgs if m.get("id") == 5)["result"]
+assert {"greet", "main", "return", "fn", "i32"} <= {i["label"] for i in c5}
+refs6 = next(m for m in msgs if m.get("id") == 6)["result"]
+assert len(refs6) == 2 and all(loc["uri"] == "file:///a.rime" for loc in refs6)
+refs7 = next(m for m in msgs if m.get("id") == 7)["result"]
+assert len(refs7) == 1
+assert next(m for m in msgs if m.get("id") == 8)["result"].get("placeholder") == "greet"
+ren9 = next(m for m in msgs if m.get("id") == 9)["result"]
+edits9 = ren9["changes"]["file:///a.rime"]
+assert len(edits9) == 2 and all(e["newText"] == "welcome" for e in edits9)
+err10 = next(m for m in msgs if m.get("id") == 10)
+assert err10.get("error", {}).get("code") == -32602
+c11 = next(m for m in msgs if m.get("id") == 11)["result"]
+assert {"len", "push", "as_str"} <= {i["label"] for i in c11}
 PY
 then
     pass "tooling lsp (stdio JSON-RPC 2.0)"
