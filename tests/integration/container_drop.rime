@@ -1,0 +1,59 @@
+// Container element destructors: Vec/Map free, clear, set, overwrite, remove.
+pub struct Token {
+    pub id: i32
+}
+
+impl Drop for Token {
+    fn drop(inout self) {
+        println(self.id)
+    }
+}
+
+pub fn main() -> i32 {
+    {
+        let v = vec<Token>(1)
+        v.push(Token { id: 1 })
+        v.push(Token { id: 2 })
+        println(v.len())
+    }
+
+    {
+        let v = vec<Token>(2)
+        v.push(Token { id: 3 })
+        v.push(Token { id: 4 })
+        v.clear()
+        println(v.len())
+        v.push(Token { id: 5 })
+    }
+
+    {
+        let v = vec<Token>(2)
+        v.push(Token { id: 6 })
+        v.push(Token { id: 7 })
+        println(v.set(0, Token { id: 8 }))
+        println(v.set(9, Token { id: 99 }))
+    }
+
+    {
+        let outer = vec<Vec<String>>(1)
+        let inner = vec<String>(1)
+        inner.push(string_from("alpha"))
+        outer.push(inner)
+        outer.clear()
+        let inner2 = vec<String>(1)
+        inner2.push(string_from("beta"))
+        outer.push(inner2)
+    }
+
+    {
+        let m = map<i64, Token>(4)
+        m.insert(1, Token { id: 10 })
+        m.insert(2, Token { id: 11 })
+        m.insert(1, Token { id: 13 })
+        println(m.remove(2))
+        m.clear()
+        println(m.len())
+        m.insert(5, Token { id: 14 })
+    }
+    return 0
+}

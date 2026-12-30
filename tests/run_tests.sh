@@ -103,6 +103,7 @@ run_integration "vec_core"           tests/integration/vec_core.rime            
 run_integration "vec_index"          tests/integration/vec_index.rime           $'10\n30\nworld\n60' "$RIME"
 run_integration "for_loop"           tests/integration/for_loop.rime            $'60\n10\n3600\n10\n0\n3\n9\n8\n3\n0\n63\n6\n14\n13\n3\n4\n22' "$RIME"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME"
+run_integration "container_drop"     tests/integration/container_drop.rime      $'2\n1\n2\n3\n4\n0\n5\n6\ntrue\n99\nfalse\n8\n7\n10\n11\ntrue\n13\n0\n14' "$RIME"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
 run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME"
@@ -268,6 +269,7 @@ run_integration "vec_core"           tests/integration/vec_core.rime            
 run_integration "vec_index"          tests/integration/vec_index.rime           $'10\n30\nworld\n60' "$RIME_SAN"
 run_integration "for_loop"           tests/integration/for_loop.rime            $'60\n10\n3600\n10\n0\n3\n9\n8\n3\n0\n63\n6\n14\n13\n3\n4\n22' "$RIME_SAN"
 run_integration "map_basic"          tests/integration/map_basic.rime           $'0\ntrue\n2\ntrue\nfalse\n11\n-1\ntrue\nfalse\n1\n0\ntrue\n2\n3\ntrue\nfalse' "$RIME_SAN"
+run_integration "container_drop"     tests/integration/container_drop.rime      $'2\n1\n2\n3\n4\n0\n5\n6\ntrue\n99\nfalse\n8\n7\n10\n11\ntrue\n13\n0\n14' "$RIME_SAN"
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME_SAN"
 run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME_SAN"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME_SAN"
@@ -1395,7 +1397,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse json_parse json_array json_unescape vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

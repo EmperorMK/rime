@@ -25,9 +25,12 @@ Nothing here is claimed as implemented elsewhere.
   indexing. `Map<K, V>` exists as a handle
   (`map<K, V>(cap)`, `.len()`, `.is_empty()`, `.insert(k, v)`, `.get(k)`,
   `.contains(k)`, `.remove(k)`, `.clear()`), on both backends, with keys
-  hashed as raw bytes and `str` keys hashed by content. Element destructors are not run when a
-  container is freed or cleared, so storing managing handles (`String`, `File`,
-  nested containers) leaks. Slices are non-owning views and are invalidated by
+  hashed as raw bytes and `str` keys hashed by content. Element destructors run when a
+  container is freed, cleared, overwritten (`.set`, `.insert` on an existing
+  key), or modified by `.remove`: managing handles (`String`, `File`, nested
+  containers, channels, atomics, TCP/TLS handles) and user `Drop` types are
+  released on both the C99 and native x86-64 backends. Pushing or inserting a
+  managed handle transfers its cleanup ownership to the container. Slices are non-owning views and are invalidated by
   any Vec growth; there is no borrow checker tying a Slice's lifetime to its
   Vec. There are no fixed arrays. `str` plus the built-in growable `String`
   handle are the string types. `str`

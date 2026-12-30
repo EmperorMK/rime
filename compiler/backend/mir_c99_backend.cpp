@@ -50,6 +50,7 @@ public:
     // Split (incremental) emission: every function has external linkage so
     // per-function translation units can call each other at link time.
     bool split_units = false;
+    std::vector<TypeId> elem_dtor_types_;
 
     std::string run() {
         std::string out = emit_prelude();
@@ -603,11 +604,12 @@ public:
         out_ << "    free(s->ptr);\n";
         out_ << "    free(s);\n";
         out_ << "}\n";
-        out_ << "typedef struct rime_vec { unsigned char* data; int64_t len; int64_t cap; int64_t elem_size; } rime_vec;\n";
-        out_ << "static inline RIME_UNUSED rime_vec* rime_vec_new(int64_t elem_size, int64_t cap) {\n";
+        out_ << "typedef struct rime_vec { unsigned char* data; int64_t len; int64_t cap; int64_t elem_size; void (*elem_dtor)(void*); } rime_vec;\n";
+        out_ << "static inline RIME_UNUSED rime_vec* rime_vec_new(int64_t elem_size, int64_t cap, void (*elem_dtor)(void*)) {\n";
         out_ << "    rime_vec* v = (rime_vec*)malloc(sizeof(rime_vec));\n";
         out_ << "    if (!v) abort();\n";
         out_ << "    v->elem_size = elem_size > 0 ? elem_size : 1;\n";
+        out_ << "    v->elem_dtor = elem_dtor;\n";
         out_ << "    v->len = 0;\n";
         out_ << "    v->cap = cap > 0 ? cap : 0;\n";
         out_ << "    v->data = v->cap ? (unsigned char*)malloc((size_t)(v->cap * v->elem_size)) : NULL;\n";
@@ -632,8 +634,12 @@ public:
         out_ << "    memcpy(v->data + (size_t)(v->len * v->elem_size), val, (size_t)v->elem_size);\n";
         out_ << "    v->len++;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED void rime_vec_clear(rime_vec* v) { if (v) v->len = 0; }\n";
-        out_ << "static inline RIME_UNUSED void rime_vec_free(rime_vec* v) { if (!v) return; free(v->data); free(v); }\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_clear(rime_vec* v) {\n";
+        out_ << "    if (!v) return;\n";
+        out_ << "    if (v->elem_dtor) for (int64_t i = 0; i < v->len; i++) v->elem_dtor(v->data + (size_t)(i * v->elem_size));\n";
+        out_ << "    v->len = 0;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_vec_free(rime_vec* v) { if (!v) return; rime_vec_clear(v); free(v->data); free(v); }\n";
         out_ << "static inline RIME_UNUSED bool rime_vec_get(rime_vec* v, int64_t i, void* out) {\n";
         out_ << "    if (!v || i < 0 || i >= v->len) return false;\n";
         out_ << "    if (out) memcpy(out, v->data + (size_t)(i * v->elem_size), (size_t)v->elem_size);\n";
@@ -650,8 +656,13 @@ public:
         out_ << "    return true;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_vec_set(rime_vec* v, int64_t i, const void* val) {\n";
-        out_ << "    if (!v || i < 0 || i >= v->len) return false;\n";
-        out_ << "    memcpy(v->data + (size_t)(i * v->elem_size), val, (size_t)v->elem_size);\n";
+        out_ << "    if (!v || i < 0 || i >= v->len) {\n";
+        out_ << "        if (v && v->elem_dtor) v->elem_dtor((void*)val);\n";
+        out_ << "        return false;\n";
+        out_ << "    }\n";
+        out_ << "    unsigned char* slot = v->data + (size_t)(i * v->elem_size);\n";
+        out_ << "    if (v->elem_dtor) v->elem_dtor(slot);\n";
+        out_ << "    memcpy(slot, val, (size_t)v->elem_size);\n";
         out_ << "    return true;\n";
         out_ << "}\n";
         out_ << "typedef struct rime_slice { unsigned char* data; int64_t len; int64_t elem_size; } rime_slice;\n";
@@ -680,7 +691,7 @@ public:
         out_ << "    return true;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED void rime_slice_free(rime_slice* s) { free(s); }\n";
-        out_ << "typedef struct rime_map { unsigned char* keys; unsigned char* vals; unsigned char* used; int64_t len; int64_t cap; int64_t key_size; int64_t val_size; int64_t key_is_str; } rime_map;\n";
+        out_ << "typedef struct rime_map { unsigned char* keys; unsigned char* vals; unsigned char* used; int64_t len; int64_t cap; int64_t key_size; int64_t val_size; int64_t key_is_str; void (*key_dtor)(void*); void (*val_dtor)(void*); } rime_map;\n";
         out_ << "static inline RIME_UNUSED uint64_t rime_map_hash_bytes(const unsigned char* p, int64_t n) {\n";
         out_ << "    uint64_t h = 1469598103934665603ULL;\n";
         out_ << "    for (int64_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }\n";
@@ -714,9 +725,11 @@ public:
         out_ << "    free(m->keys); free(m->vals); free(m->used);\n";
         out_ << "    m->keys = nk; m->vals = nv; m->used = nu; m->cap = ncap;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_map* rime_map_new(int64_t key_size, int64_t val_size, int64_t key_is_str, int64_t cap) {\n";
+        out_ << "static inline RIME_UNUSED rime_map* rime_map_new(int64_t key_size, int64_t val_size, int64_t key_is_str, int64_t cap, void (*key_dtor)(void*), void (*val_dtor)(void*)) {\n";
         out_ << "    rime_map* m = (rime_map*)malloc(sizeof(rime_map));\n";
         out_ << "    if (!m) abort();\n";
+        out_ << "    m->key_dtor = key_dtor;\n";
+        out_ << "    m->val_dtor = val_dtor;\n";
         out_ << "    m->key_size = key_size > 0 ? key_size : 1;\n";
         out_ << "    m->val_size = val_size > 0 ? val_size : 1;\n";
         out_ << "    m->key_is_str = key_is_str ? 1 : 0;\n";
@@ -742,6 +755,10 @@ public:
         out_ << "    int64_t found = rime_map_find(m, key, true, &at);\n";
         out_ << "    bool is_new = found < 0;\n";
         out_ << "    if (is_new) { m->used[at] = 1; memcpy(m->keys + at * m->key_size, key, (size_t)m->key_size); m->len++; }\n";
+        out_ << "    else {\n";
+        out_ << "        if (m->key_dtor) m->key_dtor((void*)key);\n";
+        out_ << "        if (m->val_dtor) m->val_dtor(m->vals + at * m->val_size);\n";
+        out_ << "    }\n";
         out_ << "    memcpy(m->vals + at * m->val_size, val, (size_t)m->val_size);\n";
         out_ << "    return is_new;\n";
         out_ << "}\n";
@@ -757,14 +774,27 @@ public:
         out_ << "    if (!m || m->cap == 0) return false;\n";
         out_ << "    int64_t at = 0;\n";
         out_ << "    if (rime_map_find(m, key, false, &at) < 0) return false;\n";
+        out_ << "    if (m->key_dtor) m->key_dtor(m->keys + at * m->key_size);\n";
+        out_ << "    if (m->val_dtor) m->val_dtor(m->vals + at * m->val_size);\n";
         out_ << "    m->used[at] = 2; m->len--; return true;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED int64_t rime_map_len(rime_map* m) { return m ? m->len : 0; }\n";
         out_ << "static inline RIME_UNUSED bool rime_map_is_empty(rime_map* m) { return !m || m->len == 0; }\n";
-        out_ << "static inline RIME_UNUSED void rime_map_clear(rime_map* m) { if (!m) return; if (m->used) memset(m->used, 0, (size_t)m->cap); m->len = 0; }\n";
-        out_ << "static inline RIME_UNUSED void rime_map_free(rime_map* m) { if (!m) return; free(m->keys); free(m->vals); free(m->used); free(m); }\n";
+        out_ << "static inline RIME_UNUSED void rime_map_clear(rime_map* m) {\n";
+        out_ << "    if (!m) return;\n";
+        out_ << "    if (m->key_dtor || m->val_dtor) {\n";
+        out_ << "        for (int64_t i = 0; i < m->cap; i++) {\n";
+        out_ << "            if (m->used[i] != 1) continue;\n";
+        out_ << "            if (m->key_dtor) m->key_dtor(m->keys + i * m->key_size);\n";
+        out_ << "            if (m->val_dtor) m->val_dtor(m->vals + i * m->val_size);\n";
+        out_ << "        }\n";
+        out_ << "    }\n";
+        out_ << "    if (m->used) memset(m->used, 0, (size_t)m->cap);\n";
+        out_ << "    m->len = 0;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_map_free(rime_map* m) { if (!m) return; rime_map_clear(m); free(m->keys); free(m->vals); free(m->used); free(m); }\n";
         out_ << "static inline RIME_UNUSED rime_vec* rime_map_keys(rime_map* m) {\n";
-        out_ << "    rime_vec* out = rime_vec_new(m ? m->key_size : 1, m ? m->len : 0);\n";
+        out_ << "    rime_vec* out = rime_vec_new(m ? m->key_size : 1, m ? m->len : 0, NULL);\n";
         out_ << "    if (!m) return out;\n";
         out_ << "    for (int64_t i = 0; i < m->cap; i++)\n";
         out_ << "        if (m->used[i] == 1) rime_vec_push(out, m->keys + i * m->key_size);\n";
@@ -842,6 +872,10 @@ public:
             out_ << ";\n";
         }
         out_ << "\n";
+
+        // Element destructor thunks for Vec/Map element types
+        collect_elem_dtor_types();
+        emit_elem_dtor_thunks();
 
         // Spawn trampolines (only when concurrency is used)
         if (mir_.uses_concurrency) {
@@ -1079,6 +1113,84 @@ private:
              << "static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {\n"
              << "    free(a);\n"
              << "}\n\n";
+    }
+
+    void collect_elem_dtor_types() {
+        elem_dtor_types_.clear();
+        std::unordered_set<TypeId> seen;
+        auto add = [&](TypeId t) {
+            if (t == 0 || t >= sem_.types.size() || !sem_.has_elem_destructor(t)) return;
+            if (seen.insert(t).second) elem_dtor_types_.push_back(t);
+        };
+        for (const auto& fn : mir_.functions) {
+            for (const auto& bb : fn.blocks) {
+                for (const auto& st : bb.stmts) {
+                    if (st.kind != MirStmtKind::Assign) continue;
+                    if (st.rhs.kind == MirRvalueKind::VecNew) {
+                        add(st.rhs.elem_type);
+                    } else if (st.rhs.kind == MirRvalueKind::MapNew && st.rhs.type_id < sem_.types.size()) {
+                        add(sem_.types[st.rhs.type_id].key_type);
+                        add(sem_.types[st.rhs.type_id].elem_type);
+                    }
+                }
+            }
+        }
+    }
+
+    std::string elem_dtor_name(TypeId t) const {
+        return "rime_elem_dtor_" + std::to_string(t);
+    }
+
+    std::string elem_dtor_arg(TypeId t) const {
+        return sem_.has_elem_destructor(t) ? elem_dtor_name(t) : std::string("NULL");
+    }
+
+    void emit_elem_dtor_thunks() {
+        for (TypeId t : elem_dtor_types_) {
+            const auto& ti = sem_.types[t];
+            out_ << "static inline RIME_UNUSED void " << elem_dtor_name(t) << "(void* p) {\n";
+            out_ << "    if (!p) return;\n";
+            switch (ti.kind) {
+                case TypeKind::String:
+                    out_ << "    rime_string_free(*(rime_string**)p);\n";
+                    break;
+                case TypeKind::File:
+                    out_ << "    rime_file_free(*(rime_file**)p);\n";
+                    break;
+                case TypeKind::TcpStream:
+                    out_ << "    rime_tcp_free(*(rime_tcp_stream**)p);\n";
+                    break;
+                case TypeKind::TcpListener:
+                    out_ << "    rime_tcp_listener_free(*(rime_tcp_listener**)p);\n";
+                    break;
+                case TypeKind::TlsStream:
+                    out_ << "    rime_tls_free(*(rime_tls**)p);\n";
+                    break;
+                case TypeKind::Vec:
+                    out_ << "    rime_vec_free(*(rime_vec**)p);\n";
+                    break;
+                case TypeKind::Map:
+                    out_ << "    rime_map_free(*(rime_map**)p);\n";
+                    break;
+                case TypeKind::Channel:
+                    out_ << "    rime_chan_free(*(rime_chan**)p);\n";
+                    break;
+                case TypeKind::AtomicI64:
+                    out_ << "    rime_atomic_i64_free(*(rime_atomic_i64**)p);\n";
+                    break;
+                case TypeKind::Struct:
+                case TypeKind::Enum: {
+                    uint32_t dfi = sem_.lookup_drop(t);
+                    if (dfi != kInvalidId && dfi < sem_.functions.size()) {
+                        out_ << "    " << sem_.functions[dfi].c_name << "((" << c_type(t) << "*)p);\n";
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+            out_ << "}\n";
+        }
     }
 
     void emit_spawn_trampolines() {
@@ -1732,7 +1844,8 @@ private:
                         out_ << "    " << lhs_s << " = rime_str_from_cstr(" << fmt_op(rv.a) << ");\n";
                         break;
                     case MirRvalueKind::VecNew:
-                        out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), " << fmt_op(rv.a) << ");\n";
+                        out_ << "    " << lhs_s << " = rime_vec_new((int64_t)sizeof(" << c_type(rv.elem_type) << "), "
+                             << fmt_op(rv.a) << ", " << elem_dtor_arg(rv.elem_type) << ");\n";
                         break;
                     case MirRvalueKind::VecLen:
                         out_ << "    " << lhs_s << " = rime_vec_len(" << fmt_op(rv.a) << ");\n";
@@ -1797,7 +1910,8 @@ private:
                         out_ << "    " << lhs_s << " = rime_map_new((int64_t)sizeof(" << c_type(ti.key_type)
                              << "), (int64_t)sizeof(" << c_type(ti.elem_type) << "), "
                              << (sem_.types[ti.key_type].kind == TypeKind::Str ? 1 : 0) << ", "
-                             << fmt_op(rv.a) << ");\n";
+                             << fmt_op(rv.a) << ", " << elem_dtor_arg(ti.key_type) << ", "
+                             << elem_dtor_arg(ti.elem_type) << ");\n";
                         break;
                     }
                     case MirRvalueKind::MapLen:

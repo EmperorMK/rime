@@ -365,6 +365,9 @@ struct SemanticInfo {
     bool is_copy(TypeId t) const;
     bool is_c_repr_struct(TypeId t) const;
     uint32_t lookup_drop(TypeId t) const;
+    // True when a value of this type owns a runtime resource that must be released
+    // when a container element holding it is destroyed or overwritten.
+    bool has_elem_destructor(TypeId t) const;
     const std::string& type_name(TypeId t) const;
     const std::string& c_type_name(TypeId t) const;
     bool type_implements_trait(TypeId t, const std::string& trait_name) const;

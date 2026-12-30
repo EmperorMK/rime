@@ -208,6 +208,36 @@ private:
         }
     }
 
+    // Managed handles stored in a container transfer ownership to it: cancel the
+    // scope-exit cleanup that would otherwise free the same handle again.
+    void transfer_handle_to_container(const MirOperand& val, TypeId t) {
+        if (!sem_.has_elem_destructor(t) || t >= sem_.types.size()) return;
+        if (val.kind != MirOperandKind::Copy && val.kind != MirOperandKind::Move) return;
+        if (!val.place.is_bare_local()) return;
+        CleanupKind want;
+        switch (sem_.types[t].kind) {
+            case TypeKind::String: want = CleanupKind::String; break;
+            case TypeKind::File: want = CleanupKind::File; break;
+            case TypeKind::TcpStream: want = CleanupKind::Tcp; break;
+            case TypeKind::TcpListener: want = CleanupKind::TcpListener; break;
+            case TypeKind::TlsStream: want = CleanupKind::Tls; break;
+            case TypeKind::Vec: want = CleanupKind::Vec; break;
+            case TypeKind::Map: want = CleanupKind::Map; break;
+            case TypeKind::Channel: want = CleanupKind::Channel; break;
+            case TypeKind::AtomicI64: want = CleanupKind::Atomic; break;
+            default: return; // user Drop types are tracked by the ownership pass
+        }
+        LocalId lid = val.place.local;
+        auto oit = handle_origin_.find(lid);
+        LocalId origin = (oit != handle_origin_.end()) ? oit->second : lid;
+        for (auto it = active_cleanups_.begin(); it != active_cleanups_.end(); ++it) {
+            if (it->local == origin && it->kind == want) {
+                active_cleanups_.erase(it);
+                return;
+            }
+        }
+    }
+
     void emit_drops_after(NodeId key) {
         auto it = meta().drops_after_block.find(key);
         if (it != meta().drops_after_block.end()) emit_drops(it->second);
@@ -1603,6 +1633,7 @@ private:
             st.rhs.elem_type = rc.target_id;
             st.rhs.a = lower_expr(fa.a);
             st.rhs.b = lower_expr(ast_.node_ids[n.list_start]);
+            transfer_handle_to_container(st.rhs.b, rc.target_id);
             emit_stmt(std::move(st));
             return make_unit_const();
         }
@@ -1645,6 +1676,7 @@ private:
             rv.a = lower_expr(fa.a);
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
             rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            transfer_handle_to_container(rv.c, rc.target_id);
             rv.type_id = sem_.bool_type();
             return assign_to_temp(std::move(rv), rc.result_type);
         }
@@ -1727,6 +1759,11 @@ private:
             st.rhs.a = lower_expr(fa.a);
             st.rhs.b = lower_expr(ast_.node_ids[n.list_start]);
             st.rhs.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            if (st.rhs.a.type_id != 0 && st.rhs.a.type_id < sem_.types.size()) {
+                const auto& mti = sem_.types[st.rhs.a.type_id];
+                transfer_handle_to_container(st.rhs.b, mti.key_type);
+                transfer_handle_to_container(st.rhs.c, mti.elem_type);
+            }
             emit_stmt(std::move(st));
             return make_unit_const();
         }
@@ -2172,6 +2209,25 @@ MirProgram lower_to_mir(const SourceFile& src,
         prog.entry_fn_idx = mit->second;
         std::vector<uint32_t> work = {mit->second};
         reachable.insert(mit->second);
+        // Element types held in Vec/Map containers need their Drop impl kept even
+        // when no binding of that type appears in the function.
+        auto mark_elem_drop = [&](auto&& self, TypeId et) -> void {
+            if (et == 0 || et >= sem.types.size()) return;
+            const auto& eti = sem.types[et];
+            if (eti.kind == TypeKind::Vec) {
+                self(self, eti.elem_type);
+                return;
+            }
+            if (eti.kind == TypeKind::Map) {
+                self(self, eti.key_type);
+                self(self, eti.elem_type);
+                return;
+            }
+            uint32_t drop_fi = sem.lookup_drop(et);
+            if (drop_fi != kInvalidId && drop_fi < sem.functions.size() && reachable.insert(drop_fi).second) {
+                work.push_back(drop_fi);
+            }
+        };
         while (!work.empty()) {
             uint32_t fi = work.back();
             work.pop_back();
@@ -2190,6 +2246,14 @@ MirProgram lower_to_mir(const SourceFile& src,
                     uint32_t drop_fi = sem.lookup_drop(tid);
                     if (drop_fi != kInvalidId && drop_fi < sem.functions.size()) {
                         if (reachable.insert(drop_fi).second) work.push_back(drop_fi);
+                    }
+                }
+                if (tid != 0 && tid < sem.types.size()) {
+                    const auto& nti = sem.types[tid];
+                    if (nti.kind == TypeKind::Vec) mark_elem_drop(mark_elem_drop, nti.elem_type);
+                    else if (nti.kind == TypeKind::Map) {
+                        mark_elem_drop(mark_elem_drop, nti.key_type);
+                        mark_elem_drop(mark_elem_drop, nti.elem_type);
                     }
                 }
             }

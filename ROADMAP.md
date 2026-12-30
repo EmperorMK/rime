@@ -189,7 +189,7 @@ Loop-invariant local promotion: `select_promotions` in `compiler/backend/x86_64_
 Tracked against the repository issue tracker; none of these block 0.1.0-stable.
 - [x] Module scoping (issue #1): a private helper in a module is now resolvable from an exported function of the same module. Merged module items carry a module index; private functions and generic templates register in per-module scope tables with module-suffixed C symbols, and call sites fall back to the caller's module on a flat-lookup miss. Cross-module privacy holds: `use` of a private name still errors and a cross-module call still reports `E0232`. Private consts now resolve and fold in their own module (expressions and const initializers; before, a private const read as 0 and a const initializer referencing another const crashed). Follow-ups: structs/enums/impl methods stay flat-namespace.
 - [ ] Package graph and registry (issue #2).
-- [ ] Element destructors on Vec/Map free/clear (issue #3): managing handles stored in containers still leak.
+- [x] Element destructors on Vec/Map free/clear (issue #3): `Vec`/`Map` carry per-element-type destructor hooks set at construction; free, clear, overwrite (`Vec.set`, `Map.insert` on an existing key), and `Map.remove` drop stored values (and owning map keys) on both the C99 and native x86-64 backends, including user `Drop` types. Pushing or inserting a managed handle transfers cleanup ownership to the container.
 - [ ] Borrow-checked Slice lifetimes tied to their Vec; fixed arrays (issue #4).
 - [ ] Cross-platform targets beyond Linux/x86-64 (issue #6).
 - [ ] Release signing and supply-chain verification beyond sha256 (issue #7); key custody decision pending.

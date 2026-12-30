@@ -1139,7 +1139,11 @@ private:
             direct_effects_ |= EFF_ALLOC;
             const auto& fa = ast_.nodes[n.a];
             analyze_expr(fa.a, false);
-            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                bool consume = (rc.kind == CallKind::VecPush && i == 0) ||
+                               (rc.kind == CallKind::VecSet && i == 1);
+                analyze_expr(ast_.node_ids[n.list_start + i], consume);
+            }
             return;
         }
 
@@ -1228,7 +1232,9 @@ private:
             direct_effects_ |= EFF_ALLOC;
             const auto& fa = ast_.nodes[n.a];
             analyze_expr(fa.a, false);
-            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                analyze_expr(ast_.node_ids[n.list_start + i], rc.kind == CallKind::MapInsert);
+            }
             return;
         }
 

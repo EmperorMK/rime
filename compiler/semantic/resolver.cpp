@@ -113,6 +113,27 @@ uint32_t SemanticInfo::lookup_drop(TypeId t) const {
     return kInvalidId;
 }
 
+bool SemanticInfo::has_elem_destructor(TypeId t) const {
+    if (t == 0 || t >= types.size()) return false;
+    switch (types[t].kind) {
+        case TypeKind::String:
+        case TypeKind::File:
+        case TypeKind::TcpStream:
+        case TypeKind::TcpListener:
+        case TypeKind::TlsStream:
+        case TypeKind::Vec:
+        case TypeKind::Map:
+        case TypeKind::Channel:
+        case TypeKind::AtomicI64:
+            return true;
+        case TypeKind::Struct:
+        case TypeKind::Enum:
+            return lookup_drop(t) != kInvalidId;
+        default:
+            return false;
+    }
+}
+
 bool SemanticInfo::is_c_repr_struct(TypeId t) const {
     if (t >= types.size() || types[t].kind != TypeKind::Struct) return false;
     uint32_t d = types[t].decl_id;

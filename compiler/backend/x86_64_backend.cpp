@@ -2839,6 +2839,93 @@ bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
     return true;
 }
 
+std::string elem_dtor_label(TypeId t) {
+    return ".Lrime_elem_dtor_" + std::to_string(t);
+}
+
+// Collects container element types that need a destructor thunk, in stable order.
+std::vector<TypeId> collect_elem_dtor_types(const MirProgram& mir, const SemanticInfo& sem) {
+    std::vector<TypeId> out;
+    auto add = [&](TypeId t) {
+        if (!sem.has_elem_destructor(t)) return;
+        for (TypeId e : out)
+            if (e == t) return;
+        out.push_back(t);
+    };
+    for (const MirFn& fn : mir.functions) {
+        for (const MirBasicBlock& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            for (const MirStmt& st : bb.stmts) {
+                if (st.kind != MirStmtKind::Assign) continue;
+                if (st.rhs.kind == MirRvalueKind::VecNew) {
+                    add(st.rhs.elem_type);
+                } else if (st.rhs.kind == MirRvalueKind::MapNew && st.rhs.type_id < sem.types.size()) {
+                    add(sem.types[st.rhs.type_id].key_type);
+                    add(sem.types[st.rhs.type_id].elem_type);
+                }
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// Emits a per-type element destructor taking a pointer to the element slot in
+// %rdi. Tail-jumps so the callee sees normal call stack alignment.
+void emit_elem_dtor_thunks(std::ostringstream& text, const MirProgram& mir,
+                           const SemanticInfo& sem, const std::vector<TypeId>& types) {
+    for (TypeId t : types) {
+        const auto& ti = sem.types[t];
+        text << "    .p2align 4\n";
+        text << elem_dtor_label(t) << ":\n";
+        switch (ti.kind) {
+            case TypeKind::String:
+                text << "    movq (%rdi), %rdi\n    jmp .Lrime_string_free\n";
+                break;
+            case TypeKind::File:
+                text << "    movq (%rdi), %rdi\n    jmp .Lrime_file_free\n";
+                break;
+            case TypeKind::TcpStream:
+                if (mir.uses_sockets) text << "    movq (%rdi), %rdi\n    jmp .Lrime_tcp_free\n";
+                else text << "    ret\n";
+                break;
+            case TypeKind::TcpListener:
+                if (mir.uses_sockets) text << "    movq (%rdi), %rdi\n    jmp .Lrime_tcp_listener_free\n";
+                else text << "    ret\n";
+                break;
+            case TypeKind::TlsStream:
+                if (mir.uses_tls) text << "    movq (%rdi), %rdi\n    jmp .Lrime_tls_free\n";
+                else text << "    ret\n";
+                break;
+            case TypeKind::Vec:
+                text << "    movq (%rdi), %rdi\n    jmp .Lrime_vec_free\n";
+                break;
+            case TypeKind::Map:
+                text << "    movq (%rdi), %rdi\n    jmp .Lrime_map_free\n";
+                break;
+            case TypeKind::Channel:
+                text << "    movq (%rdi), %rdi\n    jmp .Lrime_chan_free\n";
+                break;
+            case TypeKind::AtomicI64:
+                text << "    movq (%rdi), %rdi\n    jmp free@PLT\n";
+                break;
+            case TypeKind::Struct:
+            case TypeKind::Enum: {
+                uint32_t dfi = sem.lookup_drop(t);
+                if (dfi != kInvalidId && dfi < sem.functions.size()) {
+                    text << "    jmp " << sem.functions[dfi].c_name << "\n";
+                } else {
+                    text << "    ret\n";
+                }
+                break;
+            }
+            default:
+                text << "    ret\n";
+                break;
+        }
+    }
+}
+
 // Emits one Rime function as System V AMD64 assembly (GNU as, AT&T syntax).
 // Values live in 8-byte stack slots (16 for `str`); %rax is the accumulator
 // and %r10/%rcx are scratch. Correctness first: no register allocation yet.
@@ -4971,6 +5058,10 @@ private:
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, %rsi\n";
                 text_ << "    movq $" << layouts_.of(rv.elem_type).size << ", %rdi\n";
+                if (sem_.has_elem_destructor(rv.elem_type))
+                    text_ << "    leaq " << elem_dtor_label(rv.elem_type) << "(%rip), %rdx\n";
+                else
+                    text_ << "    xorl %edx, %edx\n";
                 text_ << "    call .Lrime_vec_new\n";
                 return true;
             case MirRvalueKind::VecLen:
@@ -5075,6 +5166,14 @@ private:
                 text_ << "    movq $" << layouts_.of(ti.elem_type).size << ", %rsi\n";
                 text_ << "    movq $" << (kind(ti.key_type) == TypeKind::Str ? 1 : 0)
                       << ", %rdx\n";
+                if (sem_.has_elem_destructor(ti.key_type))
+                    text_ << "    leaq " << elem_dtor_label(ti.key_type) << "(%rip), %r8\n";
+                else
+                    text_ << "    xorl %r8d, %r8d\n";
+                if (sem_.has_elem_destructor(ti.elem_type))
+                    text_ << "    leaq " << elem_dtor_label(ti.elem_type) << "(%rip), %r9\n";
+                else
+                    text_ << "    xorl %r9d, %r9d\n";
                 text_ << "    call .Lrime_map_new\n";
                 return true;
             }
@@ -8529,6 +8628,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         std::string verr;
         if (!verify_mir(work, sem, verr)) work = mir;
     }
+    const std::vector<TypeId> elem_dtor_types = collect_elem_dtor_types(work, sem);
 
     // Spawn sites are numbered in declaration order so the caller-side
     // pthread_create can reference the matching trampoline.
@@ -9236,7 +9336,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    popq %rbp\n";
     text << "    ret\n";
 
-    // vec_new(elem_size, cap) -> rime_vec*
+    // vec_new(elem_size, cap, dtor) -> rime_vec*
     text << "    .p2align 4\n";
     text << ".Lrime_vec_new:\n";
     text << "    pushq %rbp\n";
@@ -9244,14 +9344,15 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    pushq %rbx\n";
     text << "    pushq %r12\n";
     text << "    pushq %r13\n";
-    text << "    subq $8, %rsp\n";
+    text << "    pushq %r14\n";
     text << "    movq %rdi, %rbx\n";
     text << "    movq %rsi, %r12\n";
+    text << "    movq %rdx, %r14\n";
     text << "    testq %rbx, %rbx\n";
     text << "    jne .Lvn_es_ok\n";
     text << "    movq $1, %rbx\n";
     text << ".Lvn_es_ok:\n";
-    text << "    movl $32, %edi\n";
+    text << "    movl $40, %edi\n";
     text << "    call malloc@PLT\n";
     text << "    testq %rax, %rax\n";
     text << "    jne .Lvn_v_ok\n";
@@ -9262,6 +9363,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq $0, 8(%r13)\n";
     text << "    movq %r12, 16(%r13)\n";
     text << "    movq %rbx, 24(%r13)\n";
+    text << "    movq %r14, 32(%r13)\n";
     text << "    testq %r12, %r12\n";
     text << "    je .Lvn_done\n";
     text << "    movq %r12, %rdi\n";
@@ -9274,7 +9376,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq %rax, 0(%r13)\n";
     text << ".Lvn_done:\n";
     text << "    movq %r13, %rax\n";
-    text << "    addq $8, %rsp\n";
+    text << "    popq %r14\n";
     text << "    popq %r13\n";
     text << "    popq %r12\n";
     text << "    popq %rbx\n";
@@ -9392,10 +9494,36 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
 
     text << "    .p2align 4\n";
     text << ".Lrime_vec_clear:\n";
-    text << "    testq %rdi, %rdi\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    testq %rbx, %rbx\n";
     text << "    je .Lvcl_done\n";
-    text << "    movq $0, 8(%rdi)\n";
+    text << "    movq 32(%rbx), %r12\n";
+    text << "    testq %r12, %r12\n";
+    text << "    je .Lvcl_zero\n";
+    text << "    xorl %r13d, %r13d\n";
+    text << ".Lvcl_loop:\n";
+    text << "    cmpq 8(%rbx), %r13\n";
+    text << "    jge .Lvcl_zero\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    imulq 24(%rbx), %rdi\n";
+    text << "    addq 0(%rbx), %rdi\n";
+    text << "    call *%r12\n";
+    text << "    incq %r13\n";
+    text << "    jmp .Lvcl_loop\n";
+    text << ".Lvcl_zero:\n";
+    text << "    movq $0, 8(%rbx)\n";
     text << ".Lvcl_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
     text << "    ret\n";
 
     text << "    .p2align 4\n";
@@ -9407,6 +9535,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    testq %rdi, %rdi\n";
     text << "    je .Lvf_done\n";
     text << "    movq %rdi, %rbx\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call .Lrime_vec_clear\n";
     text << "    movq 0(%rbx), %rdi\n";
     text << "    call free@PLT\n";
     text << "    movq %rbx, %rdi\n";
@@ -9764,7 +9894,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << ".Lmap_mg_abort:\n";
     text << "    call abort@PLT\n";
 
-    // map_new(key_size, val_size, key_is_str, cap) -> map*
+    // map_new(key_size, val_size, key_is_str, cap, key_dtor, val_dtor) -> map*
     text << "    .p2align 4\n";
     text << ".Lrime_map_new:\n";
     text << "    pushq %rbp\n";
@@ -9774,12 +9904,14 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    pushq %r13\n";
     text << "    pushq %r14\n";
     text << "    pushq %r15\n";
-    text << "    subq $8, %rsp\n";
+    text << "    subq $24, %rsp\n";
     text << "    movq %rdi, %rbx\n";
     text << "    movq %rsi, %r12\n";
     text << "    movq %rdx, %r13\n";
     text << "    movq %rcx, %r14\n";
-    text << "    movl $64, %edi\n";
+    text << "    movq %r8, 0(%rsp)\n";
+    text << "    movq %r9, 8(%rsp)\n";
+    text << "    movl $80, %edi\n";
     text << "    call malloc@PLT\n";
     text << "    testq %rax, %rax\n";
     text << "    jne .Lmap_mn_ok\n";
@@ -9801,6 +9933,10 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq %rbx, 40(%r15)\n";
     text << "    movq %r12, 48(%r15)\n";
     text << "    movq %r13, 56(%r15)\n";
+    text << "    movq 0(%rsp), %rax\n";
+    text << "    movq %rax, 64(%r15)\n";
+    text << "    movq 8(%rsp), %rax\n";
+    text << "    movq %rax, 72(%r15)\n";
     text << "    movq $0, 24(%r15)\n";
     text << "    movq $0, 32(%r15)\n";
     text << "    movq $0, 0(%r15)\n";
@@ -9814,7 +9950,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq %r14, %rsi\n";
     text << "    call .Lrime_map_grow\n";
     text << "    movq %r15, %rax\n";
-    text << "    addq $8, %rsp\n";
+    text << "    addq $24, %rsp\n";
     text << "    popq %r15\n";
     text << "    popq %r14\n";
     text << "    popq %r13\n";
@@ -9947,6 +10083,22 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    call memcpy@PLT\n";
     text << "    incq 24(%rbx)\n";
     text << ".Lmap_mi_existing:\n";
+    text << "    testq %r14, %r14\n";
+    text << "    js .Lmap_mi_copy_val\n";
+    text << "    movq 64(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lmap_mi_drop_val\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    call *%rax\n";
+    text << ".Lmap_mi_drop_val:\n";
+    text << "    movq 72(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lmap_mi_copy_val\n";
+    text << "    movq 0(%rsp), %rdi\n";
+    text << "    imulq 48(%rbx), %rdi\n";
+    text << "    addq 8(%rbx), %rdi\n";
+    text << "    call *%rax\n";
+    text << ".Lmap_mi_copy_val:\n";
     text << "    movq 0(%rsp), %rdi\n";
     text << "    imulq 48(%rbx), %rdi\n";
     text << "    addq 8(%rbx), %rdi\n";
@@ -10039,6 +10191,22 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    call .Lrime_map_find\n";
     text << "    testq %rax, %rax\n";
     text << "    js .Lmap_mrm_false\n";
+    text << "    movq 64(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lmap_mrm_nokey\n";
+    text << "    movq 0(%rsp), %rdi\n";
+    text << "    imulq 40(%rbx), %rdi\n";
+    text << "    addq 0(%rbx), %rdi\n";
+    text << "    call *%rax\n";
+    text << ".Lmap_mrm_nokey:\n";
+    text << "    movq 72(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lmap_mrm_noval\n";
+    text << "    movq 0(%rsp), %rdi\n";
+    text << "    imulq 48(%rbx), %rdi\n";
+    text << "    addq 8(%rbx), %rdi\n";
+    text << "    call *%rax\n";
+    text << ".Lmap_mrm_noval:\n";
     text << "    movq 16(%rbx), %rcx\n";
     text << "    movq 0(%rsp), %rax\n";
     text << "    movb $2, (%rcx,%rax)\n";
@@ -10082,20 +10250,52 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    pushq %rbp\n";
     text << "    movq %rsp, %rbp\n";
     text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
     text << "    subq $8, %rsp\n";
     text << "    movq %rdi, %rbx\n";
     text << "    testq %rbx, %rbx\n";
     text << "    je .Lmap_mcl_done\n";
+    text << "    xorl %r12d, %r12d\n";
+    text << ".Lmap_mcl_loop:\n";
+    text << "    cmpq 32(%rbx), %r12\n";
+    text << "    jge .Lmap_mcl_len\n";
+    text << "    movq 16(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lmap_mcl_len\n";
+    text << "    cmpb $1, (%rax,%r12)\n";
+    text << "    jne .Lmap_mcl_next\n";
+    text << "    movq 64(%rbx), %r13\n";
+    text << "    testq %r13, %r13\n";
+    text << "    je .Lmap_mcl_nokey\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    imulq 40(%rbx), %rdi\n";
+    text << "    addq 0(%rbx), %rdi\n";
+    text << "    call *%r13\n";
+    text << ".Lmap_mcl_nokey:\n";
+    text << "    movq 72(%rbx), %r13\n";
+    text << "    testq %r13, %r13\n";
+    text << "    je .Lmap_mcl_next\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    imulq 48(%rbx), %rdi\n";
+    text << "    addq 8(%rbx), %rdi\n";
+    text << "    call *%r13\n";
+    text << ".Lmap_mcl_next:\n";
+    text << "    incq %r12\n";
+    text << "    jmp .Lmap_mcl_loop\n";
+    text << ".Lmap_mcl_len:\n";
     text << "    movq 16(%rbx), %rdi\n";
     text << "    testq %rdi, %rdi\n";
-    text << "    je .Lmap_mcl_len\n";
+    text << "    je .Lmap_mcl_zero\n";
     text << "    movq 32(%rbx), %rdx\n";
     text << "    xorl %esi, %esi\n";
     text << "    call memset@PLT\n";
-    text << ".Lmap_mcl_len:\n";
+    text << ".Lmap_mcl_zero:\n";
     text << "    movq $0, 24(%rbx)\n";
     text << ".Lmap_mcl_done:\n";
     text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
     text << "    popq %rbx\n";
     text << "    popq %rbp\n";
     text << "    ret\n";
@@ -10110,6 +10310,8 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq %rdi, %rbx\n";
     text << "    testq %rbx, %rbx\n";
     text << "    je .Lmap_mfr_done\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    call .Lrime_map_clear\n";
     text << "    movq 0(%rbx), %rdi\n";
     text << "    call free@PLT\n";
     text << "    movq 8(%rbx), %rdi\n";
@@ -10140,6 +10342,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    movq 40(%rbx), %rdi\n";
     text << "    movq 24(%rbx), %rsi\n";
     text << ".Lmap_mky_new:\n";
+    text << "    xorl %edx, %edx\n";
     text << "    call .Lrime_vec_new\n";
     text << "    movq %rax, %r12\n";
     text << "    testq %rbx, %rbx\n";
@@ -10675,27 +10878,54 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     // vec_set(vec*, i, value*) -> bool
     text << "    .p2align 4\n";
     text << ".Lrime_vec_set:\n";
-    text << "    testq %rdi, %rdi\n";
-    text << "    je .Lnb_vs_false\n";
-    text << "    testq %rsi, %rsi\n";
-    text << "    js .Lnb_vs_false\n";
-    text << "    cmpq 8(%rdi), %rsi\n";
-    text << "    jge .Lnb_vs_false\n";
     text << "    pushq %rbp\n";
     text << "    movq %rsp, %rbp\n";
-    text << "    movq %rdi, %r8\n";
-    text << "    movq %rsi, %rax\n";
-    text << "    imulq 24(%r8), %rax\n";
-    text << "    addq 0(%r8), %rax\n";
-    text << "    movq %rdx, %rsi\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    pushq %r13\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    movq %rsi, %r12\n";
+    text << "    movq %rdx, %r13\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lnb_vs_reject\n";
+    text << "    testq %r12, %r12\n";
+    text << "    js .Lnb_vs_reject\n";
+    text << "    cmpq 8(%rbx), %r12\n";
+    text << "    jge .Lnb_vs_reject\n";
+    text << "    movq 32(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lnb_vs_copy\n";
+    text << "    movq %r12, %rdi\n";
+    text << "    imulq 24(%rbx), %rdi\n";
+    text << "    addq 0(%rbx), %rdi\n";
+    text << "    call *%rax\n";
+    text << ".Lnb_vs_copy:\n";
+    text << "    movq %r12, %rax\n";
+    text << "    imulq 24(%rbx), %rax\n";
+    text << "    addq 0(%rbx), %rax\n";
     text << "    movq %rax, %rdi\n";
-    text << "    movq 24(%r8), %rdx\n";
+    text << "    movq %r13, %rsi\n";
+    text << "    movq 24(%rbx), %rdx\n";
     text << "    call memcpy@PLT\n";
     text << "    movl $1, %eax\n";
-    text << "    popq %rbp\n";
-    text << "    ret\n";
+    text << "    jmp .Lnb_vs_ret\n";
+    text << ".Lnb_vs_reject:\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lnb_vs_false\n";
+    text << "    movq 32(%rbx), %rax\n";
+    text << "    testq %rax, %rax\n";
+    text << "    je .Lnb_vs_false\n";
+    text << "    movq %r13, %rdi\n";
+    text << "    call *%rax\n";
     text << ".Lnb_vs_false:\n";
     text << "    xorl %eax, %eax\n";
+    text << ".Lnb_vs_ret:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r13\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
     text << "    ret\n";
 
     // buf_ensure(char** buf, size_t* cap, size_t need) -> char*
@@ -10740,6 +10970,9 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << ".Lrime_buf_ensure_done:\n";
     text << "    movq (%rdi), %rax\n";
     text << "    ret\n";
+
+    if (!elem_dtor_types.empty())
+        emit_elem_dtor_thunks(text, mir, sem, elem_dtor_types);
 
     if (mir.uses_sockets) {
         // TCP stream/listener runtime.
