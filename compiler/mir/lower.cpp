@@ -2197,8 +2197,10 @@ MirProgram lower_to_mir(const SourceFile& src,
                         const SemanticInfo& sem) {
     MirProgram prog;
     prog.uses_concurrency = sem.uses_concurrency;
-    prog.uses_sockets = sem.uses_sockets;
-    prog.uses_tls = sem.uses_tls;
+    // Protocol runtimes are emitted only when reachable code actually uses them;
+    // importing a stdlib module such as std.http must not force OpenSSL headers.
+    prog.uses_sockets = false;
+    prog.uses_tls = false;
     prog.source_path = src.path;
     prog.line_starts = src.line_starts;
 
@@ -2276,6 +2278,48 @@ MirProgram lower_to_mir(const SourceFile& src,
         if (!reachable.count(fi)) continue;
         FnLowerer fl(src, ast, sem, fi);
         prog.functions.push_back(fl.run());
+    }
+
+    for (const auto& fn : prog.functions) {
+        for (const auto& bb : fn.blocks) {
+            for (const auto& st : bb.stmts) {
+                switch (st.kind) {
+                    case MirStmtKind::TcpClose:
+                    case MirStmtKind::TcpFree:
+                    case MirStmtKind::TcpListenerClose:
+                    case MirStmtKind::TcpListenerFree:
+                        prog.uses_sockets = true;
+                        break;
+                    case MirStmtKind::TlsClose:
+                    case MirStmtKind::TlsFree:
+                        prog.uses_tls = true;
+                        break;
+                    default:
+                        break;
+                }
+                switch (st.rhs.kind) {
+                    case MirRvalueKind::TcpConnect:
+                    case MirRvalueKind::TcpIsOpen:
+                    case MirRvalueKind::TcpSend:
+                    case MirRvalueKind::TcpRecv:
+                    case MirRvalueKind::TcpListen:
+                    case MirRvalueKind::TcpAccept:
+                    case MirRvalueKind::TcpListenerPort:
+                    case MirRvalueKind::TcpListenerIsOpen:
+                        prog.uses_sockets = true;
+                        break;
+                    case MirRvalueKind::TlsConnect:
+                    case MirRvalueKind::TlsConnectInsecure:
+                    case MirRvalueKind::TlsIsOpen:
+                    case MirRvalueKind::TlsSend:
+                    case MirRvalueKind::TlsRecv:
+                        prog.uses_tls = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
     }
 
     return prog;

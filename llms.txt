@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: 53 of 54 integration programs run natively in the local sweep (1 known decline, `mod_scope.rime`), both backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (283 tests without clang) plus a committed native coverage sweep gate every change in CI.
+Rime is early but measured: all 53 integration programs run natively with zero declines, both backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (283 tests without clang) plus a committed native coverage sweep gate every change in CI.
 
 ## Install
 

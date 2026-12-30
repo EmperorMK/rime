@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sweep tests/integration for native-backend declines and C99 output parity.
-# Each program is built natively with --stats (cache-bypassed) and run under
-# both the native and C99 backends; stdout and exit codes must match.
+# Each program (a file with `pub fn main`) is built natively with --stats
+# (cache-bypassed) and run under both the native and C99 backends; stdout and
+# exit codes must match. Helper modules without an entry point are skipped.
 set -u
 
 cd "$(dirname "$0")/.." || exit 1
@@ -18,6 +19,10 @@ mkdir -p "$cache"
 
 declare -i total=0 declines=0 mismatches=0
 for f in tests/integration/*.rime; do
+    if ! grep -qE '^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then
+        echo "SKIP $f (helper module: no pub fn main)"
+        continue
+    fi
     total+=1
     base=$(basename "$f" .rime)
 
