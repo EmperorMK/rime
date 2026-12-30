@@ -1,12 +1,15 @@
 // std // fs
 //
 // Safe convenience wrappers over the built-in File handle (open/read/write/close
-// through libc stdio). File contents returned as `str` live in runtime-managed
-// buffers and stay valid until the next read on the same stream.
+// through libc stdio) plus small path helpers.
 //
 // Usage:
 //     use std.fs
 //     use std.fs.{read_file, write_file}
+
+extern "C" fn access(path: cstr, mode: i32) -> i32
+extern "C" fn remove(path: cstr) -> i32
+extern "C" fn rename(old_path: cstr, new_path: cstr) -> i32
 
 // Reads the entire file at `path`, or returns None if it cannot be opened.
 pub fn read_file(path: str) -> str? {
@@ -39,4 +42,19 @@ pub fn append_file(path: str, contents: str) -> bool {
     let ok = f.write(contents)
     f.close()
     return ok
+}
+
+// True when `path` exists and is accessible.
+pub fn exists(path: str) -> bool {
+    return access(to_cstr(path), 0) == 0
+}
+
+// Removes the file at `path`; returns false if it does not exist or cannot be removed.
+pub fn remove_file(path: str) -> bool {
+    return remove(to_cstr(path)) == 0
+}
+
+// Renames `old_path` to `new_path`; returns false on failure.
+pub fn rename_path(old_path: str, new_path: str) -> bool {
+    return rename(to_cstr(old_path), to_cstr(new_path)) == 0
 }

@@ -69,8 +69,13 @@ Nothing here is claimed as implemented elsewhere.
 - **File IO is basic:** built-in `file_open(path, mode)` returns a `File` handle
   with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, and
   `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,
-  `write_file`, and `append_file`. There is no seek, rename, remove, directory
-  listing, or binary buffer type yet.
+  `write_file`, `append_file`, `exists`, `remove_file`, and `rename_path`.
+  There is no seek, directory listing, or binary buffer type yet.
+- **Time and environment are minimal:** `std.time` exposes `unix_seconds()` and
+  `sleep_ms(ms)` via libc `time`/`usleep`; `std.env` exposes `env_get`,
+  `env_or`, and `env_is_set` via libc `getenv` (an empty value is
+  indistinguishable from an unset variable). There are no timezone/calendar
+  APIs, environment mutation, or subprocess/OS modules yet.
 - **Networking is basic:** TCP only. `tcp_connect(host, port)` returns a
   `TcpStream` handle with `.is_open()`, `.send(data) -> i64`,
   `.recv(max) -> str?` (runtime buffer, valid until the next receive), and
@@ -78,7 +83,10 @@ Nothing here is claimed as implemented elsewhere.
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
   and `.close()`. Handles are auto-closed at scope exit. Implemented on both
   the C99 and native x86-64 backends. There is
-  no UDP; HTTP/1.1 client and server helpers live in `std.http`.
+  no UDP; HTTP/1.1 client and server helpers live in `std.http`, including
+  `Connection: keep-alive` building, `http_read_response`, and
+  `http_serve_keepalive` (Content-Length-delimited responses; no chunked
+  transfer encoding or pipelining).
 - **TLS client is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
@@ -181,7 +189,7 @@ aggregates:
   `pthread_mutex_t` 40, `pthread_cond_t` 48).
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 53 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 55 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit`, ordering `str`
   values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
@@ -221,7 +229,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). All 53 runnable
+  --native`). All 55 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 

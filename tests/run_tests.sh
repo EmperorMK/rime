@@ -99,6 +99,8 @@ run_integration "json_unescape"      tests/integration/json_unescape.rime      $
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "json_build"        tests/integration/json_build.rime         $'0\n42\n-42\n1000000\ntrue\ntrue\ntrue\n4\ntrue\n-7\ntrue\ntrue\nx\ntrue\ntrue\ntrue\ntrue\n0' "$RIME"
 run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME"
+run_integration "http_keepalive"    tests/integration/http_keepalive.rime    $'true\ntrue\ntrue\nGET\n/one\ntrue\ntrue\ntrue\none\ntrue\ntrue\n/two\ntrue\ntrue\ntwo\ntrue\nfalse\ntrue\n1\nhelper\ntrue\nfalse' "$RIME"
+RIME_OS_TEST_ENV=from-env run_integration "stdlib_os" tests/integration/stdlib_os.rime $'true\n0\n0\n0\nfrom-env\nfrom-env\ntrue\nfallback2\nfalse\ntrue\ntrue\ntrue\nalpha\nbeta\ntrue\nfalse\ntrue\nalpha\nbeta\ntrue\nfalse\nfalse' "$RIME"
 STD_IO_OUT="$(printf 'first\nsecond\nthird\nremaining' | "$RIME" run tests/integration/std_io.rime 2>&1)"
 [[ "$STD_IO_OUT" == $'alpha\n\nfirst\nsecond\nthird\nremaining' ]] \
     && pass "std io helpers" || fail "std io helpers got [$STD_IO_OUT]"
@@ -274,6 +276,8 @@ run_integration "json_unescape"      tests/integration/json_unescape.rime      $
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "json_build"        tests/integration/json_build.rime         $'0\n42\n-42\n1000000\ntrue\ntrue\ntrue\n4\ntrue\n-7\ntrue\ntrue\nx\ntrue\ntrue\ntrue\ntrue\n0' "$RIME_SAN"
 run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME_SAN"
+run_integration "http_keepalive"    tests/integration/http_keepalive.rime    $'true\ntrue\ntrue\nGET\n/one\ntrue\ntrue\ntrue\none\ntrue\ntrue\n/two\ntrue\ntrue\ntwo\ntrue\nfalse\ntrue\n1\nhelper\ntrue\nfalse' "$RIME_SAN"
+RIME_OS_TEST_ENV=from-env run_integration "stdlib_os" tests/integration/stdlib_os.rime $'true\n0\n0\n0\nfrom-env\nfrom-env\ntrue\nfallback2\nfalse\ntrue\ntrue\ntrue\nalpha\nbeta\ntrue\nfalse\ntrue\nalpha\nbeta\ntrue\nfalse\nfalse' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
 run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
@@ -1599,7 +1603,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server json_parse json_array json_unescape json_build std_io vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \

@@ -1,0 +1,70 @@
+// HTTP keep-alive: reuse one TCP stream for two request/response exchanges,
+// and exercise the keep-alive response builder and one-connection server helper.
+use std.http
+
+pub fn main() -> i32 {
+    let listener = tcp_listen("127.0.0.1", 0)
+    let port = listener.port()
+    let client = tcp_connect("127.0.0.1", port)
+    let server = listener.accept()
+    println(client.is_open() && server.is_open())
+
+    // First request/response on the persistent connection.
+    let req1 = http_build_request("localhost", "GET", "/one", "", "", true)
+    println(req1.as_str().contains("Connection: keep-alive\r\n\r\n"))
+    println(client.send(req1.as_str()) > 0)
+    let raw_req1 = http_read_request(server)
+    println(http_request_method(raw_req1.as_str()))
+    println(http_request_path(raw_req1.as_str()))
+    let sent1 = http_send_response_keepalive(server, 200, "text/plain", "one", true)
+    println(sent1 > 0)
+    let raw_resp1 = http_read_response(client)
+    println(raw_resp1.as_str().contains("Connection: keep-alive\r\n"))
+    let parsed1 = http_parse(raw_resp1.as_str())
+    match parsed1.status_code() {
+        Some(code) => println(code == 200)
+        None => println(false)
+    }
+    println(parsed1.body())
+    println(server.is_open() && client.is_open())
+
+    // Second request/response on the same streams.
+    let req2 = http_build_request("localhost", "GET", "/two", "", "", true)
+    println(client.send(req2.as_str()) > 0)
+    let raw_req2 = http_read_request(server)
+    println(http_request_path(raw_req2.as_str()))
+    let sent2 = http_send_response_keepalive(server, 201, "text/plain", "two", true)
+    println(sent2 > 0)
+    let raw_resp2 = http_read_response(client)
+    let parsed2 = http_parse(raw_resp2.as_str())
+    match parsed2.status_code() {
+        Some(code) => println(code == 201)
+        None => println(false)
+    }
+    println(parsed2.body())
+    println(http_parse(raw_resp2.as_str()).body() == "two")
+
+    // Close the connection explicitly.
+    server.close()
+    client.close()
+    println(server.is_open())
+
+    // One-connection keep-alive server helper with a pre-sent request.
+    let listener2 = tcp_listen("127.0.0.1", 0)
+    let port2 = listener2.port()
+    let client2 = tcp_connect("127.0.0.1", port2)
+    let req3 = http_build_request("localhost", "GET", "/helper", "", "", true)
+    println(client2.send(req3.as_str()) > 0)
+    let served = http_serve_keepalive(listener2, 1, 200, "text/plain", "helper")
+    println(served)
+    let raw_resp3 = http_read_response(client2)
+    let parsed3 = http_parse(raw_resp3.as_str())
+    println(parsed3.body())
+    println(raw_resp3.as_str().contains("Connection: close\r\n"))
+    client2.close()
+    listener2.close()
+
+    listener.close()
+    println(listener.is_open())
+    return 0
+}

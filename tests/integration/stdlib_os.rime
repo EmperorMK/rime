@@ -1,0 +1,51 @@
+// std.time, std.env and std.fs breadth: timestamps, environment lookup and
+// path helpers. Uses fixed scratch paths under /tmp.
+use std.time.{unix_seconds, sleep_ms}
+use std.env.{env_get, env_or, env_is_set}
+use std.fs.{read_file, write_file, append_file, exists, remove_file, rename_path}
+
+fn show_opt(value: str?) {
+    match value {
+        Some(s) => print(s)
+        None => println("none")
+    }
+}
+
+pub fn main() -> i32 {
+    println(unix_seconds() > 1000000000)
+    println(sleep_ms(1))
+    println(sleep_ms(0))
+    println(sleep_ms(-5))
+    println(env_or("RIME_OS_TEST_ENV", "fallback"))
+    println(env_get("RIME_OS_TEST_ENV"))
+    println(env_is_set("RIME_OS_TEST_ENV"))
+    println(env_or("RIME_OS_TEST_MISSING_XYZ", "fallback2"))
+
+    let p = "/tmp/rime_stdlib_os_test.txt"
+    let q = "/tmp/rime_stdlib_os_test_renamed.txt"
+    if exists(p) {
+        remove_file(p)
+    }
+    if exists(q) {
+        remove_file(q)
+    }
+    println(exists(p))
+    println(write_file(p, "alpha\n"))
+    println(exists(p))
+    println(append_file(p, "beta\n"))
+    match read_file(p) {
+        Some(data) => print(data)
+        None => println("none")
+    }
+    println(rename_path(p, q))
+    println(exists(p))
+    println(exists(q))
+    match read_file(q) {
+        Some(data) => print(data)
+        None => println("none")
+    }
+    println(remove_file(q))
+    println(exists(q))
+    println(remove_file(q))
+    return 0
+}

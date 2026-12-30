@@ -1,0 +1,29 @@
+// std // time
+//
+// Minimal time helpers backed by libc.
+//
+// Usage:
+//     use std.time
+//     use std.time.{unix_seconds, sleep_ms}
+
+// C `time(NULL)`; the parameter is an unused `time_t*` placeholder.
+extern "C" fn time(tloc: i64) -> i64
+extern "C" fn usleep(usec: u32) -> i32
+
+// Seconds since the Unix epoch (UTC).
+pub fn unix_seconds() -> i64 {
+    return time(0)
+}
+
+// Sleeps for `ms` milliseconds. Returns 0 on success, -1 when the duration is
+// out of range, or the libc error result.
+pub fn sleep_ms(ms: i64) -> i32 {
+    if ms <= 0 {
+        return 0
+    }
+    let usec: i64 = ms * 1000
+    if usec > 4294967295 {
+        return -1
+    }
+    return usleep(usec as u32)
+}

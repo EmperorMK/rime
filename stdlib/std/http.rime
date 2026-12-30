@@ -510,8 +510,8 @@ pub fn http_reason(status: i64) -> str {
 }
 
 // Builds a complete HTTP/1.1 response with extra raw header lines (each ending
-// in CRLF) and a Content-Length matching the body.
-pub fn http_response_headers(status: i64, content_type: str, extra_headers: str, body: str) -> String {
+// in CRLF), an explicit Connection mode, and a Content-Length matching the body.
+pub fn http_response_keepalive_headers(status: i64, content_type: str, extra_headers: str, body: str, keep_alive: bool) -> String {
     let out = string_new()
     out.push("HTTP/1.1 ")
     let code = from_i64(status)
@@ -530,9 +530,19 @@ pub fn http_response_headers(status: i64, content_type: str, extra_headers: str,
             out.push("\r\n")
         }
     }
-    out.push("Connection: close\r\n\r\n")
+    if keep_alive {
+        out.push("Connection: keep-alive\r\n\r\n")
+    } else {
+        out.push("Connection: close\r\n\r\n")
+    }
     out.push(body)
     return out
+}
+
+// Builds a complete HTTP/1.1 response with extra raw header lines (each ending
+// in CRLF) and a Content-Length matching the body.
+pub fn http_response_headers(status: i64, content_type: str, extra_headers: str, body: str) -> String {
+    return http_response_keepalive_headers(status, content_type, extra_headers, body, false)
 }
 
 // Builds a complete HTTP/1.1 response with the given status, content type and body.
@@ -560,4 +570,109 @@ pub fn http_serve_once(listener: TcpListener, status: i64, content_type: str, bo
     let sent = http_send_response(stream, status, content_type, body)
     stream.close()
     return sent > 0
+}
+
+// Builds an HTTP/1.1 request with an explicit Connection mode.
+pub fn http_build_request(host: str, method: str, path: str, headers: str, body: str, keep_alive: bool) -> String {
+    let req = string_new()
+    req.push(method)
+    req.push(" ")
+    req.push(path)
+    req.push(" HTTP/1.1\r\nHost: ")
+    req.push(host)
+    req.push("\r\n")
+    req.push(headers)
+    if keep_alive {
+        req.push("Connection: keep-alive\r\n\r\n")
+    } else {
+        req.push("Connection: close\r\n\r\n")
+    }
+    req.push(body)
+    return req
+}
+
+// True once a raw response has complete headers and, when Content-Length is
+// present, the complete body.
+pub fn http_response_complete(raw: str) -> bool {
+    match raw.find("\r\n\r\n") {
+        Some(i) => {
+            let header_end = i + 4
+            let body_len = http_content_length(raw)
+            if body_len > 0 {
+                return raw.len() >= header_end + body_len
+            }
+            return true
+        }
+        None => { return false }
+    }
+}
+
+// Reads one HTTP response from a stream using Content-Length to delimit the
+// body. The stream stays open so it can be reused for another request.
+pub fn http_read_response(s: TcpStream) -> String {
+    let out = string_new()
+    loop {
+        if http_response_complete(out.as_str()) {
+            return out
+        }
+        match s.recv(4096) {
+            Some(chunk) => out.push(chunk)
+            None => { return out }
+        }
+    }
+    return out
+}
+
+// Sends one request on an existing keep-alive stream and reads its response.
+pub fn http_keepalive_request(s: TcpStream, host: str, method: str, path: str, headers: str, body: str) -> String {
+    let req = http_build_request(host, method, path, headers, body, true)
+    s.send(req.as_str())
+    return http_read_response(s)
+}
+
+// Sends a GET on an existing keep-alive stream and reads its response.
+pub fn http_get_keepalive(s: TcpStream, host: str, path: str) -> String {
+    return http_keepalive_request(s, host, "GET", path, "", "")
+}
+
+// Sends one response with an explicit Connection mode and returns bytes sent.
+pub fn http_send_response_keepalive(s: TcpStream, status: i64, content_type: str, body: str, keep_alive: bool) -> i64 {
+    let resp = http_response_keepalive_headers(status, content_type, "", body, keep_alive)
+    return s.send(resp.as_str())
+}
+
+// Accepts one connection and serves up to `max_requests` sequential requests on
+// it, reusing the same TcpStream. Stops early on disconnect or when the peer
+// sends `Connection: close`; closes the connection before returning.
+pub fn http_serve_keepalive(listener: TcpListener, max_requests: i64, status: i64, content_type: str, body: str) -> i64 {
+    let stream = listener.accept()
+    if !stream.is_open() {
+        return 0
+    }
+    var served: i64 = 0
+    while served < max_requests {
+        let req = http_read_request(stream)
+        if req.is_empty() {
+            break
+        }
+        var keep: bool = served + 1 < max_requests
+        match http_header(req.as_str(), "connection") {
+            Some(v) => {
+                if http_ascii_eq_ci(v, "close") {
+                    keep = false
+                }
+            }
+            None => {}
+        }
+        let sent = http_send_response_keepalive(stream, status, content_type, body, keep)
+        if sent <= 0 {
+            break
+        }
+        served = served + 1
+        if !keep {
+            break
+        }
+    }
+    stream.close()
+    return served
 }
