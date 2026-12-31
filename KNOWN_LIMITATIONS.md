@@ -39,8 +39,10 @@ Nothing here is claimed as implemented elsewhere.
   server with public `GET`/`HEAD` and token-authenticated `PUT` for package
   tarballs and index files. A dependency name is a module prefix (`use dep`,
   `use dep.mod`), and the build cache key includes dependency metadata,
-  versions, sources, and checksums. There is no global public registry service,
-  no cross-package constraint unification, and no package signing.
+  versions, sources, constraints, and checksums. Version constraints are
+  unified across the dependency graph, including transitive diamond
+  requirements, and unsatisfiable combinations report the merged constraint
+  list. There is no global public registry service and no package signing.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
@@ -149,16 +151,19 @@ Nothing here is claimed as implemented elsewhere.
   indexing and code actions/formatting are not implemented.
 - **Debug info:** the C99 backend emits `#line` directives mapping generated C
   back to `.rime`, and Debug/Dev builds compile with `-g`; `--debug-info` adds
-  `-g` to Release builds. Native x86-64 and AArch64 ELF/Linux builds emit `.file`
-  and `.loc` line tables, and `--debug-info` additionally emits DWARF 4
-  subprograms, named locals (`DW_OP_fbreg` locations), and base/opaque struct
-  types while disabling native inlining and local register promotion for
-  accurate scopes and values. macOS and Windows native output keeps the line
-  table without the variable/type DIEs. `--profile` adds `-pg` for
-  gprof-compatible `gmon.out` profiles, and `--reproducible` normalizes source
-  paths and native object names so repeated builds across paths are
-  byte-identical. `rime --version`/`rime version` and `rime doctor` report
-  version, default backend, detected tools, cache, and registry configuration.
+  `-g` to Release builds. Native x86-64 and AArch64 builds emit `.file` and
+  `.loc` line tables, and `--debug-info` additionally emits DWARF 4 sections for
+  ELF/Linux, Mach-O/macOS, and COFF/Windows with subprograms, named locals
+  (`DW_OP_fbreg` locations), and base/opaque struct types while disabling
+  native inlining and local register promotion for accurate scopes and values.
+  `rime debug [file|dir]` builds a debug binary and launches `gdb` or `lldb`
+  (or `--debugger <cmd>`/`RIME_DEBUGGER` with the program arguments after
+  `--`); `rime profile [file|dir]` builds with `--profile`, runs it, and reports
+  the generated `gmon.out` plus the kept profiling binary. `--profile` adds
+  `-pg`, and `--reproducible` normalizes source paths and native object names so
+  repeated builds across paths are byte-identical. `rime --version`/`rime version`
+  and `rime doctor` report version, default backend, detected tools, cache, and
+  registry configuration.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not
   AST-aware and does not re-wrap long lines.
