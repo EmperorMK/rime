@@ -132,8 +132,10 @@ Nothing here is claimed as implemented elsewhere.
   that file.
 - **Debug info:** the C99 backend emits `#line` directives mapping generated C
   back to `.rime`; Debug/Dev builds compile with `-g`, and `--debug-info` adds
-  `-g` to Release builds. The native backends emit assembly without DWARF
-  line tables. `rime --version`/`rime version` and `rime doctor` report
+  `-g` to Release builds. The native x86-64 and AArch64 backends emit `.file`
+  and `.loc` DWARF line-table directives for source-level addresses; native
+  variable/type debug info and debugger/profiler integration are not yet
+  implemented. `rime --version`/`rime version` and `rime doctor` report
   version, default backend, detected tools, cache, and registry configuration.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not

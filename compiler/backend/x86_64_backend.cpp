@@ -2955,10 +2955,11 @@ public:
               std::map<std::string, std::string>& str_labels,
               size_t& str_counter, size_t& local_label,
               const std::map<const MirStmt*, uint32_t>& spawn_ids,
+              const MirProgram& prog,
               NativeTargetOS target_os)
         : fn_(fn), sem_(sem), layouts_(layouts), text_(text),
           rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
-          local_label_(local_label), spawn_ids_(spawn_ids),
+          local_label_(local_label), spawn_ids_(spawn_ids), prog_(prog),
           target_os_(target_os) {}
 
     bool ok() const { return ok_; }
@@ -2972,6 +2973,8 @@ public:
         for (int attempt = 0;; ++attempt) {
             promo_conflict_local_ = -1;
             float_labels_.clear();
+            last_loc_line_ = 0;
+            last_loc_col_ = 0;
             const size_t text_mark = static_cast<size_t>(text_.tellp());
             const size_t rodata_mark = static_cast<size_t>(rodata_.tellp());
             const std::map<std::string, std::string> labels_mark = str_labels_;
@@ -2986,6 +2989,7 @@ public:
                 if (!bb.alive) continue;
                 text_ << bb_label(bb.id) << ":\n";
                 for (const MirStmt& st : bb.stmts) {
+                    emit_source_loc(st.span);
                     emit_stmt(st);
                     if (!ok_) return;
                 }
@@ -6031,6 +6035,17 @@ private:
         }
     }
 
+    void emit_source_loc(Span span) {
+        if (span.start >= 0x80000000u || prog_.line_starts.empty()) return;
+        const uint32_t line = prog_.line_of(span.start);
+        const uint32_t line_start = prog_.line_starts[line - 1];
+        const uint32_t col = span.start >= line_start ? span.start - line_start + 1 : 1;
+        if (line == last_loc_line_ && col == last_loc_col_) return;
+        last_loc_line_ = line;
+        last_loc_col_ = col;
+        text_ << "    .loc 1 " << line << " " << col << "\n";
+    }
+
     bool emit_print(const MirStmt& st) {
         const TypeKind k = kind(st.op.type_id);
         if (k == TypeKind::Str) {
@@ -6654,7 +6669,10 @@ private:
     size_t& str_counter_;
     size_t& local_label_;
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
+    const MirProgram& prog_;
     NativeTargetOS target_os_ = NativeTargetOS::Linux;
+    uint32_t last_loc_line_ = 0;
+    uint32_t last_loc_col_ = 0;
     std::vector<int> slot_;
     // Register promotion: hot 8-byte integer locals live in callee-saved
     // registers, saved in frame slots below all locals. The last two slots are
@@ -8795,6 +8813,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
             }
         }
     }
+    text << "    .file 1 " << asm_quoted_string(mir.source_path.empty() ? "main.rime" : mir.source_path) << "\n";
     text << "    .text\n";
     for (const auto& kv : spawn_ids) {
         std::string err;
@@ -8805,7 +8824,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         }
     }
     for (const MirFn& fn : work.functions) {
-        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids, target_os);
+        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids, work, target_os);
         e.emit();
         if (!e.ok()) {
             out.ok = false;

@@ -423,6 +423,16 @@ std::string rewrite_assembly_for_windows(const std::string& asm_text) {
 
 } // namespace
 
+std::string asm_quoted_string(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '\\' || c == '"') out += '\\';
+        out += c;
+    }
+    out += '"';
+    return out;
+}
+
 std::string rewrite_assembly_for_macho(const std::string& asm_text,
                                         bool is_aarch64) {
     if (is_aarch64) return rewrite_aarch64_macho(asm_text);

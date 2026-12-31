@@ -408,7 +408,9 @@ fi
 AARCH64_ASM="$TMP_P7/hello_aarch64.s"
 if "$RIME" --emit-asm tests/integration/hello.rime --arch aarch64 > "$AARCH64_ASM" 2>/dev/null \
    && grep -q 'stp x29, x30' "$AARCH64_ASM" \
-   && grep -q 'bl fwrite' "$AARCH64_ASM"; then
+   && grep -q 'bl fwrite' "$AARCH64_ASM" \
+   && grep -q '\.file 1 "tests/integration/hello.rime"' "$AARCH64_ASM" \
+   && grep -qE '^[[:space:]]*\.loc 1 2 ' "$AARCH64_ASM"; then
     pass "cli --emit-asm --arch aarch64"
 else
     fail "cli --emit-asm --arch aarch64"
@@ -945,10 +947,13 @@ fi
 echo "=== Native x86-64 backend checks ==="
 if "$RIME" --emit-asm tests/integration/hello.rime > "$TMP_P7/hello.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/hello.s" -o "$TMP_P7/hello_native" 2>/dev/null \
-   && [ "$("$TMP_P7/hello_native")" = "hello from rime" ]; then
-    pass "native hello (--emit-asm)"
+   && [ "$("$TMP_P7/hello_native")" = "hello from rime" ] \
+   && grep -q '\.file 1 "tests/integration/hello.rime"' "$TMP_P7/hello.s" \
+   && grep -qE '^[[:space:]]*\.loc 1 2 ' "$TMP_P7/hello.s" \
+   && readelf --debug-dump=decodedline "$TMP_P7/hello_native" 2>/dev/null | grep -q 'hello.rime'; then
+    pass "native hello (--emit-asm) with DWARF line table"
 else
-    fail "native hello (--emit-asm)"
+    fail "native hello (--emit-asm) with DWARF line table"
 fi
 if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" 2>/dev/null \

@@ -50,7 +50,7 @@ public:
     FnEmitter(const MirFn& fn, const SemanticInfo& sem, Layouts& layouts,
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
-              size_t& str_counter,
+              size_t& str_counter, const MirProgram& prog,
               NativeTargetOS target_os = NativeTargetOS::Linux);
 
     bool ok() const { return ok_; }
@@ -118,6 +118,9 @@ private:
     std::map<std::string, std::string>& str_labels_;
     size_t& str_counter_;
     NativeTargetOS target_os_;
+    const MirProgram& prog_;
+    uint32_t last_loc_line_ = 0;
+    uint32_t last_loc_col_ = 0;
 
     bool ok_ = true;
     std::string error_;

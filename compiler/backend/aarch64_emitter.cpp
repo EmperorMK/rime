@@ -198,9 +198,11 @@ Layout Layouts::compute(TypeId t) {
 FnEmitter::FnEmitter(const MirFn& fn, const SemanticInfo& sem, Layouts& layouts,
                        std::ostringstream& text, std::ostringstream& rodata,
                        std::map<std::string, std::string>& str_labels,
-                       size_t& str_counter, NativeTargetOS target_os)
+                       size_t& str_counter, const MirProgram& prog,
+                       NativeTargetOS target_os)
     : fn_(fn), sem_(sem), layouts_(layouts), text_(text), rodata_(rodata),
-      str_labels_(str_labels), str_counter_(str_counter), target_os_(target_os) {}
+      str_labels_(str_labels), str_counter_(str_counter), target_os_(target_os),
+      prog_(prog) {}
 
 bool FnEmitter::fail(const std::string& msg) {
     if (ok_) {
@@ -489,6 +491,17 @@ void FnEmitter::emit() {
         if (!bb.alive) continue;
         text_ << bb_label(bb.id) << ":\n";
         for (const MirStmt& st : bb.stmts) {
+            if (st.span.start < 0x80000000u && !prog_.line_starts.empty()) {
+                const uint32_t line = prog_.line_of(st.span.start);
+                const uint32_t line_start = prog_.line_starts[line - 1];
+                const uint32_t col = st.span.start >= line_start
+                                          ? st.span.start - line_start + 1 : 1;
+                if (line != last_loc_line_ || col != last_loc_col_) {
+                    last_loc_line_ = line;
+                    last_loc_col_ = col;
+                    text_ << "    .loc 1 " << line << " " << col << "\n";
+                }
+            }
             if (!emit_stmt(st)) return;
         }
         if (!emit_term(bb.term)) return;

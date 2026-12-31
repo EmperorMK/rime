@@ -27,11 +27,12 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
     size_t str_counter = 0;
     a64::Layouts layouts(sem);
 
+    text << "    .file 1 " << asm_quoted_string(mir.source_path.empty() ? "main.rime" : mir.source_path) << "\n";
     text << "    .text\n";
     for (const MirFn& fn : mir.functions) {
         if (fn.is_extern) continue;
         a64::FnEmitter emitter(fn, sem, layouts, text, rodata, str_labels,
-                                str_counter, target_os);
+                                str_counter, mir, target_os);
         emitter.emit();
         if (!emitter.ok()) {
             out.ok = false;
