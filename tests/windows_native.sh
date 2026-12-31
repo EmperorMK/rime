@@ -235,7 +235,7 @@ for t in "${CASES[@]}"; do
     set -e
     stop_server
 
-    if [ "$arc" -eq "$erc" ] && cmp -s "$TMP/$t.exp.out" "$TMP/$t.nat.out" \
+    if [ "$arc" -eq "$erc" ] && [ "$(cat "$TMP/$t.exp.out")" = "$(cat "$TMP/$t.nat.out")" ] \
        && ! grep -q "native backend declined" "$TMP/$t.nat.err"; then
         pass "native Windows parity: $t"
     else

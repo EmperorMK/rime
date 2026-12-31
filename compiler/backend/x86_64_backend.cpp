@@ -2675,7 +2675,7 @@ int spawn_arg_bytes(const SemanticInfo& sem, Layouts& layouts, const MirOperand&
 // `{ rime_task* task; args... }` with 8-byte aligned slots.
 bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
                              Layouts& layouts, const MirStmt& st, uint32_t sid,
-                             std::string& err) {
+                             NativeTargetOS target_os, std::string& err) {
     const FnSig& csig = sem.functions[st.spawn_fn_idx];
     const bool has_ret = csig.ret_type != sem.unit_type() && csig.ret_type != kInvalidId;
     TypeKind rk = TypeKind::Unit;
@@ -2704,6 +2704,15 @@ bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
     text << "    pushq %rbp\n";
     text << "    movq %rsp, %rbp\n";
     text << "    pushq %rbx\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    pushq %rsi\n";
+        text << "    pushq %rdi\n";
+        text << "    subq $160, %rsp\n";
+        for (int i = 6; i <= 15; ++i) {
+            text << "    movdqu %xmm" << i << ", " << ((i - 6) * 16) << "(%rsp)\n";
+        }
+        text << "    movq %rcx, %rdi\n";
+    }
     text << "    subq $8, %rsp\n";
     text << "    movq %rdi, %rbx\n";
     size_t gpr = ret_mem ? 1 : 0;
@@ -2834,6 +2843,14 @@ bool emit_spawn_trampoline(std::ostringstream& text, const SemanticInfo& sem,
     text << "    call free@PLT\n";
     text << "    xorl %eax, %eax\n";
     text << "    addq $8, %rsp\n";
+    if (target_os == NativeTargetOS::Windows) {
+        for (int i = 6; i <= 15; ++i) {
+            text << "    movdqu " << ((i - 6) * 16) << "(%rsp), %xmm" << i << "\n";
+        }
+        text << "    addq $160, %rsp\n";
+        text << "    popq %rdi\n";
+        text << "    popq %rsi\n";
+    }
     text << "    popq %rbx\n";
     text << "    popq %rbp\n";
     text << "    ret\n";
@@ -8781,7 +8798,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    .text\n";
     for (const auto& kv : spawn_ids) {
         std::string err;
-        if (!emit_spawn_trampoline(text, sem, layouts, *kv.first, kv.second, err)) {
+        if (!emit_spawn_trampoline(text, sem, layouts, *kv.first, kv.second, target_os, err)) {
             out.ok = false;
             out.error = err;
             return out;
