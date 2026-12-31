@@ -255,9 +255,9 @@ void print_usage() {
     std::cerr << "rime " << kRimeVersion << " (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
-              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
+              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--reproducible] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
               << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
-              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows] [--link <lib>]\n"
+              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--reproducible] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows] [--link <lib>]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
@@ -467,6 +467,7 @@ int main(int argc, char** argv) {
     rime::OptProfile profile = rime::OptProfile::Debug;
     bool profile_explicit = false;
     bool debug_info = false;
+    bool reproducible = false;
     bool show_stats = false;
     bool legacy_c99 = false;
     bool native_backend = false;
@@ -513,6 +514,8 @@ int main(int argc, char** argv) {
             profile_explicit = true;
         } else if (a == "--debug-info") {
             debug_info = true;
+        } else if (a == "--reproducible") {
+            reproducible = true;
         } else if (a == "--stats") {
             show_stats = true;
         } else if (a == "--legacy-c99") {
@@ -722,6 +725,7 @@ int main(int argc, char** argv) {
                             "|native=" + std::string(native_backend ? "1" : "0") +
                             "|arch=" + std::string(use_aarch64_native ? "aarch64" : "x86_64") +
                             "|dbg=" + std::string(debug_info ? "1" : "0") +
+                            "|repro=" + std::string(reproducible ? "1" : "0") +
                             "|v=" + kCacheKeyVersion + "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
         for (const auto& dep : manifest.dependencies) {
@@ -821,6 +825,9 @@ int main(int argc, char** argv) {
 
     // Phase 5: AST -> MIR -> Verify -> Optimize
     rime::MirProgram mir = rime::lower_to_mir(src, ast, sem);
+    if (reproducible) {
+        mir.source_path = fs::path(mir.source_path).filename().string();
+    }
     auto t5 = Clock::now();
 
     std::string mir_err;
@@ -954,6 +961,12 @@ int main(int argc, char** argv) {
     std::string opt_flag = "-O0 -g";
     if (profile == rime::OptProfile::Dev) opt_flag = "-O1 -g";
     else if (profile == rime::OptProfile::Release) opt_flag = debug_info ? "-O3 -g" : "-O3";
+    std::string repro_flag;
+    if (reproducible) {
+        std::error_code rec;
+        fs::path cwd = fs::current_path(rec);
+        if (!rec) repro_flag = " -fdebug-prefix-map=" + shell_quote(cwd.string()) + "=. ";
+    }
 
     std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
     std::string tls_include_flag;
@@ -987,7 +1000,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     if (library_static) {
         fs::path obj_path = work_dir / "out.o";
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + repro_flag + tls_include_flag +
                              " -fPIC -c " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(obj_path.string());
         rc = std::system(cc_cmd.c_str());
@@ -998,7 +1011,7 @@ int main(int argc, char** argv) {
         }
         fs::remove(obj_path);
     } else if (library_shared) {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + repro_flag + tls_include_flag +
                              " -fPIC -shared " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
@@ -1025,7 +1038,7 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
-            std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
+            std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + repro_flag + tls_include_flag +
                                   " -c " + shell_quote(unit_c.string()) + " -o " +
                                   shell_quote(obj_path.string());
             rc = std::system(cc_cmd.c_str());
@@ -1052,12 +1065,29 @@ int main(int argc, char** argv) {
             std::cerr << "cache: functions " << hits << " hit, " << misses << " miss\n";
         }
     } else if (gen_native) {
-        // The native backend already emitted x86-64 assembly; only assemble and link.
-        std::string cc_cmd = shell_quote(cc) + " " + (debug_info ? "-g " : "") + shell_quote(c_path.string()) + " -o " +
-                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
-        rc = std::system(cc_cmd.c_str());
+        // The native backend already emitted assembly; assemble and link.
+        if (reproducible) {
+            fs::path obj_path = work_dir / "out.o";
+            std::string asm_cmd = shell_quote(cc) + " " + repro_flag + (debug_info ? "-g " : "") +
+                                   "-c " + shell_quote(c_path.string()) + " -o " +
+                                   shell_quote(obj_path.string());
+            rc = std::system(asm_cmd.c_str());
+            if (rc == 0) {
+                std::string link_cmd = shell_quote(cc) + " " + repro_flag +
+                                        (debug_info ? "-g " : "") + "-o " +
+                                        shell_quote(bin_path.string()) + " " +
+                                        shell_quote(obj_path.string()) + pthread_flag + link_flags;
+                rc = std::system(link_cmd.c_str());
+            }
+            std::error_code oec;
+            fs::remove(obj_path, oec);
+        } else {
+            std::string cc_cmd = shell_quote(cc) + " " + repro_flag + (debug_info ? "-g " : "") + shell_quote(c_path.string()) + " -o " +
+                                  shell_quote(bin_path.string()) + pthread_flag + link_flags;
+            rc = std::system(cc_cmd.c_str());
+        }
     } else {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag + " " +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + repro_flag + tls_include_flag + " " +
                              shell_quote(c_path.string()) + " -o " + shell_quote(bin_path.string()) +
                              pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
