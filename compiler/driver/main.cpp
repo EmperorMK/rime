@@ -592,6 +592,10 @@ int main(int argc, char** argv) {
         profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
         native_backend = true;
     }
+    if (native_backend && native_arch.empty() &&
+        !kNativeX86_64Supported && kNativeAArch64Supported) {
+        use_aarch64_native = true;
+    }
 
     std::string text;
     if (!read_file(input_path, text)) {
