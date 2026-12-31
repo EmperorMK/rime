@@ -6,7 +6,7 @@
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus direct native x86-64 and AArch64 backends) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,323,008 bytes, zero warnings; **316/316 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--os linux|macos|windows`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,347,264 bytes, zero warnings; **317/317 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--os linux|macos|windows`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
 >
 > **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums on [`releases`](https://github.com/EmperorMK/rime/releases).
 
@@ -97,7 +97,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
 - Fresh 9-run interleaved Rime vs `gcc -O3` C harness (2026-12-29, outputs match on all five): the C99 path tracks C on the larger workloads (`fib` 0.94x, `primes` 1.13x, `collatz` 1.01x, `mandelbrot` 1.00x) and is 0.59x on the sub-2 ms `match_eval`; the native x86-64 backend is faster on `collatz` (0.89x), `match_eval` (0.83x) and `primes` (0.95x), near parity on `fib` (1.04x), and slower on `mandelbrot` (1.51x).
 - **Current limits (`rime 0.1.0-stable`):** package manager supports path dependencies and local/static HTTP(S) registries with semver constraints and a checksummed `rime.lock` (no hosted registry or publishing), a flat module namespace, native x86-64 and AArch64 backends with complete 56/56 integration coverage on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
-- **Tests:** `make test` reports 316 passed, 0 failed in this container without `clang`; optional clang strict-C checks are skipped when `clang` is absent.
+- **Tests:** `make test` reports 317 passed, 0 failed in this container without `clang`; optional clang strict-C checks are skipped when `clang` is absent.
 
 ## Key Documents
 - **Core specs:** [`LANGUAGE_SPEC.md`](./LANGUAGE_SPEC.md), [`TYPE_SYSTEM.md`](./TYPE_SYSTEM.md), [`MEMORY_MODEL.md`](./MEMORY_MODEL.md), [`CONCURRENCY_MODEL.md`](./CONCURRENCY_MODEL.md)

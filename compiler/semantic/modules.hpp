@@ -3,6 +3,7 @@
 #include "compiler/ast/ast.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,10 +29,13 @@ std::string resolve_module_file(const std::string& from_file, std::string_view m
 // AstArena whose Program contains the exported (`pub`) items of the imported modules
 // followed by the main file's items (UseDecl nodes are removed).
 // `module_files`, when given, receives the resolved paths of all loaded modules.
+// `virtual_files`, when given, maps canonical paths to in-memory source text and
+// takes precedence over disk (used by the language server for unsaved documents).
 // On failure returns false; diagnostics for the main file are in `diags` and
 // diagnostics for module files are printed to stderr.
 bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
                    Diagnostics& diags, std::vector<std::string>* module_files = nullptr,
-                   const std::vector<ModuleDependency>& dependencies = {});
+                   const std::vector<ModuleDependency>& dependencies = {},
+                   const std::map<std::string, std::string>* virtual_files = nullptr);
 
 } // namespace rime

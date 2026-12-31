@@ -125,11 +125,13 @@ Nothing here is claimed as implemented elsewhere.
 ## Tooling
 
 - **LSP** covers diagnostics, document symbols, hover, definition, completion,
-  references, prepareRename, and rename; it has no semantic tokens, and it
-  analyzes one in-memory file without resolving `use` imports. Completion
-  offers keywords, built-in types, document declarations, and member-method
-  names; references and rename are lexical matches of identifier tokens within
-  that file.
+  references, prepareRename, and rename, including across local `use` imports:
+  diagnostics load imported modules, definition/hover/completion include
+  declarations from imported files, and references/rename operate across the
+  current file's import graph plus open reverse importers. It has no semantic
+  tokens, and references/rename are still lexical identifier-match based rather
+  than scope-aware. Completion offers keywords, built-in types, document and
+  imported declarations, and member-method names.
 - **Debug info:** the C99 backend emits `#line` directives mapping generated C
   back to `.rime`; Debug/Dev builds compile with `-g`, and `--debug-info` adds
   `-g` to Release builds. The native x86-64 and AArch64 backends emit `.file`

@@ -191,9 +191,21 @@ std::string resolve_module_file(const std::string& from_file, std::string_view m
 
 bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
                    Diagnostics& diags, std::vector<std::string>* module_files,
-                   const std::vector<ModuleDependency>& dependencies) {
+                   const std::vector<ModuleDependency>& dependencies,
+                   const std::map<std::string, std::string>* virtual_files) {
+    auto read_source = [&](const std::string& file_path, std::string& out) -> bool {
+        if (virtual_files) {
+            const std::string canon = canonical_path(file_path);
+            auto it = virtual_files->find(canon);
+            if (it != virtual_files->end()) {
+                out = it->second;
+                return true;
+            }
+        }
+        return read_all(file_path, out);
+    };
     std::string main_text;
-    if (!read_all(path, main_text)) {
+    if (!read_source(path, main_text)) {
         diags.error("E0600", "could not open '" + path + "'", {0, 0});
         return false;
     }
@@ -234,7 +246,7 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
                 }
                 if (by_path.count(found)) continue;
                 std::string mtext;
-                if (!read_all(found, mtext)) continue;
+                if (!read_source(found, mtext)) continue;
                 ModuleEntry e;
                 e.name = us.path;
                 e.path = found;

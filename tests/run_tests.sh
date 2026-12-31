@@ -870,6 +870,66 @@ else
     fail "tooling lsp (stdio JSON-RPC 2.0)"
 fi
 
+if python3 - "$RIME" "$TMP_P7" <<'PY'
+import json, os, subprocess, sys
+rime, tmp = sys.argv[1], sys.argv[2]
+root = os.path.join(tmp, "lsp_cross")
+os.makedirs(root, exist_ok=True)
+app = os.path.join(root, "app.rime")
+helper = os.path.join(root, "helper.rime")
+with open(helper, "w") as f:
+    f.write('pub fn greet() -> str {\n    return "hi"\n}\n')
+with open(app, "w") as f:
+    f.write('use helper\n\npub fn main() -> i32 {\n    println(greet())\n    return 0\n}\n')
+app_uri = "file://" + app
+helper_uri = "file://" + helper
+def frame(obj):
+    b = json.dumps(obj).encode("utf-8")
+    return f"Content-Length: {len(b)}\r\n\r\n".encode("ascii") + b
+msgs_in = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "rime", "version": 1, "text": open(app).read()}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_uri, "languageId": "rime", "version": 1, "text": open(helper).read()}}},
+    {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 3, "character": 12}}},
+    {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 3, "character": 12}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 3, "character": 12}, "context": {"includeDeclaration": True}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 3, "character": 12}, "newName": "salute"}},
+    {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": helper_uri}, "position": {"line": 0, "character": 7}, "newName": "salute"}},
+    {"jsonrpc": "2.0", "id": 7, "method": "textDocument/hover", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 3, "character": 12}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+    {"jsonrpc": "2.0", "method": "exit", "params": None},
+]
+p = subprocess.run([rime, "lsp"], input=b"".join(frame(m) for m in msgs_in), capture_output=True)
+assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+raw, i, msgs = p.stdout, 0, []
+while i < len(raw):
+    end = raw.index(b"\r\n\r\n", i)
+    hdr = raw[i:end].decode("ascii")
+    ln = int([l.split(":", 1)[1].strip() for l in hdr.split("\r\n") if l.lower().startswith("content-length")][0])
+    msgs.append(json.loads(raw[end+4:end+4+ln]))
+    i = end + 4 + ln
+diags = [m for m in msgs if m.get("method") == "textDocument/publishDiagnostics"]
+assert any(d["params"]["uri"] == app_uri and d["params"]["diagnostics"] == [] for d in diags)
+defn = next(m for m in msgs if m.get("id") == 2)["result"]
+assert defn["uri"] == helper_uri and defn["range"]["start"]["line"] == 0
+comp = next(m for m in msgs if m.get("id") == 3)["result"]
+assert any(x.get("label") == "greet" for x in comp)
+refs = next(m for m in msgs if m.get("id") == 4)["result"]
+assert {r["uri"] for r in refs} == {app_uri, helper_uri}
+ren5 = next(m for m in msgs if m.get("id") == 5)["result"]["changes"]
+assert set(ren5.keys()) == {app_uri, helper_uri}
+assert len(ren5[app_uri]) == 1 and len(ren5[helper_uri]) == 1
+ren6 = next(m for m in msgs if m.get("id") == 6)["result"]["changes"]
+assert set(ren6.keys()) == {app_uri, helper_uri}
+hover = next(m for m in msgs if m.get("id") == 7)["result"]
+assert "greet" in hover["contents"]["value"]
+PY
+then
+    pass "tooling lsp cross-file imports (diagnostics/definition/completion/references/rename/hover)"
+else
+    fail "tooling lsp cross-file imports (diagnostics/definition/completion/references/rename/hover)"
+fi
+
 echo "=== Examples (build/rime) ==="
 run_integration "example cli_parser"       examples/cli_parser.rime       $'build linux\nbuild other\ntest parser\nerror: missing target\nerror: unknown --target\nerror: unknown command\nhelp\n4' "$RIME"
 run_integration "example arena_ast"        examples/arena_ast.rime        $'10\n7\n9\ntrue' "$RIME"

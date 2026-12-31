@@ -784,6 +784,53 @@ bool is_ident_name(const std::string& s) {
     return true;
 }
 
+struct LspDocument {
+    std::string uri;
+    std::string path;
+    std::string text;
+};
+
+std::string canonical_lsp_path(const std::string& path) {
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(fs::path(path), ec);
+    if (!ec) return canon.string();
+    fs::path abs = fs::absolute(fs::path(path), ec);
+    return ec ? path : abs.string();
+}
+
+std::string path_to_file_uri(const std::string& path) {
+    return "file://" + path;
+}
+
+std::vector<std::string> scan_use_module_paths(const std::string& text) {
+    std::vector<std::string> out;
+    SourceFile sf("<lsp>", text);
+    Diagnostics diags;
+    Lexer lexer(sf, diags);
+    auto tokens = lexer.tokenize();
+    int depth = 0;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].kind == TokenKind::LBrace) { ++depth; continue; }
+        if (tokens[i].kind == TokenKind::RBrace) { if (depth > 0) --depth; continue; }
+        if (tokens[i].kind != TokenKind::KwUse || depth != 0) continue;
+        size_t j = i + 1;
+        if (j >= tokens.size() || tokens[j].kind != TokenKind::Ident) continue;
+        std::string path(sf.slice(tokens[j].span));
+        ++j;
+        while (j < tokens.size() && tokens[j].kind == TokenKind::Dot) {
+            ++j;
+            if (j >= tokens.size()) break;
+            if (tokens[j].kind == TokenKind::LBrace) break;
+            if (tokens[j].kind != TokenKind::Ident) break;
+            path += ".";
+            path += sf.slice(tokens[j].span);
+            ++j;
+        }
+        out.push_back(path);
+    }
+    return out;
+}
+
 } // namespace
 
 // ---------- Public APIs ----------
@@ -2051,6 +2098,74 @@ int cmd_test(const std::string& target, const std::string& rime_exe) {
 int cmd_lsp() {
     std::unordered_map<std::string, std::string> docs;
 
+    auto load_document_text = [&](const std::string& path, std::string& out) -> bool {
+        const std::string canon = canonical_lsp_path(path);
+        for (const auto& kv : docs) {
+            if (canonical_lsp_path(uri_to_path(kv.first)) == canon) {
+                out = kv.second;
+                return true;
+            }
+        }
+        return read_file_str(path, out);
+    };
+    auto uri_for_path = [&](const std::string& path) -> std::string {
+        const std::string canon = canonical_lsp_path(path);
+        for (const auto& kv : docs) {
+            if (canonical_lsp_path(uri_to_path(kv.first)) == canon) return kv.first;
+        }
+        return path_to_file_uri(canon);
+    };
+    auto forward_docs = [&](const std::string& start_path) {
+        std::vector<LspDocument> out;
+        std::set<std::string> seen;
+        const std::string start_canon = canonical_lsp_path(start_path);
+        std::string start_text;
+        if (!load_document_text(start_canon, start_text)) return out;
+        seen.insert(start_canon);
+        out.push_back({uri_for_path(start_canon), start_canon, start_text});
+        std::vector<std::string> queue{start_canon};
+        while (!queue.empty()) {
+            const std::string cur = queue.back();
+            queue.pop_back();
+            std::string cur_text;
+            if (!load_document_text(cur, cur_text)) continue;
+            for (const std::string& mod : scan_use_module_paths(cur_text)) {
+                const std::string found = resolve_module_file(cur, mod);
+                if (found.empty()) continue;
+                const std::string canon = canonical_lsp_path(found);
+                if (!seen.insert(canon).second) continue;
+                std::string text;
+                if (!load_document_text(canon, text)) continue;
+                out.push_back({uri_for_path(canon), canon, text});
+                queue.push_back(canon);
+            }
+        }
+        return out;
+    };
+    auto related_docs = [&](const std::string& uri) {
+        std::vector<LspDocument> out;
+        const std::string start = canonical_lsp_path(uri_to_path(uri));
+        std::string start_text;
+        if (!load_document_text(start, start_text)) return out;
+        out = forward_docs(start);
+        std::set<std::string> seen;
+        for (const auto& d : out) seen.insert(d.path);
+        for (const auto& kv : docs) {
+            const std::string p = canonical_lsp_path(uri_to_path(kv.first));
+            if (seen.count(p)) continue;
+            std::vector<LspDocument> fwd = forward_docs(p);
+            bool imports_start = false;
+            for (const auto& d : fwd) {
+                if (d.path == start) { imports_start = true; break; }
+            }
+            if (!imports_start) continue;
+            for (const auto& d : fwd) {
+                if (seen.insert(d.path).second) out.push_back(d);
+            }
+        }
+        return out;
+    };
+
     auto collect_reference_spans = [](const SourceFile& src, const std::string& word,
                                        bool include_declaration) {
         std::vector<Span> spans;
@@ -2086,13 +2201,16 @@ int cmd_lsp() {
     };
 
     auto publish_diags = [&](const std::string& uri, const std::string& text) {
-        SourceFile src(uri_to_path(uri), text);
+        const std::string path = uri_to_path(uri);
+        std::map<std::string, std::string> vfiles;
+        for (const auto& kv : docs) {
+            vfiles[canonical_lsp_path(uri_to_path(kv.first))] = kv.second;
+        }
+        vfiles[canonical_lsp_path(path)] = text;
+        SourceFile src;
+        AstArena ast;
         Diagnostics diags;
-        Lexer lexer(src, diags);
-        auto tokens = lexer.tokenize();
-        Parser parser(src, tokens, diags);
-        AstArena ast = parser.parse();
-        if (!diags.has_errors()) {
+        if (load_program(path, src, ast, diags, nullptr, {}, &vfiles) && !diags.has_errors()) {
             Resolver resolver(src, ast, diags);
             SemanticInfo sem = resolver.analyze();
             if (!diags.has_errors()) {
@@ -2235,6 +2353,42 @@ int cmd_lsp() {
                 }
             }
             if (info.empty()) {
+                auto dit = docs.find(uri);
+                if (dit != docs.end()) {
+                    SourceFile src(uri_to_path(uri), dit->second);
+                    std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
+                                                   static_cast<uint32_t>(std::max<int64_t>(0, ch)));
+                    const std::string current = canonical_lsp_path(src.path);
+                    if (!word.empty()) {
+                        for (const auto& rd : related_docs(uri)) {
+                            if (rd.path == current) continue;
+                            SourceFile rsrc(rd.path, rd.text);
+                            Diagnostics rdiags;
+                            Lexer rlexer(rsrc, rdiags);
+                            auto rtoks = rlexer.tokenize();
+                            Parser rparser(rsrc, rtoks, rdiags);
+                            AstArena rast = rparser.parse();
+                            if (rdiags.has_errors()) continue;
+                            Resolver rresolver(rsrc, rast, rdiags);
+                            SemanticInfo rsem = rresolver.analyze();
+                            if (rdiags.has_errors()) continue;
+                            auto fit = rsem.fn_by_name.find(word);
+                            if (fit != rsem.fn_by_name.end()) {
+                                const auto& sig = rsem.functions[fit->second];
+                                info = "fn " + sig.name + "(...) -> " + rsem.type_name(sig.ret_type) +
+                                       " [effects: " + effects_str(sig.effects) + "]";
+                                break;
+                            }
+                            auto tit = rsem.type_by_name.find(word);
+                            if (tit != rsem.type_by_name.end()) {
+                                info = "type " + rsem.type_name(tit->second);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (info.empty()) {
                 lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) + ",\"result\":null}");
             } else {
                 lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
@@ -2256,25 +2410,24 @@ int cmd_lsp() {
                 SourceFile src(uri_to_path(uri), dit->second);
                 std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
                                                static_cast<uint32_t>(std::max<int64_t>(0, ch)));
-                Diagnostics diags;
-                Lexer lexer(src, diags);
-                auto toks = lexer.tokenize();
-                Parser parser(src, toks, diags);
-                AstArena ast = parser.parse();
-                if (ast.root != kInvalidId && !word.empty()) {
-                    const auto& root = ast.nodes[ast.root];
-                    for (uint32_t i = 0; i < root.list_len; ++i) {
-                        const auto& n = ast.nodes[ast.node_ids[root.list_start + i]];
-                        if (src.slice(n.name) == word) {
-                            LineCol a = src.locate(n.name.start);
-                            LineCol b = src.locate(n.name.end);
-                            std::ostringstream ls;
-                            ls << "{\"uri\":\"" << json_escape(uri)
-                               << "\",\"range\":{\"start\":{\"line\":" << (a.line - 1) << ",\"character\":" << (a.col - 1)
-                               << "},\"end\":{\"line\":" << (b.line - 1) << ",\"character\":" << (b.col - 1) << "}}}";
-                            loc = ls.str();
-                            break;
+                if (!word.empty()) {
+                    for (const auto& rd : related_docs(uri)) {
+                        SourceFile rsrc(rd.path, rd.text);
+                        Diagnostics diags;
+                        Lexer lexer(rsrc, diags);
+                        auto toks = lexer.tokenize();
+                        Parser parser(rsrc, toks, diags);
+                        AstArena ast = parser.parse();
+                        if (ast.root == kInvalidId) continue;
+                        const auto& root = ast.nodes[ast.root];
+                        for (uint32_t i = 0; i < root.list_len; ++i) {
+                            const auto& n = ast.nodes[ast.node_ids[root.list_start + i]];
+                            if (rsrc.slice(n.name) == word) {
+                                loc = lsp_location_json(rd.uri, rsrc, n.name.start, n.name.end);
+                                break;
+                            }
                         }
+                        if (loc != "null") break;
                     }
                 }
             }
@@ -2343,6 +2496,29 @@ int cmd_lsp() {
                             else if (n.kind == NodeKind::TraitDecl) add_item(name, 8);
                         }
                     }
+                    const std::string current = canonical_lsp_path(src.path);
+                    for (const auto& rd : related_docs(uri)) {
+                        if (rd.path == current) continue;
+                        SourceFile rsrc(rd.path, rd.text);
+                        Diagnostics rdiags;
+                        Lexer rlexer(rsrc, rdiags);
+                        auto rtoks = rlexer.tokenize();
+                        Parser rparser(rsrc, rtoks, rdiags);
+                        AstArena rast = rparser.parse();
+                        if (rast.root == kInvalidId) continue;
+                        const auto& rroot = rast.nodes[rast.root];
+                        for (uint32_t i = 0; i < rroot.list_len; ++i) {
+                            const auto& n = rast.nodes[rast.node_ids[rroot.list_start + i]];
+                            if (!n.is_pub()) continue;
+                            std::string name(rsrc.slice(n.name));
+                            if (name.empty()) continue;
+                            if (n.kind == NodeKind::FnDecl) add_item(name, 3);
+                            else if (n.kind == NodeKind::StructDecl) add_item(name, 22);
+                            else if (n.kind == NodeKind::EnumDecl) add_item(name, 13);
+                            else if (n.kind == NodeKind::ConstDecl) add_item(name, 21);
+                            else if (n.kind == NodeKind::TraitDecl) add_item(name, 8);
+                        }
+                    }
                 }
             }
             lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
@@ -2372,14 +2548,17 @@ int cmd_lsp() {
                 std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
                                                static_cast<uint32_t>(std::max<int64_t>(0, ch)));
                 if (!word.empty()) {
-                    auto spans = collect_reference_spans(src, word, include_declaration);
                     std::ostringstream oss;
                     oss << "[";
                     bool first = true;
-                    for (const auto& sp : spans) {
-                        if (!first) oss << ",";
-                        first = false;
-                        oss << lsp_location_json(uri, src, sp.start, sp.end);
+                    for (const auto& rd : related_docs(uri)) {
+                        SourceFile rsrc(rd.path, rd.text);
+                        auto spans = collect_reference_spans(rsrc, word, include_declaration);
+                        for (const auto& sp : spans) {
+                            if (!first) oss << ",";
+                            first = false;
+                            oss << lsp_location_json(rd.uri, rsrc, sp.start, sp.end);
+                        }
                     }
                     oss << "]";
                     result = oss.str();
@@ -2442,20 +2621,27 @@ int cmd_lsp() {
                 std::string word = word_at_pos(src, static_cast<uint32_t>(std::max<int64_t>(0, line)),
                                                static_cast<uint32_t>(std::max<int64_t>(0, ch)));
                 if (!word.empty()) {
-                    auto spans = collect_reference_spans(src, word, true);
-                    if (!spans.empty()) {
-                        std::ostringstream oss;
-                        oss << "{\"changes\":{\"" << json_escape(uri) << "\":[";
+                    std::ostringstream oss;
+                    oss << "{\"changes\":{";
+                    bool first_file = true;
+                    for (const auto& rd : related_docs(uri)) {
+                        SourceFile rsrc(rd.path, rd.text);
+                        auto spans = collect_reference_spans(rsrc, word, true);
+                        if (spans.empty()) continue;
+                        if (!first_file) oss << ",";
+                        first_file = false;
+                        oss << "\"" << json_escape(rd.uri) << "\":[";
                         bool first = true;
                         for (const auto& sp : spans) {
                             if (!first) oss << ",";
                             first = false;
-                            oss << "{\"range\":" << lsp_range_json(src, sp.start, sp.end)
+                            oss << "{\"range\":" << lsp_range_json(rsrc, sp.start, sp.end)
                                 << ",\"newText\":\"" << json_escape(new_name) << "\"}";
                         }
-                        oss << "]}}";
-                        result = oss.str();
+                        oss << "]";
                     }
+                    oss << "}}";
+                    if (!first_file) result = oss.str();
                 }
             }
             lsp_send("{\"jsonrpc\":\"2.0\",\"id\":" + (id.empty() ? "null" : id) +
