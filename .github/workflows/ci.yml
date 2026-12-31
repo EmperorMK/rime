@@ -28,6 +28,8 @@ jobs:
         run: bash tests/c99_platform.sh ./build/rime
       - name: Cross-target Mach-O assembly checks
         run: bash tests/macho_cross.sh ./build/rime
+      - name: Cross-target Windows COFF assembly checks
+        run: bash tests/windows_cross.sh ./build/rime
 
   c99-platforms:
     name: C99 (${{ matrix.name }})
@@ -103,6 +105,23 @@ jobs:
         run: make -j2
       - name: Native macOS backend checks
         run: bash tests/macos_native.sh ./build/rime
+
+  native-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSYS2 (Windows)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: bash make gcc python3
+      - name: Build compiler (Windows)
+        shell: msys2 {0}
+        run: make -j2
+      - name: Native Windows backend checks
+        shell: msys2 {0}
+        run: bash tests/windows_native.sh ./build/rime
 
   release-build:
     if: startsWith(github.ref, 'refs/tags/')

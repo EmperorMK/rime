@@ -17,6 +17,7 @@ namespace rime {
 namespace {
 
 constexpr const char* kArgRegs64[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+constexpr const char* kWinArgRegs64[] = {"%rcx", "%rdx", "%r8", "%r9"};
 constexpr const char* kArgRegs32[] = {"%edi", "%esi", "%edx", "%ecx", "%r8d", "%r9d"};
 
 bool is_integer(TypeKind k) {
@@ -2936,10 +2937,12 @@ public:
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
               size_t& str_counter, size_t& local_label,
-              const std::map<const MirStmt*, uint32_t>& spawn_ids)
+              const std::map<const MirStmt*, uint32_t>& spawn_ids,
+              NativeTargetOS target_os)
         : fn_(fn), sem_(sem), layouts_(layouts), text_(text),
           rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
-          local_label_(local_label), spawn_ids_(spawn_ids) {}
+          local_label_(local_label), spawn_ids_(spawn_ids),
+          target_os_(target_os) {}
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -6213,6 +6216,111 @@ private:
                 int regs_used = sret ? 1 : 0;
                 int xregs_used = 0;
                 int scratch_slots = 0;
+                const bool win_ext = sig.is_extern && target_os_ == NativeTargetOS::Windows;
+                if (win_ext) {
+                    int win_slot_used = sret ? 1 : 0;
+                    auto stage_gp = [&](int off, bool direct) {
+                        if (win_slot_used < 4) {
+                            staged.push_back({off, win_slot_used, 0, direct});
+                            ++win_slot_used;
+                        } else {
+                            stack_items.push_back({8, 0, off, 0});
+                        }
+                    };
+                    auto copy_agg_to_scratch = [&](const MirOperand& arg, int size, int off) -> bool {
+                        const int slots = (size + 7) / 8;
+                        for (int i = 0; i < slots; ++i)
+                            text_ << "    movq $0, " << mem(off + i * 8) << "\n";
+                        if (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) {
+                            if (arg.place.proj.empty()) {
+                                const int src = slot_[arg.place.local];
+                                for (int i = 0; i + 8 <= size; i += 8) {
+                                    text_ << "    movq " << mem(src + i) << ", %rax\n";
+                                    text_ << "    movq %rax, " << mem(off + i) << "\n";
+                                }
+                                for (int i = (size / 8) * 8; i < size; ++i) {
+                                    text_ << "    movb " << mem(src + i) << ", %al\n";
+                                    text_ << "    movb %al, " << mem(off + i) << "\n";
+                                }
+                            } else {
+                                if (!emit_addr_of_reg(arg.place, "%r11")) return false;
+                                for (int i = 0; i + 8 <= size; i += 8) {
+                                    text_ << "    movq " << i << "(%r11), %rax\n";
+                                    text_ << "    movq %rax, " << mem(off + i) << "\n";
+                                }
+                                for (int i = (size / 8) * 8; i < size; ++i) {
+                                    text_ << "    movb " << i << "(%r11), %al\n";
+                                    text_ << "    movb %al, " << mem(off + i) << "\n";
+                                }
+                            }
+                        } else if (arg.kind == MirOperandKind::Const &&
+                                   arg.constant.kind == MirConstKind::EnumUnitTag) {
+                            const MirConst& c = arg.constant;
+                            const int64_t tag = sem_.enums[c.enum_idx].variants[c.variant_idx].tag;
+                            text_ << "    movl $" << tag << ", " << mem(off) << "\n";
+                        } else if (arg.kind == MirOperandKind::Const &&
+                                   arg.constant.kind == MirConstKind::OptionNone) {
+                            // Already zero-initialized above.
+                        } else {
+                            return false;
+                        }
+                        return true;
+                    };
+                    for (const MirOperand& arg : t.args) {
+                        TypeKind ak = kind(arg.type_id);
+                        if (arg.kind == MirOperandKind::AddrOf) {
+                            if (!emit_addr_of(arg.place)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    movq %rax, " << mem(off) << "\n";
+                            stage_gp(off, false);
+                        } else if (is_float(ak)) {
+                            if (!eval_operand(arg)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    mov" << (ak == TypeKind::F32 ? "ss" : "sd")
+                                  << " %xmm0, " << mem(off) << "\n";
+                            if (win_slot_used < 4) {
+                                staged.push_back({off, win_slot_used,
+                                                   ak == TypeKind::F32 ? 2 : 3, false});
+                                ++win_slot_used;
+                            } else {
+                                stack_items.push_back({8, 0, off, 0});
+                            }
+                        } else if (ak == TypeKind::Str) {
+                            if (!eval_operand(arg)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    movq %rax, " << mem(off) << "\n";
+                            stage_gp(off, false);
+                        } else if (is_aggregate_kind(ak)) {
+                            int size = static_cast<int>(layouts_.of(arg.type_id).size);
+                            if (size < 1) size = 1;
+                            int off = scratch_ + scratch_slots * 8;
+                            scratch_slots += (size + 7) / 8;
+                            if (!copy_agg_to_scratch(arg, size, off))
+                                return fail("native backend: unsupported aggregate call argument");
+                            if (size <= 8) {
+                                stage_gp(off, false);
+                            } else if (win_slot_used < 4) {
+                                staged.push_back({off, win_slot_used, 5, false});
+                                ++win_slot_used;
+                            } else {
+                                int poff = scratch_ + scratch_slots * 8;
+                                ++scratch_slots;
+                                text_ << "    leaq " << mem(off) << ", %rax\n";
+                                text_ << "    movq %rax, " << mem(poff) << "\n";
+                                stack_items.push_back({8, 0, poff, 0});
+                            }
+                        } else {
+                            if (!eval_operand(arg)) return false;
+                            int off = scratch_ + scratch_slots * 8;
+                            ++scratch_slots;
+                            text_ << "    movq %rax, " << mem(off) << "\n";
+                            stage_gp(off, false);
+                        }
+                    }
+                } else
                 for (const MirOperand& arg : t.args) {
                     TypeKind ak = kind(arg.type_id);
                     if (arg.kind == MirOperandKind::AddrOf) {
@@ -6374,14 +6482,15 @@ private:
                     }
                 }
                 // Stack arguments (including MEMORY-class aggregates) are laid
-                // out in order starting at 0(%rsp), which is 16(%rbp) in the
-                // callee. Keep rsp 16-byte aligned at the call.
+                // out in order starting at 0(%rsp) on System V, or after the
+                // 32-byte shadow space on Windows x64. Keep rsp 16-byte aligned.
                 int total_bytes = 0;
                 for (const StackItem& it : stack_items) total_bytes += it.size;
-                const int pad = (16 - (total_bytes % 16)) % 16;
-                if (total_bytes > 0) {
-                    text_ << "    subq $" << (total_bytes + pad) << ", %rsp\n";
-                    int cursor = 0;
+                const int alloc_bytes = win_ext ? 32 + total_bytes : total_bytes;
+                const int pad = (16 - (alloc_bytes % 16)) % 16;
+                if (alloc_bytes + pad > 0) {
+                    text_ << "    subq $" << (alloc_bytes + pad) << ", %rsp\n";
+                    int cursor = win_ext ? 32 : 0;
                     for (const StackItem& it : stack_items) {
                         if (it.kind == 0) {
                             text_ << "    movq " << mem(it.src) << ", %rax\n";
@@ -6410,7 +6519,9 @@ private:
                     if (a.kind == 0 || a.kind == 1) {
                         text_ << "    movq "
                               << (a.direct ? mem_at(a.off, false) : mem(a.off))
-                              << ", " << kArgRegs64[a.reg] << "\n";
+                              << ", " << (win_ext ? kWinArgRegs64[a.reg] : kArgRegs64[a.reg]) << "\n";
+                    } else if (a.kind == 5) {
+                        text_ << "    leaq " << mem(a.off) << ", " << kWinArgRegs64[a.reg] << "\n";
                     } else if (a.kind == 4) {
                         text_ << "    movsd "
                               << (a.direct ? mem_at(a.off, false) : mem(a.off))
@@ -6421,10 +6532,13 @@ private:
                               << ", %xmm" << a.reg << "\n";
                     }
                 }
-                if (sret) text_ << "    leaq " << mem(slot_[t.call_dest.local]) << ", %rdi\n";
+                if (sret) text_ << "    leaq " << mem(slot_[t.call_dest.local]) << ", "
+                                << (win_ext ? "%rcx" : "%rdi") << "\n";
                 if (sig.is_extern) text_ << "    movl $" << xregs_used << ", %eax\n";
-                text_ << "    call " << sig.c_name << (sig.is_extern ? "@PLT" : "") << "\n";
-                if (total_bytes > 0) text_ << "    addq $" << (total_bytes + pad) << ", %rsp\n";
+                text_ << "    call " << sig.c_name
+                      << ((sig.is_extern && !win_ext) ? "@PLT" : "") << "\n";
+                if (alloc_bytes + pad > 0)
+                    text_ << "    addq $" << (alloc_bytes + pad) << ", %rsp\n";
                 if (t.has_call_dest) {
                     if (!t.call_dest.proj.empty())
                         return fail("native backend: place projections are not supported yet");
@@ -6509,6 +6623,7 @@ private:
     size_t& str_counter_;
     size_t& local_label_;
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
+    NativeTargetOS target_os_ = NativeTargetOS::Linux;
     std::vector<int> slot_;
     // Register promotion: hot 8-byte integer locals live in callee-saved
     // registers, saved in frame slots below all locals. The last two slots are
@@ -8659,7 +8774,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         }
     }
     for (const MirFn& fn : work.functions) {
-        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids);
+        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids, target_os);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
@@ -8675,6 +8790,35 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    .globl main\n";
         text << "    .type main, @function\n";
         text << "main:\n";
+        if (target_os == NativeTargetOS::Windows) {
+            text << "    pushq %rbp\n";
+            text << "    movq %rsp, %rbp\n";
+            text << "    subq $176, %rsp\n";
+            for (int i = 6; i <= 15; ++i) {
+                text << "    movdqu %xmm" << i << ", " << ((i - 6) * 16) << "(%rsp)\n";
+            }
+            text << "    movq %rdi, 160(%rsp)\n";
+            text << "    movq %rsi, 168(%rsp)\n";
+            if (takes_args) {
+                text << "    leaq .Lrime_args(%rip), %rax\n";
+                text << "    movslq %ecx, %rcx\n";
+                text << "    movq %rcx, (%rax)\n";
+                text << "    movq %rdx, 8(%rax)\n";
+                text << "    movq %rax, %rdi\n";
+            }
+            text << "    call " << main_sig.c_name << "\n";
+            if (main_sig.ret_type == sem.unit_type() || main_sig.ret_type == 0) {
+                text << "    xorl %eax, %eax\n";
+            }
+            for (int i = 6; i <= 15; ++i) {
+                text << "    movdqu " << ((i - 6) * 16) << "(%rsp), %xmm" << i << "\n";
+            }
+            text << "    movq 160(%rsp), %rdi\n";
+            text << "    movq 168(%rsp), %rsi\n";
+            text << "    addq $176, %rsp\n";
+            text << "    leave\n";
+            text << "    ret\n";
+        } else {
         text << "    pushq %rbp\n";
         text << "    movq %rsp, %rbp\n";
         if (takes_args) {
@@ -8692,6 +8836,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         }
         text << "    leave\n";
         text << "    ret\n";
+        }
     }
 
     emit_concurrency_runtime(text);
@@ -11050,7 +11195,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl %eax, %edi\n";
-        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call connect@PLT\n";
         text << "    testl %eax, %eax\n";
@@ -11161,7 +11306,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl $1, 80(%rsp)\n";
-        if (target_os == NativeTargetOS::MacOS) {
+        if (target_os != NativeTargetOS::Linux) {
             text << "    movl $0xffff, %esi\n";
             text << "    movl $4, %edx\n";
         } else {
@@ -11172,7 +11317,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movl $4, %r8d\n";
         text << "    call setsockopt@PLT\n";
         text << "    movl 72(%rsp), %edi\n";
-        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call bind@PLT\n";
         text << "    testl %eax, %eax\n";
@@ -11257,7 +11402,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    leaq (%r12,%r14), %rsi\n";
         text << "    movq %r13, %rdx\n";
         text << "    subq %r14, %rdx\n";
-        text << "    movl $" << (target_os == NativeTargetOS::MacOS ? 0 : 0x4000) << ", %ecx\n";
+        text << "    movl $" << (target_os == NativeTargetOS::Linux ? 0x4000 : 0) << ", %ecx\n";
         text << "    call send@PLT\n";
         text << "    testq %rax, %rax\n";
         text << "    jle .Lrime_tcp_send_fail\n";
@@ -11553,7 +11698,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl %eax, %edi\n";
-        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call connect@PLT\n";
         text << "    testl %eax, %eax\n";

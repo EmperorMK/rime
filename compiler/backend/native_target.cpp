@@ -1,5 +1,6 @@
 #include "compiler/backend/native_target.hpp"
 
+#include <map>
 #include <set>
 #include <vector>
 
@@ -293,6 +294,133 @@ std::string rewrite_x86_64_macho(const std::string& asm_text) {
     return join_lines(out);
 }
 
+int windows_ext_int_argc(const std::string& sym) {
+    static const std::map<std::string, int> kArgs = {
+        {"abort", 0}, {"malloc", 1}, {"free", 1}, {"realloc", 2}, {"calloc", 2},
+        {"memcpy", 3}, {"memcmp", 3}, {"memset", 3}, {"putchar", 1},
+        {"snprintf", 4}, {"fprintf", 2}, {"fwrite", 4},
+        {"fopen", 2}, {"fclose", 1}, {"fflush", 1}, {"getline", 3}, {"getdelim", 4},
+        {"socket", 3}, {"setsockopt", 5}, {"bind", 3}, {"listen", 2},
+        {"getsockname", 3}, {"connect", 3}, {"accept", 3}, {"recv", 4},
+        {"send", 4}, {"getaddrinfo", 4}, {"freeaddrinfo", 1}, {"close", 1},
+        {"pthread_mutex_init", 2}, {"pthread_mutex_lock", 1},
+        {"pthread_mutex_unlock", 1}, {"pthread_mutex_destroy", 1},
+        {"pthread_cond_init", 2}, {"pthread_cond_wait", 2},
+        {"pthread_cond_signal", 1}, {"pthread_cond_broadcast", 1},
+        {"pthread_cond_destroy", 1}, {"pthread_create", 4}, {"pthread_join", 2},
+        {"OPENSSL_init_ssl", 2}, {"OPENSSL_init_crypto", 2},
+        {"TLS_client_method", 0}, {"SSL_CTX_new", 1},
+        {"SSL_CTX_set_default_verify_paths", 1}, {"SSL_CTX_set_verify", 3},
+        {"SSL_new", 1}, {"SSL_set_fd", 2}, {"SSL_ctrl", 4},
+        {"SSL_set1_host", 2}, {"SSL_set_verify", 2}, {"SSL_connect", 1},
+        {"SSL_write", 3}, {"SSL_read", 3}, {"SSL_shutdown", 1},
+        {"SSL_free", 1},
+    };
+    auto it = kArgs.find(sym);
+    return it == kArgs.end() ? 4 : it->second;
+}
+
+void emit_windows_thunk(std::vector<std::string>& out, const std::string& sym) {
+    out.push_back("    .p2align 4");
+    out.push_back(".Lrime_win_" + sym + ":");
+    if (sym == "printf") {
+        // Runtime printf calls take a format plus one integer (al=0) or one
+        // double (al=1, xmm0). Windows x64 uses positional rcx/rdx/xmm1 with
+        // GP duplication for variadic floats.
+        out.push_back("    testl %eax, %eax");
+        out.push_back("    jne .Lrime_win_printf_fp");
+        out.push_back("    movq %rdi, %rcx");
+        out.push_back("    movq %rsi, %rdx");
+        out.push_back("    xorl %eax, %eax");
+        out.push_back("    subq $40, %rsp");
+        out.push_back("    call printf");
+        out.push_back("    addq $40, %rsp");
+        out.push_back("    ret");
+        out.push_back(".Lrime_win_printf_fp:");
+        out.push_back("    movq %rdi, %rcx");
+        out.push_back("    movapd %xmm0, %xmm1");
+        out.push_back("    movq %xmm0, %rdx");
+        out.push_back("    xorl %eax, %eax");
+        out.push_back("    subq $40, %rsp");
+        out.push_back("    call printf");
+        out.push_back("    addq $40, %rsp");
+        out.push_back("    ret");
+        return;
+    }
+    const int n = windows_ext_int_argc(sym);
+    if (n >= 3) out.push_back("    movq %rdx, %r11");
+    if (n >= 4) out.push_back("    movq %rcx, %r10");
+    if (n >= 5) out.push_back("    movq %r8, %rax");
+    if (n >= 1) out.push_back("    movq %rdi, %rcx");
+    if (n >= 2) out.push_back("    movq %rsi, %rdx");
+    if (n >= 3) out.push_back("    movq %r11, %r8");
+    if (n >= 4) out.push_back("    movq %r10, %r9");
+    out.push_back("    subq $40, %rsp");
+    if (n >= 5) out.push_back("    movq %rax, 32(%rsp)");
+    out.push_back("    call " + sym);
+    out.push_back("    addq $40, %rsp");
+    out.push_back("    ret");
+}
+
+std::string rewrite_assembly_for_windows(const std::string& asm_text) {
+    const std::vector<std::string> lines = split_lines(asm_text);
+    std::set<std::string> needed;
+    std::vector<std::string> out;
+    for (const std::string& line : lines) {
+        const std::string t = trim(line);
+        if (t.rfind(".type ", 0) == 0 || t.rfind(".size ", 0) == 0) continue;
+        if (t.find(".note.GNU-stack") != std::string::npos) continue;
+        if (t.rfind(".section .rodata", 0) == 0) {
+            out.push_back("    .section .rdata,\"dr\"");
+            continue;
+        }
+        if (t.rfind(".section .bss", 0) == 0) {
+            out.push_back("    .section .bss,\"bw\"");
+            continue;
+        }
+        if (t == ".section .text") {
+            out.push_back("    .text");
+            continue;
+        }
+        std::string rewritten = line;
+        std::string op;
+        if (t.rfind("call ", 0) == 0) op = "call";
+        else if (t.rfind("jmp ", 0) == 0) op = "jmp";
+        if (!op.empty()) {
+            const std::string rest = trim(t.substr(op.size()));
+            const std::string suffix = "@PLT";
+            if (rest.size() > suffix.size() &&
+                rest.substr(rest.size() - suffix.size()) == suffix) {
+                const std::string sym = rest.substr(0, rest.size() - suffix.size());
+                if (valid_symbol(sym)) {
+                    needed.insert(sym);
+                    rewritten = "    " + op + " .Lrime_win_" + sym;
+                }
+            }
+        }
+        const std::string got = "@GOTPCREL(%rip)";
+        size_t pos = 0;
+        while ((pos = rewritten.find(got, pos)) != std::string::npos) {
+            size_t start = pos;
+            while (start > 0 && is_symbol_char(rewritten[start - 1])) --start;
+            const std::string sym = rewritten.substr(start, pos - start);
+            if (valid_symbol(sym)) {
+                rewritten.replace(start, pos - start + got.size(),
+                                 "__imp_" + sym + "(%rip)");
+                pos = start + 4 + sym.size() + 6;
+            } else {
+                pos += got.size();
+            }
+        }
+        out.push_back(rewritten);
+    }
+    if (!needed.empty()) {
+        out.push_back("    .text");
+        for (const std::string& sym : needed) emit_windows_thunk(out, sym);
+    }
+    return join_lines(out);
+}
+
 } // namespace
 
 std::string rewrite_assembly_for_macho(const std::string& asm_text,
@@ -306,6 +434,9 @@ std::string rewrite_assembly_for_target(const std::string& asm_text,
                                          NativeTargetOS target_os) {
     if (target_os == NativeTargetOS::MacOS) {
         return rewrite_assembly_for_macho(asm_text, is_aarch64);
+    }
+    if (target_os == NativeTargetOS::Windows) {
+        return rewrite_assembly_for_windows(asm_text);
     }
     return asm_text;
 }

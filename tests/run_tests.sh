@@ -436,6 +436,7 @@ else
 fi
 MACOS_X86_ASM="$TMP_P7/const_chain_macos_x86.s"
 MACOS_ARM_ASM="$TMP_P7/const_chain_macos_arm64.s"
+WINDOWS_X86_ASM="$TMP_P7/hello_windows_x86.s"
 if "$RIME" --emit-asm tests/integration/const_chain.rime --arch x86_64 --os macos > "$MACOS_X86_ASM" 2>/dev/null \
    && "$RIME" --emit-asm tests/integration/const_chain.rime --arch aarch64 --os macos > "$MACOS_ARM_ASM" 2>/dev/null \
    && grep -q '^_main:' "$MACOS_X86_ASM" \
@@ -446,24 +447,30 @@ if "$RIME" --emit-asm tests/integration/const_chain.rime --arch x86_64 --os maco
    && grep -q '@PAGE' "$MACOS_ARM_ASM" \
    && grep -q 'bl _printf' "$MACOS_ARM_ASM" \
    && grep -q 'sub sp, sp, #16' "$MACOS_ARM_ASM" \
-   && ! grep -q 'GNU-stack' "$MACOS_ARM_ASM"; then
-    pass "cli --emit-asm --os macos (x86_64 and aarch64)"
+   && ! grep -q 'GNU-stack' "$MACOS_ARM_ASM" \
+   && "$RIME" --emit-asm tests/integration/hello.rime --arch x86_64 --os windows > "$WINDOWS_X86_ASM" 2>/dev/null \
+   && grep -q '^main:' "$WINDOWS_X86_ASM" \
+   && grep -q 'call .Lrime_win_fwrite' "$WINDOWS_X86_ASM" \
+   && grep -q '__imp_stdout' "$WINDOWS_X86_ASM" \
+   && ! grep -q '@PLT' "$WINDOWS_X86_ASM" \
+   && ! grep -q 'GNU-stack' "$WINDOWS_X86_ASM"; then
+    pass "cli --emit-asm --os macos and windows"
 else
-    fail "cli --emit-asm --os macos (x86_64 and aarch64)"
+    fail "cli --emit-asm --os macos and windows"
 fi
 set +e
 MACOS_UNKNOWN_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --os plan9 2>&1)"
 MACOS_UNKNOWN_RC=$?
-WIN_NATIVE_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --native --os windows 2>&1)"
-WIN_NATIVE_RC=$?
+WIN_ARM_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --native --os windows --arch aarch64 2>&1)"
+WIN_ARM_RC=$?
 set -e
 if [ "$MACOS_UNKNOWN_RC" -ne 0 ] \
    && [[ "$MACOS_UNKNOWN_OUT" == *"unknown --os 'plan9'"* ]] \
-   && [ "$WIN_NATIVE_RC" -ne 0 ] \
-   && [[ "$WIN_NATIVE_OUT" == *"native Windows targets are not supported yet"* ]]; then
+   && [ "$WIN_ARM_RC" -ne 0 ] \
+   && [[ "$WIN_ARM_OUT" == *"native Windows targets are only supported for x86_64"* ]]; then
     pass "cli --os validation diagnostics"
 else
-    fail "cli --os validation diagnostics got rc=$MACOS_UNKNOWN_RC [$MACOS_UNKNOWN_OUT] / rc=$WIN_NATIVE_RC [$WIN_NATIVE_OUT]"
+    fail "cli --os validation diagnostics got rc=$MACOS_UNKNOWN_RC [$MACOS_UNKNOWN_OUT] / rc=$WIN_ARM_RC [$WIN_ARM_OUT]"
 fi
 DEBUG_INFO_BIN="$TMP_P7/debug_info_bin"
 if "$RIME" build tests/integration/hello.rime --release --debug-info --no-native -o "$DEBUG_INFO_BIN" >/dev/null 2>&1 \
