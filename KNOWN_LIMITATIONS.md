@@ -291,10 +291,10 @@ and via `--emit-asm --arch aarch64 --os linux|macos`.
   pthread implementation.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
-- Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows
-  x86-64 (MSYS2) are built on version tags, with per-file SHA-256 files and a
-  combined `SHA256SUMS`; there is no release signing or supply-chain
-  attestation yet.
+- Release binaries for Linux x86-64, Linux arm64, macOS arm64, macOS x86-64,
+  and Windows x86-64 (MSYS2) are built on version tags, with per-file SHA-256
+  files and a combined `SHA256SUMS`; there is no release signing or
+  supply-chain attestation yet.
 - The bootstrap `--legacy-c99` emitter does not support built-in str method calls (out-of-range function index); the supported C99 path is the MIR backend, reached via the native fallback.
 
 ## Performance
