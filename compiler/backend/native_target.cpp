@@ -298,6 +298,7 @@ int windows_ext_int_argc(const std::string& sym) {
     static const std::map<std::string, int> kArgs = {
         {"abort", 0}, {"malloc", 1}, {"free", 1}, {"realloc", 2}, {"calloc", 2},
         {"memcpy", 3}, {"memcmp", 3}, {"memset", 3}, {"putchar", 1},
+        {"fmod", 0}, {"fmodf", 0},
         {"snprintf", 4}, {"fprintf", 2}, {"fwrite", 4},
         {"fopen", 2}, {"fclose", 1}, {"fflush", 1}, {"getline", 3}, {"getdelim", 4},
         {"socket", 3}, {"setsockopt", 5}, {"bind", 3}, {"listen", 2},

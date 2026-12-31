@@ -70,5 +70,15 @@ pub fn main() -> i32 {
     println("hello".contains(""))
     println("".contains(""))
     println("".contains("a"))
+
+    // ordering comparisons
+    println("a" < "b")
+    println("a" <= "a")
+    println("b" > "a")
+    println("b" >= "b")
+    println("aa" < "b")
+    println("a" < "aa")
+    println("a" == "a")
+    println("a" != "b")
     return 0
 }

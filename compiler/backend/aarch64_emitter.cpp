@@ -803,6 +803,12 @@ bool FnEmitter::emit_binary_float(BinOp op, TypeKind opk) {
             text_ << "    fmul " << sfx << "0, " << sfx << "1, " << sfx << "0\n"; return true;
         case BinOp::Div:
             text_ << "    fdiv " << sfx << "0, " << sfx << "1, " << sfx << "0\n"; return true;
+        case BinOp::Mod:
+            text_ << "    fmov " << sfx << "2, " << sfx << "0\n";
+            text_ << "    fmov " << sfx << "0, " << sfx << "1\n";
+            text_ << "    fmov " << sfx << "1, " << sfx << "2\n";
+            text_ << "    bl " << (f32 ? "fmodf" : "fmod") << "\n";
+            return true;
         case BinOp::Eq:
             text_ << "    fcmp " << sfx << "1, " << sfx << "0\n    cset x0, eq\n"; return true;
         case BinOp::Ne:

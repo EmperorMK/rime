@@ -35,6 +35,35 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x0, #0\n";
     text << "    ret\n";
 
+    // str_cmp(x0 p1, x1 l1, x2 p2, x3 l2) -> x0 -1/0/1
+    text << "    .p2align 2\n";
+    text << ".Lrime_str_cmp:\n";
+    text << "    mov x4, #0\n";
+    text << ".Lrime_str_cmp_loop:\n";
+    text << "    cmp x4, x1\n";
+    text << "    b.hs .Lrime_str_cmp_a_end\n";
+    text << "    cmp x4, x3\n";
+    text << "    b.hs .Lrime_str_cmp_greater\n";
+    text << "    ldrb w5, [x0, x4]\n";
+    text << "    ldrb w6, [x2, x4]\n";
+    text << "    cmp w5, w6\n";
+    text << "    b.lo .Lrime_str_cmp_less\n";
+    text << "    b.hi .Lrime_str_cmp_greater\n";
+    text << "    add x4, x4, #1\n";
+    text << "    b .Lrime_str_cmp_loop\n";
+    text << ".Lrime_str_cmp_a_end:\n";
+    text << "    cmp x1, x3\n";
+    text << "    b.lo .Lrime_str_cmp_less\n";
+    text << "    b.hi .Lrime_str_cmp_greater\n";
+    text << "    mov x0, #0\n";
+    text << "    ret\n";
+    text << ".Lrime_str_cmp_less:\n";
+    text << "    mov x0, #-1\n";
+    text << "    ret\n";
+    text << ".Lrime_str_cmp_greater:\n";
+    text << "    mov x0, #1\n";
+    text << "    ret\n";
+
     // str_slice(x0 ptr, x1 len, x2 start, x3 end) -> x0 ptr, x1 len
     text << "    .p2align 2\n";
     text << ".Lrime_str_slice:\n";

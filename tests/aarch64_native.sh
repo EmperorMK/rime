@@ -124,13 +124,13 @@ start_tls_server() {
     fi
 }
 
-# Graceful decline must still produce an AArch64-specific diagnostic.
-if ! "$RIME" --emit-asm tests/aarch64/str_ordering_decline.rime --arch aarch64 \
-       >/dev/null 2>"$TMP/decline.err" \
-   && grep -q "aarch64 native backend:" "$TMP/decline.err"; then
-    pass "unsupported construct declines with an AArch64 diagnostic"
+# String ordering is supported by the AArch64 backend.
+if "$RIME" --emit-asm tests/integration/str_methods.rime --arch aarch64 \
+       >"$TMP/str_ordering.s" 2>"$TMP/decline.err" \
+   && grep -q "bl .Lrime_str_cmp" "$TMP/str_ordering.s"; then
+    pass "string ordering emits with an AArch64 backend implementation"
 else
-    fail "unsupported construct declines with an AArch64 diagnostic: $(cat "$TMP/decline.err")"
+    fail "string ordering emits with an AArch64 backend implementation: $(cat "$TMP/decline.err")"
 fi
 
 CASES=()

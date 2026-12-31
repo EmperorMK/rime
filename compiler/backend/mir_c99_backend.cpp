@@ -90,6 +90,7 @@ public:
         out_ << "#include <stdio.h>\n";
         out_ << "#include <stdlib.h>\n";
         out_ << "#include <string.h>\n";
+        out_ << "#include <math.h>\n";
         if (mir_.uses_concurrency) {
             out_ << "#include <pthread.h>\n";
         }
@@ -106,6 +107,15 @@ public:
         out_ << "static inline RIME_UNUSED rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_str_cmp(rime_str a, rime_str b) {\n";
+        out_ << "    size_t n = a.len < b.len ? a.len : b.len;\n";
+        out_ << "    int c = n == 0 ? 0 : memcmp(a.ptr, b.ptr, n);\n";
+        out_ << "    if (c < 0) return -1;\n";
+        out_ << "    if (c > 0) return 1;\n";
+        out_ << "    if (a.len < b.len) return -1;\n";
+        out_ << "    if (a.len > b.len) return 1;\n";
+        out_ << "    return 0;\n";
         out_ << "}\n";
         // `cstr` is a non-owning `const char*` view. `rime_cstr_from_str` makes a
         // NUL-terminated heap copy for use at a C ABI boundary; that copy is
@@ -1561,9 +1571,21 @@ private:
                         out_ << fmt_op(rv.a) << ");\n";
                         break;
                     case MirRvalueKind::Binary:
-                        if ((rv.bin_op == BinOp::Eq || rv.bin_op == BinOp::Ne) && rv.a.type_id == sem_.str_type()) {
-                            out_ << "    " << lhs_s << " = " << (rv.bin_op == BinOp::Ne ? "!" : "")
-                                 << "rime_str_eq(" << fmt_op(rv.a) << ", " << fmt_op(rv.b) << ");\n";
+                        if (rv.a.type_id == sem_.str_type()) {
+                            if (rv.bin_op == BinOp::Eq || rv.bin_op == BinOp::Ne) {
+                                out_ << "    " << lhs_s << " = " << (rv.bin_op == BinOp::Ne ? "!" : "")
+                                     << "rime_str_eq(" << fmt_op(rv.a) << ", " << fmt_op(rv.b) << ");\n";
+                            } else {
+                                out_ << "    " << lhs_s << " = (rime_str_cmp("
+                                     << fmt_op(rv.a) << ", " << fmt_op(rv.b) << ") "
+                                     << binop_c(rv.bin_op) << " 0);\n";
+                            }
+                        } else if (rv.bin_op == BinOp::Mod &&
+                                   (sem_.types[rv.a.type_id].kind == TypeKind::F32 ||
+                                    sem_.types[rv.a.type_id].kind == TypeKind::F64)) {
+                            out_ << "    " << lhs_s << " = "
+                                 << (sem_.types[rv.a.type_id].kind == TypeKind::F32 ? "fmodf(" : "fmod(")
+                                 << fmt_op(rv.a) << ", " << fmt_op(rv.b) << ");\n";
                         } else {
                             out_ << "    " << lhs_s << " = (" << fmt_op(rv.a) << " "
                                  << binop_c(rv.bin_op) << " " << fmt_op(rv.b) << ");\n";
@@ -1949,7 +1971,15 @@ private:
                 break;
             }
             case MirStmtKind::CompoundAssign:
-                out_ << "    " << fmt_place(st.lhs) << " " << binop_c(st.compound_op) << " " << fmt_op(st.op) << ";\n";
+                if (st.compound_op == BinOp::ModAssign &&
+                    (sem_.types[fn.locals[st.lhs.local].type_id].kind == TypeKind::F32 ||
+                     sem_.types[fn.locals[st.lhs.local].type_id].kind == TypeKind::F64)) {
+                    const bool f32 = sem_.types[fn.locals[st.lhs.local].type_id].kind == TypeKind::F32;
+                    out_ << "    " << fmt_place(st.lhs) << " = " << (f32 ? "fmodf(" : "fmod(")
+                         << fmt_place(st.lhs) << ", " << fmt_op(st.op) << ");\n";
+                } else {
+                    out_ << "    " << fmt_place(st.lhs) << " " << binop_c(st.compound_op) << " " << fmt_op(st.op) << ";\n";
+                }
                 break;
             case MirStmtKind::RegionWrite:
                 out_ << "    (*(" << fmt_op(st.rhs.a) << ")) = " << fmt_op(st.rhs.b) << ";\n";

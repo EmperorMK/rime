@@ -61,7 +61,7 @@ run_negative() {
 
 echo "=== Integration tests (build/rime) ==="
 run_integration "hello"             tests/integration/hello.rime             "hello from rime"               "$RIME"
-run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4'                   "$RIME"
+run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4\n1.5\n1.5\n-1.5'                   "$RIME"
 run_integration "structs_enums"     tests/integration/structs_enums.rime     $'10\n3\n1'                     "$RIME"
 run_integration "adts_match"        tests/integration/adts_match.rime        $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME"
 run_integration "option_result_try" tests/integration/option_result_try.rime $'5\n-1\n6\n-9'                 "$RIME"
@@ -91,7 +91,7 @@ run_integration "match_cleanup"      tests/integration/match_cleanup.rime      $
 run_integration "string_methods"    tests/integration/string_methods.rime       $'hello world\ntrue\ntrue\ntrue\n8\n9\n42' "$RIME"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME"
-run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse' "$RIME"
+run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME"
@@ -246,7 +246,7 @@ fi
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
-run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4'                   "$RIME_SAN"
+run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4\n1.5\n1.5\n-1.5'                   "$RIME_SAN"
 run_integration "structs_enums"      tests/integration/structs_enums.rime      $'10\n3\n1'                     "$RIME_SAN"
 run_integration "adts_match"         tests/integration/adts_match.rime         $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME_SAN"
 run_integration "option_result_try"  tests/integration/option_result_try.rime  $'5\n-1\n6\n-9'                 "$RIME_SAN"
@@ -269,7 +269,7 @@ run_integration "match_cleanup"      tests/integration/match_cleanup.rime      $
 run_integration "string_methods"    tests/integration/string_methods.rime       $'hello world\ntrue\ntrue\ntrue\n8\n9\n42' "$RIME_SAN"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
-run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse' "$RIME_SAN"
+run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME_SAN"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME_SAN"
@@ -429,12 +429,12 @@ if [ "$AARCH64_UNKNOWN_RC" -ne 0 ] \
 else
     fail "cli --arch validation diagnostics got rc=$AARCH64_UNKNOWN_RC [$AARCH64_UNKNOWN_OUT] / rc=$AARCH64_NEEDS_NATIVE_RC [$AARCH64_NEEDS_NATIVE_OUT]"
 fi
-if ! "$RIME" --emit-asm tests/aarch64/str_ordering_decline.rime --arch aarch64 \
-       >/dev/null 2>"$TMP_P7/a64_decline.err" \
-   && [[ "$(cat "$TMP_P7/a64_decline.err")" == *"aarch64 native backend:"* ]]; then
-    pass "cli --emit-asm --arch aarch64 decline diagnostic"
+if "$RIME" --emit-asm tests/integration/str_methods.rime --arch aarch64 \
+       >"$TMP_P7/a64_str_cmp.s" 2>"$TMP_P7/a64_str_cmp.err" \
+   && grep -q 'bl .Lrime_str_cmp' "$TMP_P7/a64_str_cmp.s"; then
+    pass "cli --emit-asm --arch aarch64 supports string ordering"
 else
-    fail "cli --emit-asm --arch aarch64 decline diagnostic: $(cat "$TMP_P7/a64_decline.err")"
+    fail "cli --emit-asm --arch aarch64 supports string ordering: $(cat "$TMP_P7/a64_str_cmp.err")"
 fi
 MACOS_X86_ASM="$TMP_P7/const_chain_macos_x86.s"
 MACOS_ARM_ASM="$TMP_P7/const_chain_macos_arm64.s"
@@ -956,7 +956,7 @@ else
     fail "native hello (--emit-asm) with DWARF line table"
 fi
 if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" -lm 2>/dev/null \
    && [ "$("$TMP_P7/arith_native")" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then
     pass "native arith_control matches C backend"
 else
@@ -1484,22 +1484,26 @@ if "$RIME" build tests/integration/hello.rime --native --lib 2>/dev/null; then
 else
     pass "native driver rejects library mode"
 fi
-cat > "$TMP_P7/native_fallback.rime" <<'RIME_EOF'
+cat > "$TMP_P7/native_str_float.rime" <<'RIME_EOF'
 pub fn main() -> i32 {
     let a = "a"
     let b = "b"
     println(a < b)
+    let x: f64 = 5.5
+    let y: f64 = 2.0
+    println(x % y)
     return 0
 }
 RIME_EOF
-native_fallback_rc=0
-"$RIME" run "$TMP_P7/native_fallback.rime" --native 2>"$TMP_P7/native_fallback.err" >"$TMP_P7/native_fallback.out" \
-    || native_fallback_rc=$?
-if [ "$native_fallback_rc" -ne 0 ] \
-   && grep -q 'falling back to C99 backend' "$TMP_P7/native_fallback.err"; then
-    pass "native driver falls back to C backend on unsupported constructs"
+native_str_float_rc=0
+"$RIME" run "$TMP_P7/native_str_float.rime" --native 2>"$TMP_P7/native_str_float.err" >"$TMP_P7/native_str_float.out" \
+    || native_str_float_rc=$?
+if [ "$native_str_float_rc" -eq 0 ] \
+   && [ "$(cat "$TMP_P7/native_str_float.out")" = $'true\n1.5' ] \
+   && ! grep -q 'falling back to C99 backend' "$TMP_P7/native_str_float.err"; then
+    pass "native driver handles string ordering and float remainder without fallback"
 else
-    fail "native driver falls back to C backend on unsupported constructs"
+    fail "native driver handles string ordering and float remainder without fallback"
 fi
 
 echo "=== Strict C portability checks ==="
@@ -1711,10 +1715,10 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
+for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
-           -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \
+           -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \
        && [ "$("$TMP_P7/${t}_strict_cc")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
         pass "strict C (${CC:-cc} -pedantic -Werror) $t"
     else
@@ -1722,7 +1726,7 @@ for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string
     fi
     if command -v clang >/dev/null 2>&1; then
         if clang -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
-               -o "$TMP_P7/${t}_strict_clang" -pthread 2>/dev/null \
+               -o "$TMP_P7/${t}_strict_clang" -pthread -lm 2>/dev/null \
            && [ "$("$TMP_P7/${t}_strict_clang")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
             pass "strict C (clang -pedantic -Werror) $t"
         else

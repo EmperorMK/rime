@@ -161,9 +161,10 @@ surface, including dynamic containers (`Vec`, `Slice`, `String`,
 aggregates:
 
 - Supported: integer types, `bool`, `char`, `unit`; `str` values (locals,
-  constants, copying, parameters, returns, arguments, printing and `==`/`!=`
-  equality via `memcmp`); floats (`f32`/`f64`) for constants, arithmetic,
-  comparisons, unary negation, casts, parameters, returns, calls and printing;
+  constants, copying, parameters, returns, arguments, printing and
+  lexicographic `<`/`<=`/`>`/`>=`/`==`/`!=` comparisons via `memcmp`); floats
+  (`f32`/`f64`) for constants, arithmetic, remainder (`%`), comparisons, unary
+  negation, casts, parameters, returns, calls and printing;
   arithmetic/bitwise/comparison operators, casts (including same-type casts on
   handles, `str`, `cstr` and function pointers), compound assignment,
   `println`, control flow, direct and `extern "C"` calls (SysV register and
@@ -201,8 +202,7 @@ aggregates:
   (under `--native` build/run the driver falls back to C99 with a note; explicit
   `--emit-asm` reports the error). All 56 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
-  also rejects (for example `unit`, ordering `str`
-  values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
+  also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
   `E0604` guidance instead of miscompiled C.
 - Nested and projected aggregate values: struct literals with aggregate fields,

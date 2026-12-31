@@ -29,5 +29,15 @@ pub fn main() -> i32 {
     println(sum)
     println(fact(5))
     println(hits)
+
+    let ma: f64 = 5.5
+    let mb: f64 = 2.0
+    println(ma % mb)
+    let mf: f32 = 7.5
+    let mg: f32 = 2.0
+    println(mf % mg)
+    var mc: f64 = -5.5
+    mc %= 2.0
+    println(mc)
     return 0
 }

@@ -961,8 +961,10 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
                 case MirRvalueKind::Binary: {
                     const TypeKind opk = kind_of(rv.a.type_id);
                     if (opk == TypeKind::Str) {
-                        if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne)
-                            return fail("aarch64 native backend: only str equality is supported");
+                        if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne &&
+                            rv.bin_op != BinOp::Lt && rv.bin_op != BinOp::Le &&
+                            rv.bin_op != BinOp::Gt && rv.bin_op != BinOp::Ge)
+                            return fail("aarch64 native backend: unsupported str comparison");
                         if (!eval_operand(rv.a)) return false;
                         store_scratch(0, "x0");
                         store_scratch(1, "x1");
@@ -971,11 +973,19 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
                         text_ << "    mov x3, x1\n";
                         load_scratch(0, "x0");
                         load_scratch(1, "x1");
-                        text_ << "    bl .Lrime_str_eq\n";
-                        if (rv.bin_op == BinOp::Ne) {
-                            text_ << "    cmp x0, #0\n";
-                            text_ << "    cset x0, eq\n";
+                        text_ << "    bl .Lrime_str_cmp\n";
+                        const char* cc = "eq";
+                        switch (rv.bin_op) {
+                            case BinOp::Eq: cc = "eq"; break;
+                            case BinOp::Ne: cc = "ne"; break;
+                            case BinOp::Lt: cc = "lt"; break;
+                            case BinOp::Le: cc = "le"; break;
+                            case BinOp::Gt: cc = "gt"; break;
+                            case BinOp::Ge: cc = "ge"; break;
+                            default: break;
                         }
+                        text_ << "    cmp x0, #0\n";
+                        text_ << "    cset x0, " << cc << "\n";
                         return store_place_value(st.lhs);
                     }
                     if (is_float_kind(opk)) {

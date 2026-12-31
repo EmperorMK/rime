@@ -962,6 +962,7 @@ int main(int argc, char** argv) {
         }
         link_flags += " -lssl -lcrypto";
     }
+    link_flags += " -lm";
 
     int rc = 0;
     if (library_static) {

@@ -4718,27 +4718,33 @@ private:
                 return eval_operand(rv.a);
             case MirRvalueKind::Binary: {
                 if (rv.a.type_id == sem_.str_type()) {
-                    if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne)
-                        return fail("native backend: only str equality is supported");
+                    if (rv.bin_op != BinOp::Eq && rv.bin_op != BinOp::Ne &&
+                        rv.bin_op != BinOp::Lt && rv.bin_op != BinOp::Le &&
+                        rv.bin_op != BinOp::Gt && rv.bin_op != BinOp::Ge)
+                        return fail("native backend: unsupported str comparison");
                     if (!eval_operand(rv.a)) return false;
-                    text_ << "    movq %rax, %r10\n";
-                    text_ << "    movq %rdx, %r11\n";
+                    text_ << "    pushq %rax\n";
+                    text_ << "    pushq %rdx\n";
                     if (!eval_operand(rv.b)) return false;
-                    const std::string ne_lbl = ".Lstrne" + std::to_string(local_label_++);
-                    const std::string end_lbl = ".Lstreq" + std::to_string(local_label_++);
-                    text_ << "    cmpq %rdx, %r11\n";
-                    text_ << "    jne " << ne_lbl << "\n";
-                    text_ << "    movq %r10, %rdi\n";
-                    text_ << "    movq %rax, %rsi\n";
-                    text_ << "    call memcmp@PLT\n";
-                    text_ << "    testl %eax, %eax\n";
-                    text_ << "    sete %al\n";
-                    text_ << "    movzbl %al, %eax\n";
-                    text_ << "    jmp " << end_lbl << "\n";
-                    text_ << ne_lbl << ":\n";
-                    text_ << "    xorl %eax, %eax\n";
-                    text_ << end_lbl << ":\n";
-                    if (rv.bin_op == BinOp::Ne) text_ << "    xorl $1, %eax\n";
+                    text_ << "    movq %rax, %r8\n";
+                    text_ << "    movq %rdx, %rcx\n";
+                    text_ << "    popq %rsi\n";
+                    text_ << "    popq %rdi\n";
+                    text_ << "    movq %r8, %rdx\n";
+                    text_ << "    call .Lrime_str_cmp\n";
+                    const char* cc = "e";
+                    switch (rv.bin_op) {
+                        case BinOp::Eq: cc = "e"; break;
+                        case BinOp::Ne: cc = "ne"; break;
+                        case BinOp::Lt: cc = "l"; break;
+                        case BinOp::Le: cc = "le"; break;
+                        case BinOp::Gt: cc = "g"; break;
+                        case BinOp::Ge: cc = "ge"; break;
+                        default: break;
+                    }
+                    text_ << "    cmpq $0, %rax\n";
+                    text_ << "    set" << cc << " %al\n";
+                    text_ << "    movzbq %al, %rax\n";
                     return true;
                 }
                 const TypeKind opk = kind(rv.a.type_id);
@@ -5831,6 +5837,12 @@ private:
                 return true;
             case BinOp::Div:
                 text_ << "    div" << sfx << " %xmm0, %xmm1\n    movaps %xmm1, %xmm0\n";
+                return true;
+            case BinOp::Mod:
+                text_ << "    movaps %xmm0, %xmm2\n";
+                text_ << "    movaps %xmm1, %xmm0\n";
+                text_ << "    movaps %xmm2, %xmm1\n";
+                text_ << "    call " << (k == TypeKind::F32 ? "fmodf@PLT" : "fmod@PLT") << "\n";
                 return true;
             case BinOp::Eq:
                 text_ << "    ucomi" << sfx << " %xmm0, %xmm1\n";
@@ -10722,6 +10734,45 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    incq %rdx\n";
     text << "    jmp .Lrime_args_index_len\n";
     text << ".Lrime_args_index_done:\n";
+    text << "    ret\n";
+
+    // str_cmp(rdi=aptr, rsi=alen, rdx=bptr, rcx=blen) -> rax -1/0/1
+    text << "    .p2align 4\n";
+    text << ".Lrime_str_cmp:\n";
+    text << "    pushq %rbx\n";
+    text << "    pushq %r12\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rsi, %rbx\n";
+    text << "    movq %rcx, %r12\n";
+    text << "    movq %rdx, %rsi\n";
+    text << "    movq %rbx, %rdx\n";
+    text << "    cmpq %r12, %rdx\n";
+    text << "    jbe .Lrime_str_cmp_min_ok\n";
+    text << "    movq %r12, %rdx\n";
+    text << ".Lrime_str_cmp_min_ok:\n";
+    text << "    testq %rdx, %rdx\n";
+    text << "    je .Lrime_str_cmp_len\n";
+    text << "    call memcmp@PLT\n";
+    text << "    testl %eax, %eax\n";
+    text << "    jne .Lrime_str_cmp_diff\n";
+    text << ".Lrime_str_cmp_len:\n";
+    text << "    cmpq %r12, %rbx\n";
+    text << "    jb .Lrime_str_cmp_less\n";
+    text << "    ja .Lrime_str_cmp_greater\n";
+    text << "    xorl %eax, %eax\n";
+    text << "    jmp .Lrime_str_cmp_done\n";
+    text << ".Lrime_str_cmp_diff:\n";
+    text << "    movslq %eax, %rax\n";
+    text << "    jmp .Lrime_str_cmp_done\n";
+    text << ".Lrime_str_cmp_less:\n";
+    text << "    movq $-1, %rax\n";
+    text << "    jmp .Lrime_str_cmp_done\n";
+    text << ".Lrime_str_cmp_greater:\n";
+    text << "    movq $1, %rax\n";
+    text << ".Lrime_str_cmp_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %r12\n";
+    text << "    popq %rbx\n";
     text << "    ret\n";
 
     // str_slice(ptr, len, start, end) -> str (ptr %rax, len %rdx)
