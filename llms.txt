@@ -1,8 +1,8 @@
 # Rime
 
-> A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
+> A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 55 integration programs run natively with zero declines, both backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (310 tests without clang) plus a committed native coverage sweep gate every change in CI.
+Rime is early but measured: all 55 integration programs run natively with zero declines on both Linux x86-64 and Linux arm64, all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (310 tests without clang) plus committed native coverage sweeps gate every change in CI.
 
 ## Install
 
@@ -15,7 +15,7 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, and Windows x86-64 (MSYS2) bina
 ## CLI
 
     rime init [dir]              scaffold a package
-    rime build|run|check [path] compile (Debug: native on Linux x86-64, otherwise C99; Release: C99)
+    rime build|run|check [path] compile (Debug: native on Linux x86-64 and Linux aarch64, otherwise C99; Release: C99)
     rime emit c|h|asm [file]     emit C source, C header, or assembly
     rime fmt|lint|doc|test       format, lint, document, run tests
     rime doctor                  check compiler, tools, cache, and registry setup
@@ -26,12 +26,12 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, and Windows x86-64 (MSYS2) bina
 ## Guarantees
 
 - Native and C99 backends agree on stdout and exit code for every integration program.
-- The native x86-64 backend covers all 55 integration programs on Linux x86-64; the initial native AArch64 backend covers 9 programs and declines the rest to C99 (tested on Linux arm64 in CI).
+- The native x86-64 backend covers all 55 integration programs on Linux x86-64; the native AArch64 backend covers all 55 on Linux arm64 (tested under cross-build/QEMU on x86-64 and natively in CI on ubuntu-24.04-arm). A small set of extern call shapes still decline on AArch64 and fall back to C99.
 - The native coverage sweep (tests/native_sweep.sh) must report zero declines and zero parity mismatches.
 - Zero runtime dependencies in the compiler; no garbage collector in generated programs.
 
 ## Docs
 
-See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: full suite/native backend only on Linux/x86-64 (portable C99 path is CI-tested on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 via MSYS2), package manager limited to path dependencies and local/static HTTP(S) registries with a checksummed lockfile (no hosted registry or publishing), flat module namespace, no signed releases yet.
+See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends only on Linux/x86-64 and Linux/aarch64 (portable C99 path is CI-tested on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 via MSYS2), package manager limited to path dependencies and local/static HTTP(S) registries with a checksummed lockfile (no hosted registry or publishing), flat module namespace, no signed releases yet.
 
 License: MIT.

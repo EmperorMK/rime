@@ -14,6 +14,9 @@ SRCS     := compiler/diagnostics/diagnostics.cpp \
             compiler/backend/mir_c99_backend.cpp \
             compiler/backend/x86_64_backend.cpp \
             compiler/backend/aarch64_backend.cpp \
+            compiler/backend/aarch64_emitter.cpp \
+            compiler/backend/aarch64_codegen.cpp \
+            compiler/backend/aarch64_runtime.cpp \
             compiler/tooling/tooling.cpp \
             compiler/driver/main.cpp
 

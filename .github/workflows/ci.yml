@@ -78,7 +78,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ make gcc
+          sudo apt-get install -y --no-install-recommends g++ make gcc libssl-dev python3 openssl
       - name: Build compiler
         run: make -j2
       - name: Native AArch64 backend checks

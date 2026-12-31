@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/EmperorMK/rime/actions/workflows/ci.yml/badge.svg)](https://github.com/EmperorMK/rime/actions/workflows/ci.yml)
 
-> A systems programming language with a zero-dependency C++20 compiler, a direct native x86-64 backend, an initial native AArch64 backend, and an ISO C99 fallback. No GC, no LLVM, no runtime scheduler: memory safety and data-race freedom are decided at compile time.
+> A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and an ISO C99 fallback. No GC, no LLVM, no runtime scheduler: memory safety and data-race freedom are decided at compile time.
 
-**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus direct native x86-64 and initial AArch64 backends) in which every integration program is verified byte-identical on both backends.
+**Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus direct native x86-64 and AArch64 backends) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,081,680 bytes, zero warnings; **310/310 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,237,344 bytes, zero warnings; **310/310 tests passing** locally with gcc (optional clang strict-C checks run when clang is installed). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
 >
 > **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums on [`releases`](https://github.com/EmperorMK/rime/releases).
 
@@ -18,12 +18,12 @@
   → MIR: flat-arena IR, verifier, optimizer
        (inlining, strength reduction, copy propagation,
         loop-invariant promotion, peephole passes)
-  → native backends: x86-64 direct asm (SysV ABI, full coverage); AArch64 direct asm (AAPCS64, initial subset)
+  → native backends: x86-64 direct asm (SysV ABI, full coverage); AArch64 direct asm (AAPCS64, full integration coverage on Linux arm64)
   → ISO C99 backend: bootstrap path and parity oracle
   → runtime helpers: regions, channels, atomics, vec/map, arena
 ```
 
-The native backend declines with a diagnostic instead of miscompiling, and the driver falls back to C99 with a note. On Linux x86-64, all 55 runnable `tests/integration/` programs compile natively with zero declines and match C99 byte-for-byte (`tests/native_sweep.sh`, run in CI). The initial native AArch64 backend (`--native --arch aarch64` or `--emit-asm --arch aarch64`) covers the scalar/str/direct-call subset: 9 of the 55 integration programs compile and match C99 under cross-build + QEMU (`tests/aarch64_native.sh`), and the `native-aarch64` CI job runs it on Linux arm64. Other AArch64 constructs decline and fall back to C99.
+The native backends decline with a diagnostic instead of miscompiling, and the driver falls back to C99 with a note. On Linux x86-64 and Linux arm64, all 55 runnable `tests/integration/` programs compile natively with zero declines and match C99 byte-for-byte (`tests/native_sweep.sh` on Linux x86-64; `tests/aarch64_native.sh` under cross-build + QEMU or natively on Linux arm64, and the `native-aarch64` CI job on Ubuntu arm64). Both Linux x86-64 and Linux arm64 default to their native backend in Debug; other hosts default to portable C99. A few unsupported extern call shapes on AArch64 (more than 8 GP or 8 FP argument registers, aggregate arguments/returns over 16 bytes, extern `str` returns) still decline and fall back to C99.
 
 ## Measured (2026-12-29, 2-CPU container, indicative)
 
@@ -96,7 +96,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - Runtime is parity with Rust on 4 of 5 workloads and a clear loss on `collatz` (Rime and gcc-compiled C are ~2x slower than LLVM-backed Rust/Zig; this is inherited gcc codegen).
 - The Rime build time above includes the `gcc` invocation of the C99 bootstrap backend; the Rime frontend itself is sub-millisecond, and a cached incremental rebuild of the same project took 3.7 ms (vs. 132.5 ms cold).
 - Fresh 9-run interleaved Rime vs `gcc -O3` C harness (2026-12-29, outputs match on all five): the C99 path tracks C on the larger workloads (`fib` 0.94x, `primes` 1.13x, `collatz` 1.01x, `mandelbrot` 1.00x) and is 0.59x on the sub-2 ms `match_eval`; the native x86-64 backend is faster on `collatz` (0.89x), `match_eval` (0.83x) and `primes` (0.95x), near parity on `fib` (1.04x), and slower on `mandelbrot` (1.51x).
-- **Current limits (`rime 0.1.0-stable`):** package manager supports path dependencies and local/static HTTP(S) registries with semver constraints and a checksummed `rime.lock` (no hosted registry or publishing), a flat module namespace, native x86-64 backend with complete coverage on Linux x86-64 (declines still fall back to C99), an initial native AArch64 backend covering 9 of 55 integration programs, and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
+- **Current limits (`rime 0.1.0-stable`):** package manager supports path dependencies and local/static HTTP(S) registries with semver constraints and a checksummed `rime.lock` (no hosted registry or publishing), a flat module namespace, native x86-64 and AArch64 backends with complete 55/55 integration coverage on Linux x86-64 and Linux arm64 (both default in Debug there; unsupported AArch64 extern call shapes decline and fall back to C99), and no LLVM Release backend. See `KNOWN_LIMITATIONS.md`.
 - **Tests:** `make test` reports 310 passed, 0 failed in this container without `clang`; optional clang strict-C checks are skipped when `clang` is absent.
 
 ## Key Documents

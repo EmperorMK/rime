@@ -112,12 +112,14 @@ Nothing here is claimed as implemented elsewhere.
   `modules_stdlib` with `-std=c99 -Wall -Wextra -pedantic -Werror` (and via
   `rime build --cc`), with the aarch64 binaries executed under
   `qemu-aarch64 -L /usr/aarch64-linux-gnu`; repeat the matrix with
-  `tests/cross_matrix.sh`. Cross-linking TLS/OpenSSL requires an arm64 OpenSSL
-  sysroot (host `libssl-dev` headers cannot be used by the cross compiler),
-  so TLS remains cross-compile-only until that toolchain is installed.
+  `tests/cross_matrix.sh`. Cross-linking TLS/OpenSSL requires arm64 OpenSSL
+  development libraries in the cross sysroot; when they are present,
+  `tests/aarch64_native.sh` runs the TLS cases under QEMU too, and otherwise
+  skips just those two cases.
 - **Concurrency** is OS threads (`pthread`), not the planned M:N scheduler;
   `async`/`await` are specified but not implemented.
-- **Debug backend only:** the C99 bootstrap backend is the only codegen path;
+- **No LLVM/Cranelift release backend:** codegen is provided by the direct
+  native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.
 
 ## Tooling
@@ -238,31 +240,30 @@ aggregates:
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
-## Native AArch64 backend (initial milestone)
+## Native AArch64 backend
 
-The `AArch64Backend` (`compiler/backend/aarch64_backend.cpp`) emits Linux ELF
-AAPCS64 GNU-as assembly for a deliberately small MIR subset. It is selected on
-Linux aarch64 hosts by explicit `rime build`/`rime run --native`, on any Linux
-host by `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to
-cross-build), and by `--emit-asm --arch aarch64`. Default Debug selection on
-Linux aarch64 remains the portable C99 backend until coverage is complete.
+The `AArch64Backend` (`compiler/backend/aarch64_backend.cpp`,
+`aarch64_emitter.cpp`, `aarch64_codegen.cpp`, `aarch64_runtime.cpp`) emits
+Linux ELF AAPCS64 GNU-as assembly. It is the default Debug backend on Linux
+aarch64 hosts, is available on any Linux host via `--native --arch aarch64`
+(use `--cc aarch64-linux-gnu-gcc` to cross-build), and via
+`--emit-asm --arch aarch64`.
 
-- Supported: integer/bool/char/unit locals and parameters, scalar arithmetic,
-  bitwise and comparison operators, logical `and`/`or`, unary `-`/`!`/`~`,
-  casts, `str` locals/constants/parameters/returns and printing, direct and
-  `extern "C"` calls using up to eight integer argument registers (internal
-  `str` values use two consecutive registers; C `str` arguments pass the
-  pointer), control flow (`goto`, `switchBool`, `return`), and a `main`
-  wrapper.
-- Declines with an `aarch64 native backend:` diagnostic for floats, aggregates,
-  enums/`Option`/`Result`, projections, `inout`, regions, concurrency,
-  containers/`String`, files, sockets, TLS, stack-spilled call arguments, and
-  other runtime helpers.
-- Coverage: 9 of 55 runnable integration programs compile natively and match
-  C99 output (`hello`, `arith_control`, `extern_c`, `comptime`, `const_chain`,
-  `mir_opt`, `mod_priv_const`, `mod_priv_scope`, `pkg_vis_use`). Verified via
-  cross-build + `qemu-aarch64` on Linux x86-64 with `tests/aarch64_native.sh`,
-  and the CI `native-aarch64` job runs it natively on `ubuntu-24.04-arm`.
+- Full integration parity: all 55 runnable `tests/integration/*.rime` programs
+  compile natively with zero declines and match C99 stdout and exit codes.
+  Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
+  projections, `inout`, regions with allocation/free, `Drop` and container
+  element destructors, structured concurrency (scopes, tasks/join, bounded
+  channels, atomics), dynamic `String`/`Vec`/`Slice`/`Map`, files and stdin,
+  TCP sockets, OpenSSL TLS, `extern "C"` calls, and function pointers.
+- Remaining declines use an `aarch64 native backend:` diagnostic and automatic
+  fallback to C99: external calls with more than 8 GP or 8 FP argument
+  registers, external aggregate arguments/returns larger than 16 bytes,
+  external `str` returns, and `main` parameters other than none or `Args`.
+- Coverage is verified on Linux x86-64 with `aarch64-linux-gnu-gcc` +
+  `qemu-aarch64` via `tests/aarch64_native.sh`, and natively on Linux arm64 by
+  the CI `native-aarch64` job on `ubuntu-24.04-arm`. The TLS cases are skipped
+  only when arm64 OpenSSL development libraries are unavailable.
 
 ## Platform and environment
 
@@ -273,9 +274,9 @@ Linux aarch64 remains the portable C99 backend until coverage is complete.
   (MSYS2), via `tests/c99_platform.sh`. The compiler relies on POSIX headers
   (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style `__atomic_*`
   builtins; native Windows outside an MSYS2 environment is not supported. The
-  native x86-64 backend and its default Debug selection are Linux/x86-64 only;
-  Linux aarch64 can select the initial AArch64 backend with `--native`; all
-  other hosts default to the portable C99 backend.
+  native x86-64 and AArch64 backends and their default Debug selection cover
+  Linux x86-64 and Linux aarch64; all other hosts default to the portable C99
+  backend.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows

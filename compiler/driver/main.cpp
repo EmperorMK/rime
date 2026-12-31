@@ -268,7 +268,10 @@ void print_usage() {
 void print_version() {
     std::cout << "rime " << kRimeVersion << "\n";
     std::cout << "default-debug-backend: "
-              << (kNativeX86_64Supported ? "native-x86-64" : "c99") << "\n";
+              << (kNativeX86_64Supported
+                      ? "native-x86-64"
+                      : (kNativeAArch64Supported ? "native-aarch64" : "c99"))
+              << "\n";
 }
 
 bool tool_available(const std::string& tool) {
@@ -285,7 +288,7 @@ int run_doctor() {
               << (kNativeX86_64Supported
                       ? "available (linux-x86-64, default in Debug)"
                       : (kNativeAArch64Supported
-                             ? "available (linux-aarch64, explicit --native)"
+                             ? "available (linux-aarch64, default in Debug)"
                              : "unavailable (portable C99 default)"))
               << "\n";
     std::cout << "c compiler: " << cc << " (" << (cc_ok ? "ok" : "missing") << ")\n";
@@ -577,13 +580,14 @@ int main(int argc, char** argv) {
         out_path = executable_path(out_path);
     }
 
-    // Debug builds on Linux x86-64 use the native backend by default; it falls
-    // back to C99 automatically for constructs it does not support yet. Other
-    // hosts use the portable C99 backend by default because the native backend
-    // emits Linux x86-64 SysV assembly. An explicit --cc/CC selects the
-    // portable C99 path, --legacy-c99 forces C99, and release builds keep C99
-    // unless --native.
-    if (kNativeX86_64Supported && !native_backend && !no_native && !legacy_c99 &&
+    // Debug builds on Linux x86-64 and Linux aarch64 use the host native
+    // backend by default; it falls back to C99 automatically for constructs it
+    // does not support yet. Other hosts use the portable C99 backend by
+    // default because the native backends emit Linux ELF assembly. An explicit
+    // --cc/CC selects the portable C99 path, --legacy-c99 forces C99, and
+    // release builds keep C99 unless --native.
+    if ((kNativeX86_64Supported || kNativeAArch64Supported) &&
+        !native_backend && !no_native && !legacy_c99 &&
         !library_static && !library_shared && !cc_explicit &&
         profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
         native_backend = true;

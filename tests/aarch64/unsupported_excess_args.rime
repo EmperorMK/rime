@@ -1,0 +1,7 @@
+// Deliberately exceeds the AArch64 backend's supported external argument
+// register count so the backend's graceful decline path can be tested.
+extern "C" fn printf(fmt: cstr, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i32
+
+pub fn main() -> i32 {
+    return printf("x", 1, 2, 3, 4, 5, 6, 7, 8, 9)
+}
