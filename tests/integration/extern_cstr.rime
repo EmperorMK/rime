@@ -3,7 +3,7 @@
 @c_include("string.h")
 @c_include("stdlib.h")
 
-extern "C" fn strlen(s: cstr) -> u64
+extern "C" fn strlen(s: cstr) -> usize
 extern "C" fn getenv(name: cstr) -> cstr
 
 pub fn main() -> i32 {

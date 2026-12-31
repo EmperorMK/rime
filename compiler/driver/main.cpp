@@ -927,6 +927,7 @@ int main(int argc, char** argv) {
     else if (profile == rime::OptProfile::Release) opt_flag = debug_info ? "-O3 -g" : "-O3";
 
     std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
+    std::string tls_include_flag;
     std::string link_flags;
     for (const auto& lib : link_libs) link_flags += " -l" + shell_quote(lib);
     if (mir.uses_tls) {
@@ -942,6 +943,10 @@ int main(int argc, char** argv) {
                 if (fs::exists(fs::path(d) / "libssl.dylib", ec) ||
                     fs::exists(fs::path(d) / "libssl.a", ec)) {
                     link_flags += " -L" + shell_quote(d);
+                    fs::path inc = fs::path(d).parent_path() / "include";
+                    if (fs::exists(inc / "openssl" / "ssl.h", ec)) {
+                        tls_include_flag = " -I" + shell_quote(inc.string());
+                    }
                     break;
                 }
             }
@@ -952,7 +957,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     if (library_static) {
         fs::path obj_path = work_dir / "out.o";
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
                              " -fPIC -c " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(obj_path.string());
         rc = std::system(cc_cmd.c_str());
@@ -963,7 +968,7 @@ int main(int argc, char** argv) {
         }
         fs::remove(obj_path);
     } else if (library_shared) {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
                              " -fPIC -shared " + shell_quote(c_path.string()) + " -o " +
                              shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
@@ -990,7 +995,7 @@ int main(int argc, char** argv) {
                 rc = 1;
                 break;
             }
-            std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag +
+            std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag +
                                   " -c " + shell_quote(unit_c.string()) + " -o " +
                                   shell_quote(obj_path.string());
             rc = std::system(cc_cmd.c_str());
@@ -1022,7 +1027,7 @@ int main(int argc, char** argv) {
                               shell_quote(bin_path.string()) + pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());
     } else {
-        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + " " +
+        std::string cc_cmd = shell_quote(cc) + " -std=c99 -w " + opt_flag + tls_include_flag + " " +
                              shell_quote(c_path.string()) + " -o " + shell_quote(bin_path.string()) +
                              pthread_flag + link_flags;
         rc = std::system(cc_cmd.c_str());

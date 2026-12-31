@@ -11050,7 +11050,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl %eax, %edi\n";
-        text << "    movq 24(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call connect@PLT\n";
         text << "    testl %eax, %eax\n";
@@ -11161,13 +11161,18 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl $1, 80(%rsp)\n";
-        text << "    movl $1, %esi\n";
-        text << "    movl $2, %edx\n";
+        if (target_os == NativeTargetOS::MacOS) {
+            text << "    movl $0xffff, %esi\n";
+            text << "    movl $4, %edx\n";
+        } else {
+            text << "    movl $1, %esi\n";
+            text << "    movl $2, %edx\n";
+        }
         text << "    leaq 80(%rsp), %rcx\n";
         text << "    movl $4, %r8d\n";
         text << "    call setsockopt@PLT\n";
         text << "    movl 72(%rsp), %edi\n";
-        text << "    movq 24(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call bind@PLT\n";
         text << "    testl %eax, %eax\n";
@@ -11548,7 +11553,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    movslq %eax, %rax\n";
         text << "    movq %rax, 72(%rsp)\n";
         text << "    movl %eax, %edi\n";
-        text << "    movq 24(%r15), %rsi\n";
+        text << "    movq " << (target_os == NativeTargetOS::MacOS ? 32 : 24) << "(%r15), %rsi\n";
         text << "    movl 16(%r15), %edx\n";
         text << "    call connect@PLT\n";
         text << "    testl %eax, %eax\n";
