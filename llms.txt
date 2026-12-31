@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 56 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (319 tests without clang) plus committed native coverage sweeps gate every change in CI.
+Rime is early but measured: all 56 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (358 tests with clang, 328 without clang) plus committed native coverage sweeps gate every change in CI.
 
 ## Install
 
@@ -10,7 +10,7 @@ Build from source (Linux, x86-64, g++ with C++20):
 
     make -j2 && ./build/rime --version
 
-Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums, a combined `SHA256SUMS`, and GitHub build-provenance attestations are attached to each GitHub release.
+Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums, a combined `SHA256SUMS`, optional GPG-signed `SHA256SUMS.asc`, and GitHub build-provenance attestations are attached to each GitHub release.
 
 ## CLI
 
@@ -18,6 +18,7 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
     rime build|run|check [path] compile (Debug: native on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64/MSYS2, otherwise C99; Release: C99)
     rime emit c|h|asm [file]     emit C source, C header, or assembly
     rime fmt|lint|doc|test       format, lint, document, run tests
+    rime publish [dir] [--registry <url|dir>] [--token <token>]
     rime doctor                  check compiler, tools, cache, and registry setup
     rime --version|version      print compiler version and default backend
     rime explain <CODE>          look up a diagnostic code
@@ -32,6 +33,6 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
 
 ## Docs
 
-See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; AArch64 Windows is not supported), package manager limited to path dependencies and local/static HTTP(S) registries with a checksummed lockfile (no hosted registry or publishing), flat module namespace, and no offline/GPG signing or reproducible builds yet.
+See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; AArch64 Windows is not supported), package manager with local/static HTTP(S) registries, `rime publish`, and a checksummed lockfile (no global public registry or cross-package constraint unification), flat module namespace, and no LLVM Release backend. `tools/registry_server.py` is a reference authenticated registry server; `tools/verify_release.sh` verifies checksums, optional GPG signatures, and build provenance.
 
 License: MIT.

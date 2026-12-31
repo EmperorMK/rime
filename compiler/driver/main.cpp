@@ -970,7 +970,8 @@ int main(int argc, char** argv) {
     if (reproducible) {
         std::error_code rec;
         fs::path cwd = fs::current_path(rec);
-        if (!rec) repro_flag = " -fdebug-prefix-map=" + shell_quote(cwd.string()) + "=. ";
+        if (!rec) repro_flag = " -fdebug-prefix-map=" + shell_quote(cwd.string()) + "=. " +
+                               "-fdebug-prefix-map=" + shell_quote(work_dir.string()) + "=. ";
     }
     std::string prof_flag = profile_build ? " -pg " : "";
     opt_flag += prof_flag;

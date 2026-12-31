@@ -32,8 +32,15 @@ Nothing here is claimed as implemented elsewhere.
   duplicate names, tampered registry packages, and lockfile parse errors are
   rejected. A dependency name is a module prefix (`use dep`, `use dep.mod`),
   and the build cache key includes dependency metadata, versions, sources,
-  and checksums. There is no hosted registry, publishing workflow,
-  authentication, or cross-package constraint unification.
+  and checksums. `rime publish [dir] --registry <dir|url>` publishes a package
+  (local registries copy `<name>/<version>/`; HTTP(S) registries use an
+  authenticated `PUT` with `Authorization: Bearer` from `RIME_REGISTRY_TOKEN`
+  or `--token`). `tools/registry_server.py` is a reference hosted registry
+  server with public `GET`/`HEAD` and token-authenticated `PUT` for package
+  tarballs and index files. A dependency name is a module prefix (`use dep`,
+  `use dep.mod`), and the build cache key includes dependency metadata,
+  versions, sources, and checksums. There is no global public registry service,
+  no cross-package constraint unification, and no package signing.
 - **Dynamic containers are partial:** `Vec<T>` and `Slice<T>` exist as handles
   (`vec<T>(cap)`, `.len()`, `.capacity()`, `.is_empty()`, `.push`, `.get`, `.pop`,
   `.set`, `.as_slice()`, `.slice(a, b)`, `.clear()`), plus postfix indexing `v[i]` for `Vec<T>` and `args[i]` for `Args` (i64 index, bounds-checked
@@ -55,12 +62,13 @@ Nothing here is claimed as implemented elsewhere.
   Vec's scope is rejected (`E0441`, `E0442`); passing a Vec and a slice of it to the same call
   is rejected (`E0443`); storing or sending a slice in a struct, container, channel, or spawned
   task is rejected (`E0444`); and slicing a temporary Vec is rejected (`E0445`). Slices are
-  still invalidated by Vec growth. Fixed inline arrays `[T; N]` (`N > 0`) are
+  still invalidated by Vec growth. Fixed inline arrays `[T; N]` (`N >= 0`) are
   supported as stack/inline aggregates: literals `[e0, e1, ...]`, indexed
   reads and writes with bounds checks that abort on out-of-bounds, `.len()`,
   storage in structs, parameters and returns, and copy semantics when the
-  element type is copyable. Empty arrays (`[]`/`[T; 0]`) and array slicing are
-  not supported. `str` plus the built-in growable `String`
+  element type is copyable. Empty arrays (`[T; 0]` and typed `[]`) are
+  supported, arrays expose `.as_slice()` and `.slice(start, end)`, and
+  array-typed constants are lowered as inline aggregates. `str` plus the built-in growable `String`
   handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until
@@ -130,19 +138,26 @@ Nothing here is claimed as implemented elsewhere.
 ## Tooling
 
 - **LSP** covers diagnostics, document symbols, hover, definition, completion,
-  references, prepareRename, and rename, including across local `use` imports:
-  diagnostics load imported modules, definition/hover/completion include
-  declarations from imported files, and references/rename operate across the
-  current file's import graph plus open reverse importers. It has no semantic
-  tokens, and references/rename are still lexical identifier-match based rather
-  than scope-aware. Completion offers keywords, built-in types, document and
-  imported declarations, and member-method names.
+  references, prepareRename, rename, and semantic tokens
+  (`textDocument/semanticTokens/full`). It indexes open documents plus
+  `.rime` files under the nearest manifest root (or sibling files when no
+  manifest exists), so references and rename follow both forward imports and
+  reverse importers even when the importing file is not open. Local
+  references/rename are scope-aware with shadowing; top-level symbols resolve
+  across the indexed import graph. Completion offers keywords, built-in types,
+  document and imported declarations, and member-method names. Incremental
+  indexing and code actions/formatting are not implemented.
 - **Debug info:** the C99 backend emits `#line` directives mapping generated C
-  back to `.rime`; Debug/Dev builds compile with `-g`, and `--debug-info` adds
-  `-g` to Release builds. The native x86-64 and AArch64 backends emit `.file`
-  and `.loc` DWARF line-table directives for source-level addresses; native
-  variable/type debug info and debugger/profiler integration are not yet
-  implemented. `rime --version`/`rime version` and `rime doctor` report
+  back to `.rime`, and Debug/Dev builds compile with `-g`; `--debug-info` adds
+  `-g` to Release builds. Native x86-64 and AArch64 ELF/Linux builds emit `.file`
+  and `.loc` line tables, and `--debug-info` additionally emits DWARF 4
+  subprograms, named locals (`DW_OP_fbreg` locations), and base/opaque struct
+  types while disabling native inlining and local register promotion for
+  accurate scopes and values. macOS and Windows native output keeps the line
+  table without the variable/type DIEs. `--profile` adds `-pg` for
+  gprof-compatible `gmon.out` profiles, and `--reproducible` normalizes source
+  paths and native object names so repeated builds across paths are
+  byte-identical. `rime --version`/`rime version` and `rime doctor` report
   version, default backend, detected tools, cache, and registry configuration.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not
@@ -304,9 +319,12 @@ and via `--emit-asm --arch aarch64 --os linux|macos`.
   and Windows x86-64 (MSYS2) are built on version tags, with per-file SHA-256
   files, a combined `SHA256SUMS`, and GitHub build-provenance attestations for
   each binary and `SHA256SUMS` (verify with
-  `gh attestation verify <artifact> --repo EmperorMK/rime`).
-  Offline/GPG release signing and reproducible-build verification are not
-  implemented yet.
+  `gh attestation verify <artifact> --repo EmperorMK/rime`). Optional GPG
+  signing of `SHA256SUMS` runs when `RIME_GPG_PRIVATE_KEY` (and optionally
+  `RIME_GPG_PASSPHRASE`, `RIME_GPG_KEY_ID`) is configured, producing
+  `SHA256SUMS.asc`. `tools/verify_release.sh <dir>` verifies checksums,
+  optional signatures, and attestations. `--reproducible` builds are verified
+  across source paths by `tests/reproducible_build.sh`.
 - The bootstrap `--legacy-c99` emitter does not support built-in str method calls (out-of-range function index); the supported C99 path is the MIR backend, reached via the native fallback.
 
 ## Performance

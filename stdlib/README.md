@@ -28,7 +28,7 @@ pub fn main() -> i32 {
 }
 ```
 
-Module resolution: for an importing file in directory `D`, the compiler searches `D` and each parent directory for `<path>.rime` and `<dir>/stdlib/<path>.rime` (local modules shadow the standard library). Manifests can declare path dependencies (`name = { path = "../dep" }`) and registry dependencies with semver constraints (`name = { version = "^1.2.0" }`) under `[dependencies]`, resolved transitively from a local registry directory or a static HTTP(S) registry (`RIME_REGISTRY`); `rime.lock` pins registry versions and checksums. A dependency name is a top-level module prefix (`use helper`, `use helper.math`).
+Module resolution: for an importing file in directory `D`, the compiler searches `D` and each parent directory for `<path>.rime` and `<dir>/stdlib/<path>.rime` (local modules shadow the standard library). Manifests can declare path dependencies (`name = { path = "../dep" }`) and registry dependencies with semver constraints (`name = { version = "^1.2.0" }`) under `[dependencies]`, resolved transitively from a local registry directory or a static HTTP(S) registry (`RIME_REGISTRY`); `rime.lock` pins registry versions and checksums. `rime publish [dir] --registry <dir|url>` publishes packages to local or authenticated HTTP(S) registries (`RIME_REGISTRY_TOKEN`/`--token`), and `tools/registry_server.py` provides a reference authenticated registry server. A dependency name is a top-level module prefix (`use helper`, `use helper.math`).
 
 Planned strict separation (still to implement):
 - `core/` — Allocator-free, OS-free primitives (`Option`, `Result`, slices, atomics, numerics, traits, `Pool` interfaces).
