@@ -6018,9 +6018,19 @@ private:
         const TypeKind k = kind(st.op.type_id);
         if (k == TypeKind::Str) {
             if (!eval_operand(st.op)) return false;
-            text_ << "    movq %rax, %rdi\n";
-            text_ << "    movl $1, %esi\n";
-            text_ << "    movq stdout@GOTPCREL(%rip), %rax\n    movq (%rax), %rcx\n";
+            if (target_os_ == NativeTargetOS::Windows) {
+                text_ << "    pushq %rax\n";
+                text_ << "    subq $8, %rsp\n";
+                text_ << "    call .Lrime_win_stdout\n";
+                text_ << "    addq $8, %rsp\n";
+                text_ << "    popq %rdi\n";
+                text_ << "    movq %rax, %rcx\n";
+                text_ << "    movl $1, %esi\n";
+            } else {
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    movl $1, %esi\n";
+                text_ << "    movq stdout@GOTPCREL(%rip), %rax\n    movq (%rax), %rcx\n";
+            }
             text_ << "    call fwrite@PLT\n";
             if (st.newline) text_ << "    movl $10, %edi\n    call putchar@PLT\n";
             return true;
@@ -6200,7 +6210,12 @@ private:
                     return !loc.is_inout && !loc.is_arena && !loc.is_conc_scope;
                 };
                 std::vector<StackItem> stack_items;
-                const bool sret = is_memory_aggregate(sig.ret_type);
+                const bool win_ext = sig.is_extern && target_os_ == NativeTargetOS::Windows;
+                bool sret = is_memory_aggregate(sig.ret_type);
+                if (win_ext && is_aggregate_kind(kind(sig.ret_type)) &&
+                    layouts_.of(sig.ret_type).size > 8) {
+                    sret = true;
+                }
                 if (sret && (!t.has_call_dest || !t.call_dest.proj.empty()))
                     return fail("native backend: unsupported large aggregate call destination");
                 auto count_int = [](const std::vector<AbiPart>& parts) {
@@ -6216,7 +6231,6 @@ private:
                 int regs_used = sret ? 1 : 0;
                 int xregs_used = 0;
                 int scratch_slots = 0;
-                const bool win_ext = sig.is_extern && target_os_ == NativeTargetOS::Windows;
                 if (win_ext) {
                     int win_slot_used = sret ? 1 : 0;
                     auto stage_gp = [&](int off, bool direct) {
@@ -8839,6 +8853,22 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         }
     }
 
+    if (target_os == NativeTargetOS::Windows) {
+        // MSYS2/Cygwin stdio streams are macros over __getreent()->_stdin/_stdout/_stderr.
+        text << "    .p2align 4\n";
+        for (const auto& ent : {
+                 std::pair<const char*, int>{".Lrime_win_stdout", 16},
+                 std::pair<const char*, int>{".Lrime_win_stdin", 8},
+                 std::pair<const char*, int>{".Lrime_win_stderr", 24}}) {
+            text << ent.first << ":\n";
+            text << "    subq $40, %rsp\n";
+            text << "    call __getreent\n";
+            text << "    addq $40, %rsp\n";
+            text << "    movq " << ent.second << "(%rax), %rax\n";
+            text << "    ret\n";
+        }
+    }
+
     emit_concurrency_runtime(text);
 
     // Arena runtime: arena = { void* head }; chunk = { void* prev; size_t cap; size_t used; u8 data[]; }.
@@ -8981,10 +9011,17 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    pushq %rbx\n";
     text << "    pushq %r12\n";
     text << "    movq %rdi, %rbx\n";
-    text << "    leaq .Lrime_line_buf(%rip), %rdi\n";
-    text << "    leaq .Lrime_line_cap(%rip), %rsi\n";
-    text << "    movq stdin@GOTPCREL(%rip), %rax\n";
-    text << "    movq (%rax), %rdx\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    call .Lrime_win_stdin\n";
+        text << "    movq %rax, %rdx\n";
+        text << "    leaq .Lrime_line_buf(%rip), %rdi\n";
+        text << "    leaq .Lrime_line_cap(%rip), %rsi\n";
+    } else {
+        text << "    leaq .Lrime_line_buf(%rip), %rdi\n";
+        text << "    leaq .Lrime_line_cap(%rip), %rsi\n";
+        text << "    movq stdin@GOTPCREL(%rip), %rax\n";
+        text << "    movq (%rax), %rdx\n";
+    }
     text << "    call getline@PLT\n";
     text << "    testq %rax, %rax\n";
     text << "    jle .Lrime_stdin_read_line_none\n";
@@ -9016,11 +9053,19 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    pushq %rbp\n";
     text << "    movq %rsp, %rbp\n";
     text << "    subq $16, %rsp\n";
-    text << "    leaq .Lrime_all_buf(%rip), %rdi\n";
-    text << "    leaq .Lrime_all_cap(%rip), %rsi\n";
-    text << "    movl $-1, %edx\n";
-    text << "    movq stdin@GOTPCREL(%rip), %rax\n";
-    text << "    movq (%rax), %rcx\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    call .Lrime_win_stdin\n";
+        text << "    movq %rax, %rcx\n";
+        text << "    leaq .Lrime_all_buf(%rip), %rdi\n";
+        text << "    leaq .Lrime_all_cap(%rip), %rsi\n";
+        text << "    movl $-1, %edx\n";
+    } else {
+        text << "    leaq .Lrime_all_buf(%rip), %rdi\n";
+        text << "    leaq .Lrime_all_cap(%rip), %rsi\n";
+        text << "    movl $-1, %edx\n";
+        text << "    movq stdin@GOTPCREL(%rip), %rax\n";
+        text << "    movq (%rax), %rcx\n";
+    }
     text << "    call getdelim@PLT\n";
     text << "    testq %rax, %rax\n";
     text << "    js .Lrime_stdin_read_all_empty\n";
@@ -10608,8 +10653,13 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << ".Lrime_panic_oob:\n";
     text << "    pushq %rbp\n";
     text << "    movq %rsp, %rbp\n";
-    text << "    movq stderr@GOTPCREL(%rip), %rax\n";
-    text << "    movq (%rax), %rdi\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    call .Lrime_win_stderr\n";
+        text << "    movq %rax, %rdi\n";
+    } else {
+        text << "    movq stderr@GOTPCREL(%rip), %rax\n";
+        text << "    movq (%rax), %rdi\n";
+    }
     text << "    leaq .Lrime_panic_oob_str(%rip), %rsi\n";
     text << "    xorl %eax, %eax\n";
     text << "    call fprintf@PLT\n";

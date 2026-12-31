@@ -62,14 +62,14 @@ for i in range(nsyms):
 if 'main' not in defined:
     print('missing defined symbol main')
     sys.exit(1)
-if '__imp_stdout' not in undefined:
-    print('missing undefined symbol __imp_stdout')
+if '__getreent' not in undefined:
+    print('missing undefined symbol __getreent')
     sys.exit(1)
 if 'fwrite' not in undefined and 'fprintf' not in undefined:
     print('missing libc symbol reference')
     sys.exit(1)
 for name in undefined:
-    if name.startswith('_') and not name.startswith('__imp_'):
+    if name.startswith('_') and not name.startswith('__imp_') and name != '__getreent':
         print(f'non-Windows symbol name: {name}')
         sys.exit(1)
 PY

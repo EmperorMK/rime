@@ -451,7 +451,7 @@ if "$RIME" --emit-asm tests/integration/const_chain.rime --arch x86_64 --os maco
    && "$RIME" --emit-asm tests/integration/hello.rime --arch x86_64 --os windows > "$WINDOWS_X86_ASM" 2>/dev/null \
    && grep -q '^main:' "$WINDOWS_X86_ASM" \
    && grep -q 'call .Lrime_win_fwrite' "$WINDOWS_X86_ASM" \
-   && grep -q '__imp_stdout' "$WINDOWS_X86_ASM" \
+   && grep -q 'call __getreent' "$WINDOWS_X86_ASM" \
    && ! grep -q '@PLT' "$WINDOWS_X86_ASM" \
    && ! grep -q 'GNU-stack' "$WINDOWS_X86_ASM"; then
     pass "cli --emit-asm --os macos and windows"
