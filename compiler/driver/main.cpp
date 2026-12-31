@@ -263,6 +263,8 @@ void print_usage() {
               << "  rime lint  <file.rime|dir>...\n"
               << "  rime doc   <file.rime|dir>... [-o <out.md>]\n"
               << "  rime test  [file.rime|dir]\n"
+              << "  rime debug [file.rime|dir] [--release] [--native|--no-native] [--debugger <cmd>] [-- <args>]\n"
+              << "  rime profile [file.rime|dir] [--release] [--native|--no-native] [-- <args>]\n"
               << "  rime publish [dir] [--registry <url|dir>] [--token <token>]  (or RIME_REGISTRY_TOKEN)\n"
               << "  rime lsp\n"
               << "  rime doctor                            check compiler, tools, cache, and registry setup\n"
@@ -360,6 +362,122 @@ std::string generate_c_header(const rime::SemanticInfo& sem) {
     }
     h << "\n#endif\n";
     return h.str();
+}
+
+int run_debug_profile_command(int argc, char** argv, const char* rime_exe, bool profile_mode) {
+    std::string input = ".";
+    bool input_set = false;
+    std::vector<std::string> build_flags;
+    std::vector<std::string> program_args;
+    std::string debugger;
+    bool args_separator = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        if (args_separator) {
+            program_args.push_back(a);
+            continue;
+        }
+        if (a == "--") {
+            args_separator = true;
+            continue;
+        }
+        if (a == "--release" || a == "--dev" || a == "--native" || a == "--no-native") {
+            build_flags.push_back(a);
+            continue;
+        }
+        if ((a == "--arch" || a == "--os" || a == "--target-os") && i + 1 < argc) {
+            build_flags.push_back(a);
+            build_flags.push_back(argv[++i]);
+            continue;
+        }
+        if (a == "--debugger" && i + 1 < argc && !profile_mode) {
+            debugger = argv[++i];
+            continue;
+        }
+        if (!a.empty() && a[0] == '-') {
+            std::cerr << "error: unknown " << (profile_mode ? "profile" : "debug")
+                      << " option '" << a << "'\n";
+            return 1;
+        }
+        if (input_set) {
+            std::cerr << "error: unexpected argument '" << a << "'\n";
+            return 1;
+        }
+        input = a;
+        input_set = true;
+    }
+
+    std::error_code tec;
+    fs::path temp_root = fs::temp_directory_path(tec);
+    if (tec || temp_root.empty()) temp_root = "/tmp";
+    std::string tmpl = (temp_root / "rime_debug_XXXXXX").string();
+    std::vector<char> tbuf(tmpl.begin(), tmpl.end());
+    tbuf.push_back('\0');
+    char* td = mkdtemp(tbuf.data());
+    if (!td) {
+        std::cerr << "error: could not create temporary directory for "
+                  << (profile_mode ? "profiling" : "debugging") << "\n";
+        return 1;
+    }
+    fs::path tmp_dir(td);
+    fs::path out_path = tmp_dir / (profile_mode ? "profile_bin" : "debug_bin");
+    const std::string actual_bin = executable_path(out_path.string());
+
+    std::string build_cmd = shell_quote(rime_exe) + " build " + shell_quote(input) +
+                             " --debug-info -o " + shell_quote(out_path.string());
+    if (profile_mode) build_cmd += " --profile";
+    for (const std::string& f : build_flags) build_cmd += " " + shell_quote(f);
+    int build_rc = std::system(build_cmd.c_str());
+    if (build_rc == -1 || !WIFEXITED(build_rc) || WEXITSTATUS(build_rc) != 0) {
+        std::error_code ec;
+        fs::remove_all(tmp_dir, ec);
+        return 1;
+    }
+
+    std::string args_suffix;
+    for (const std::string& pa : program_args) args_suffix += " " + shell_quote(pa);
+
+    if (profile_mode) {
+        std::string run_cmd = shell_quote(actual_bin) + args_suffix;
+        int run_rc = std::system(run_cmd.c_str());
+        int code = (run_rc != -1 && WIFEXITED(run_rc)) ? WEXITSTATUS(run_rc) : 1;
+        std::error_code ec;
+        if (fs::exists("gmon.out", ec)) {
+            std::cerr << "profile: wrote gmon.out; inspect with: gprof " << shell_quote(actual_bin)
+                      << " gmon.out\n";
+            std::cerr << "profile: profiling binary kept at " << actual_bin << "\n";
+        } else {
+            std::cerr << "profile: gmon.out was not produced; removing " << tmp_dir.string() << "\n";
+            fs::remove_all(tmp_dir, ec);
+        }
+        return code;
+    }
+
+    if (debugger.empty()) {
+        const char* env_dbg = std::getenv("RIME_DEBUGGER");
+        if (env_dbg && *env_dbg) debugger = env_dbg;
+    }
+    if (debugger.empty()) {
+        if (tool_available("gdb")) {
+            debugger = "gdb";
+        } else if (tool_available("lldb")) {
+            debugger = "lldb";
+        } else {
+            std::cerr << "error: no debugger found (install gdb or lldb, or pass --debugger <cmd>)\n";
+            std::error_code ec;
+            fs::remove_all(tmp_dir, ec);
+            return 1;
+        }
+    }
+    const bool is_lldb = fs::path(debugger).filename().string().find("lldb") != std::string::npos;
+    std::string debug_cmd = shell_quote(debugger) + (is_lldb ? " -- " : " --args ") +
+                             shell_quote(actual_bin) + args_suffix;
+    std::cerr << "debug: launching " << debugger << " on " << actual_bin << "\n";
+    int debug_rc = std::system(debug_cmd.c_str());
+    int code = (debug_rc != -1 && WIFEXITED(debug_rc)) ? WEXITSTATUS(debug_rc) : 1;
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    return code;
 }
 
 } // namespace
@@ -460,6 +578,12 @@ int main(int argc, char** argv) {
     if (cmd == "test") {
         std::string target = (argc >= 3) ? argv[2] : "tests";
         return rime::cmd_test(target, argv[0]);
+    }
+    if (cmd == "debug") {
+        return run_debug_profile_command(argc, argv, argv[0], false);
+    }
+    if (cmd == "profile") {
+        return run_debug_profile_command(argc, argv, argv[0], true);
     }
 
     std::string input_path;

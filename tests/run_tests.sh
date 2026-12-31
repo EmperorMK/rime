@@ -1241,6 +1241,35 @@ if (cd "$TMP_P7" && RIME_CACHE_DIR="$TMP_P7/prof_cache" "$RIME_ABS" build "$TMP_
 else
     fail "native --profile produces gmon.out"
 fi
+cat > "$TMP_P7/fake_debugger.sh" <<'EOF'
+#!/bin/sh
+echo "FAKE_ARGS:$*"
+if [ "$1" = "--args" ]; then
+    shift
+    "$@"
+fi
+EOF
+chmod +x "$TMP_P7/fake_debugger.sh"
+ROOT_ABS="$(pwd)"
+DEBUG_OUT="$("$RIME" debug "$TMP_P7/native_dbg.rime" --debugger "$TMP_P7/fake_debugger.sh" -- --flag value 2>&1)"
+if [[ "$DEBUG_OUT" == *"FAKE_ARGS:--args"* \
+   && "$DEBUG_OUT" == *"--flag value"* \
+   && "$DEBUG_OUT" == *"42"* ]]; then
+    pass "rime debug builds and launches the selected debugger"
+else
+    fail "rime debug got [$DEBUG_OUT]"
+fi
+rm -rf "$TMP_P7/profile_wrap"
+mkdir -p "$TMP_P7/profile_wrap"
+if (cd "$TMP_P7/profile_wrap" \
+    && RIME_CACHE_DIR="$TMP_P7/prof_cache" "$RIME_ABS" profile "$ROOT_ABS/tests/integration/hello.rime" >"$TMP_P7/profile_wrap/out.log" 2>&1 \
+    && grep -q 'hello from rime' "$TMP_P7/profile_wrap/out.log" \
+    && grep -q 'profile: wrote gmon.out' "$TMP_P7/profile_wrap/out.log" \
+    && [ -f "$TMP_P7/profile_wrap/gmon.out" ]); then
+    pass "rime profile builds, runs, and reports gmon.out"
+else
+    fail "rime profile got $(cat "$TMP_P7/profile_wrap/out.log" 2>/dev/null)"
+fi
 if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" -lm 2>/dev/null \
    && [ "$("$TMP_P7/arith_native")" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then
