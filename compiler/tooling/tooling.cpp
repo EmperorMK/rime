@@ -1481,6 +1481,196 @@ std::string canonical_dir(const fs::path& p) {
 
 } // namespace
 
+std::string combine_constraint_text(const std::vector<std::string>& parts) {
+    std::vector<std::string> unique;
+    for (const auto& part : parts) {
+        if (part.empty()) continue;
+        if (std::find(unique.begin(), unique.end(), part) == unique.end()) unique.push_back(part);
+    }
+    std::string out;
+    for (size_t i = 0; i < unique.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += unique[i];
+    }
+    return out;
+}
+
+std::string constraint_display(const std::string& constraint) {
+    return constraint.empty() ? "*" : constraint;
+}
+
+bool unify_manifest_constraints(const std::vector<RawDependency>& root_deps,
+                                 const fs::path& root_base,
+                                 const std::map<std::string, LockEntry>& lock,
+                                 std::map<std::string, std::string>& combined_out,
+                                 std::string& error) {
+    struct PendingDep {
+        RawDependency raw;
+        fs::path base_dir;
+    };
+    std::map<std::string, std::vector<std::string>> constraints;
+    std::map<std::string, fs::path> path_choices;
+    std::set<std::string> expanded;
+    std::vector<PendingDep> pending;
+    for (const auto& raw : root_deps) pending.push_back({raw, root_base});
+
+    while (!pending.empty()) {
+        for (const auto& item : pending) {
+            const RawDependency& raw = item.raw;
+            VersionConstraint parsed;
+            std::string perr;
+            if (!parse_version_constraint(raw.version, parsed, perr)) {
+                error = "dependency '" + raw.name + "' has invalid version constraint '" +
+                        raw.version + "': " + perr;
+                return false;
+            }
+            constraints[raw.name].push_back(raw.version);
+            if (!raw.path.empty()) {
+                fs::path dep_dir = fs::path(raw.path);
+                if (dep_dir.is_relative()) dep_dir = item.base_dir / dep_dir;
+                std::error_code ec;
+                if (!fs::is_directory(dep_dir, ec)) {
+                    error = "dependency '" + raw.name + "' path '" + raw.path +
+                            "' is not a directory";
+                    return false;
+                }
+                std::string canon = canonical_dir(dep_dir);
+                auto pit = path_choices.find(raw.name);
+                if (pit != path_choices.end() && pit->second.string() != canon) {
+                    error = "duplicate dependency name '" + raw.name + "' (resolves to both '" +
+                            pit->second.string() + "' and '" + canon + "')";
+                    return false;
+                }
+                path_choices[raw.name] = fs::path(canon);
+            } else {
+                auto mit = path_choices.find(raw.name);
+                if (mit != path_choices.end()) {
+                    error = "dependency '" + raw.name +
+                            "' is requested both as a path dependency and from a registry";
+                    return false;
+                }
+            }
+        }
+        pending.clear();
+
+        for (const auto& kv : constraints) {
+            const std::string& name = kv.first;
+            const std::string combined = combine_constraint_text(kv.second);
+            const std::string display = constraint_display(combined);
+            VersionConstraint constraint;
+            std::string cerr;
+            if (!parse_version_constraint(combined, constraint, cerr)) {
+                error = "dependency '" + name + "' has invalid version constraint '" + combined +
+                        "': " + cerr;
+                return false;
+            }
+            fs::path dep_dir;
+            std::string source;
+            std::string resolved_version;
+            auto pit = path_choices.find(name);
+            if (pit != path_choices.end()) {
+                source = "path";
+                dep_dir = pit->second;
+            } else {
+                source = "registry";
+                const std::string root = registry_root();
+                auto lock_it = lock.find(name);
+                const LockEntry* locked = lock_it == lock.end() ? nullptr : &lock_it->second;
+                if (is_registry_url(root)) {
+                    if (!prepare_remote_registry_package(root, name, constraint, display, locked,
+                                                         dep_dir, resolved_version, error)) {
+                        return false;
+                    }
+                } else {
+                    fs::path pkg_root = fs::path(root) / name;
+                    std::error_code ec;
+                    if (!fs::is_directory(pkg_root, ec)) {
+                        error = "dependency '" + name + "' not found in registry '" + root + "'";
+                        return false;
+                    }
+                    std::string candidate_version;
+                    if (locked && locked->source == "registry") {
+                        SemVer lv;
+                        if (parse_semver(locked->version, lv) && version_satisfies(lv, constraint)) {
+                            fs::path locked_dir = pkg_root / locked->version;
+                            if (fs::is_directory(locked_dir, ec)) {
+                                candidate_version = locked->version;
+                            } else {
+                                error = "locked version '" + locked->version + "' of dependency '" +
+                                        name + "' not found in registry '" + root + "'";
+                                return false;
+                            }
+                        }
+                    }
+                    if (candidate_version.empty()) {
+                        bool found = false;
+                        SemVer best;
+                        std::string best_str;
+                        for (fs::directory_iterator it(pkg_root, ec), end; !ec && it != end; it.increment(ec)) {
+                            if (!it->is_directory(ec)) continue;
+                            std::string vname = it->path().filename().string();
+                            SemVer sv;
+                            if (!parse_semver(vname, sv)) continue;
+                            if (!version_satisfies(sv, constraint)) continue;
+                            if (!found || compare_semver(sv, best) > 0) {
+                                found = true;
+                                best = sv;
+                                best_str = vname;
+                            }
+                        }
+                        if (!found) {
+                            error = "no version of dependency '" + name + "' in registry '" +
+                                    root + "' satisfies '" + display + "'";
+                            return false;
+                        }
+                        candidate_version = best_str;
+                    }
+                    dep_dir = pkg_root / candidate_version;
+                    resolved_version = candidate_version;
+                }
+            }
+            const std::string canon = canonical_dir(dep_dir);
+            fs::path dep_manifest_path = fs::path(canon) / "rime.toml";
+            std::error_code ec;
+            if (!fs::is_regular_file(dep_manifest_path, ec)) {
+                if (source == "registry") {
+                    error = "dependency '" + name + "' not found in registry '" + registry_root() + "'";
+                } else {
+                    error = "dependency '" + name + "' has no rime.toml in '" + canon + "'";
+                }
+                return false;
+            }
+            Manifest dep_manifest;
+            std::vector<RawDependency> dep_raw;
+            if (!parse_manifest_file(dep_manifest_path, dep_manifest, dep_raw, error)) return false;
+            SemVer dep_semver;
+            if (!parse_semver(dep_manifest.version, dep_semver)) {
+                error = "dependency '" + name + "' has invalid version '" + dep_manifest.version + "'";
+                return false;
+            }
+            if (source == "registry" && dep_manifest.version != resolved_version) {
+                error = "registry package '" + name + "' at version '" + resolved_version +
+                        "' declares version '" + dep_manifest.version + "'";
+                return false;
+            }
+            if (!version_satisfies(dep_semver, constraint)) {
+                error = "dependency '" + name + "' version '" + dep_manifest.version +
+                        "' does not satisfy '" + display + "'";
+                return false;
+            }
+            const std::string key = source + ":" + canon + ":" + dep_manifest.version;
+            if (expanded.insert(key).second) {
+                for (const auto& dep : dep_raw) pending.push_back({dep, fs::path(canon)});
+            }
+        }
+    }
+
+    for (const auto& kv : constraints) {
+        combined_out[kv.first] = combine_constraint_text(kv.second);
+    }
+    return true;
+}
+
 bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& error) {
     fs::path p(dir_or_file);
     fs::path mpath;
@@ -1503,6 +1693,12 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
     std::map<std::string, LockEntry> lock;
     if (!read_lockfile(lock_path, lock, error)) return false;
 
+    const fs::path root_base = fs::absolute(mpath.parent_path());
+    std::map<std::string, std::string> unified_constraints;
+    if (!unify_manifest_constraints(raw_deps, root_base, lock, unified_constraints, error)) {
+        return false;
+    }
+
     std::set<std::string> active;
     active.insert(canonical_dir(mpath.parent_path()));
     std::map<std::string, std::string> seen;
@@ -1510,8 +1706,10 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
     std::function<bool(const std::vector<RawDependency>&, const fs::path&, std::string&)> resolve_deps =
         [&](const std::vector<RawDependency>& deps, const fs::path& base_dir, std::string& err) -> bool {
             for (const RawDependency& raw : deps) {
+                const std::string effective_constraint =
+                    unified_constraints.count(raw.name) ? unified_constraints.at(raw.name) : raw.version;
                 VersionConstraint constraint;
-                if (!parse_version_constraint(raw.version, constraint, err)) {
+                if (!parse_version_constraint(effective_constraint, constraint, err)) {
                     err = "dependency '" + raw.name + "' has invalid version constraint '" + raw.version + "': " + err;
                     return false;
                 }
@@ -1533,7 +1731,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                     auto lock_it = lock.find(raw.name);
                     const LockEntry* locked = lock_it == lock.end() ? nullptr : &lock_it->second;
                     if (is_registry_url(root)) {
-                        if (!prepare_remote_registry_package(root, raw.name, constraint, raw.version,
+                        if (!prepare_remote_registry_package(root, raw.name, constraint, effective_constraint,
                                                              locked, dep_dir, resolved_version, err)) {
                             return false;
                         }
@@ -1575,7 +1773,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                                 }
                             }
                             if (!found) {
-                                std::string req = raw.version.empty() ? "*" : raw.version;
+                                const std::string req = constraint_display(effective_constraint);
                                 err = "no version of dependency '" + raw.name + "' in registry '" +
                                       root + "' satisfies '" + req + "'";
                                 return false;
@@ -1600,7 +1798,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                 Manifest dep_manifest;
                 std::vector<RawDependency> dep_raw;
                 if (!parse_manifest_file(dep_manifest_path, dep_manifest, dep_raw, err)) return false;
-                if (source == "registry" || !raw.version.empty()) {
+                if (source == "registry" || !effective_constraint.empty()) {
                     SemVer dep_semver;
                     if (!parse_semver(dep_manifest.version, dep_semver)) {
                         err = "dependency '" + raw.name + "' has invalid version '" + dep_manifest.version + "'";
@@ -1613,7 +1811,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                     }
                     if (!version_satisfies(dep_semver, constraint)) {
                         err = "dependency '" + raw.name + "' version '" + dep_manifest.version +
-                              "' does not satisfy '" + raw.version + "'";
+                              "' does not satisfy '" + effective_constraint + "'";
                         return false;
                     }
                 }
@@ -1635,7 +1833,7 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
                 md.path = canon;
                 md.entry = dep_manifest.entry;
                 md.version = dep_manifest.version;
-                md.constraint = raw.version;
+                md.constraint = effective_constraint;
                 md.source = source;
                 if (source == "registry") {
                     md.checksum = package_checksum(dep_dir);
@@ -1657,7 +1855,6 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
             return true;
         };
 
-    fs::path root_base = fs::absolute(mpath.parent_path());
     if (!resolve_deps(raw_deps, root_base, error)) return false;
     if (!write_lockfile(lock_path, out.dependencies, error)) return false;
     return true;

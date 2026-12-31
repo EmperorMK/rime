@@ -1,0 +1,6 @@
+use libc
+
+pub fn main() -> i32 {
+    println(value())
+    return 0
+}

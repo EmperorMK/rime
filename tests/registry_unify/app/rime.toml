@@ -1,0 +1,9 @@
+[package]
+name = "app"
+version = "0.1.0"
+entry = "src/main.rime"
+
+[dependencies]
+a = { version = "*" }
+b = { version = "*" }
+libc = { version = "^1.0.0" }

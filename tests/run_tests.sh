@@ -693,6 +693,55 @@ HTTP_REG_OFFLINE_OUT="$(RIME_REGISTRY="$HTTP_REG_URL" RIME_REGISTRY_CACHE="$HTTP
 [[ "$HTTP_REG_OFFLINE_OUT" == "greet 1.3.0" ]] \
     && pass "HTTP registry lockfile works offline from cache" || fail "HTTP registry offline lockfile got [$HTTP_REG_OFFLINE_OUT]"
 
+# Cross-package constraint unification across diamond dependencies.
+cp -R tests/registry_unify "$TMP_P7/registry_unify"
+UNIFY_REGISTRY="$TMP_P7/registry_unify/registry"
+UNIFY_CACHE="$TMP_P7/registry_unify_cache"
+UNIFY_OUT="$(RIME_REGISTRY="$UNIFY_REGISTRY" RIME_CACHE_DIR="$UNIFY_CACHE" "$RIME" run "$TMP_P7/registry_unify/app" --release 2>&1)"
+if [[ "$UNIFY_OUT" == "12" ]] \
+   && grep -q '^version = "1\.2\.0"$' "$TMP_P7/registry_unify/app/rime.lock"; then
+    pass "registry unifies diamond version constraints"
+else
+    fail "registry unifies diamond version constraints got [$UNIFY_OUT]"
+fi
+cp -R "$TMP_P7/registry_unify/app" "$TMP_P7/registry_unify/app_order"
+rm -rf "$TMP_P7/registry_unify/app_order/rime.lock" "$TMP_P7/registry_unify/app_order/target"
+cat > "$TMP_P7/registry_unify/app_order/rime.toml" <<'EOF'
+[package]
+name = "app_order"
+version = "0.1.0"
+entry = "src/main.rime"
+
+[dependencies]
+libc = { version = "^1.0.0" }
+a = { version = "*" }
+EOF
+UNIFY_ORDER_OUT="$(RIME_REGISTRY="$UNIFY_REGISTRY" RIME_CACHE_DIR="$UNIFY_CACHE" "$RIME" run "$TMP_P7/registry_unify/app_order" --release 2>&1)"
+[[ "$UNIFY_ORDER_OUT" == "12" ]] \
+    && pass "registry unifies constraints regardless of declaration order" || fail "registry constraint order got [$UNIFY_ORDER_OUT]"
+cp -R "$TMP_P7/registry_unify/app" "$TMP_P7/registry_unify/app_conflict"
+rm -rf "$TMP_P7/registry_unify/app_conflict/rime.lock" "$TMP_P7/registry_unify/app_conflict/target"
+cat > "$TMP_P7/registry_unify/app_conflict/rime.toml" <<'EOF'
+[package]
+name = "app_conflict"
+version = "0.1.0"
+entry = "src/main.rime"
+
+[dependencies]
+libc = { version = "=1.5.0" }
+a = { version = "*" }
+EOF
+set +e
+UNIFY_CONFLICT_OUT="$(RIME_REGISTRY="$UNIFY_REGISTRY" RIME_CACHE_DIR="$UNIFY_CACHE" "$RIME" check "$TMP_P7/registry_unify/app_conflict" 2>&1)"
+UNIFY_CONFLICT_RC=$?
+set -e
+if [[ "$UNIFY_CONFLICT_RC" -ne 0 && "$UNIFY_CONFLICT_OUT" == *"no version of dependency 'libc'"* \
+   && "$UNIFY_CONFLICT_OUT" == *"=1.5.0"* && "$UNIFY_CONFLICT_OUT" == *"=1.2.0"* ]]; then
+    pass "registry reports unsatisfiable unified constraint"
+else
+    fail "registry conflict got rc=$UNIFY_CONFLICT_RC [$UNIFY_CONFLICT_OUT]"
+fi
+
 # Publishing to a local registry directory, refusing duplicates, and consuming it.
 cp -R tests/registry/app "$TMP_P7/pub_app"
 rm -rf "$TMP_P7/pub_local" "$TMP_P7/pub_local_cache"
