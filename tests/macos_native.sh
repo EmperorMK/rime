@@ -163,9 +163,17 @@ run_expected() {
 
 run_native() {
     local f="$1" input="$2" envkv="$3" out="$4" err="$5"
+    local bin="$TMP/nat_bin"
+    rm -f "$bin"
     set +e
-    printf "%b" "$input" | run_cmd "$envkv" "$RIME" run "$f" --native >"$out" 2>"$err"
-    RUN_RC=$?
+    "$RIME" build "$f" --native -o "$bin" >"$out" 2>"$err"
+    local build_rc=$?
+    if [ "$build_rc" -eq 0 ]; then
+        printf "%b" "$input" | run_cmd "$envkv" "$bin" >>"$out" 2>>"$err"
+        RUN_RC=$?
+    else
+        RUN_RC=$build_rc
+    fi
     set -e
 }
 
