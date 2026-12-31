@@ -152,22 +152,21 @@ run_cmd() {
     fi
 }
 
+RUN_RC=0
 run_expected() {
     local f="$1" input="$2" envkv="$3" out="$4" err="$5"
     set +e
     printf "%b" "$input" | run_cmd "$envkv" "$RIME" run "$f" --no-native >"$out" 2>"$err"
-    local rc=$?
+    RUN_RC=$?
     set -e
-    return "$rc"
 }
 
 run_native() {
     local f="$1" input="$2" envkv="$3" out="$4" err="$5"
     set +e
     printf "%b" "$input" | run_cmd "$envkv" "$RIME" run "$f" --native >"$out" 2>"$err"
-    local rc=$?
+    RUN_RC=$?
     set -e
-    return "$rc"
 }
 
 for t in "${CASES[@]}"; do
@@ -204,7 +203,7 @@ for t in "${CASES[@]}"; do
     esac
     set +e
     run_expected "$f" "$input" "$envkv" "$TMP/$t.exp.out" "$TMP/$t.exp.err"
-    erc=$?
+    erc=$RUN_RC
     set -e
     stop_server
 
@@ -215,7 +214,7 @@ for t in "${CASES[@]}"; do
     esac
     set +e
     run_native "$f" "$input" "$envkv" "$TMP/$t.nat.out" "$TMP/$t.nat.err"
-    arc=$?
+    arc=$RUN_RC
     set -e
     stop_server
 
