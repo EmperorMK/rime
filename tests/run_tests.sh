@@ -693,6 +693,56 @@ HTTP_REG_OFFLINE_OUT="$(RIME_REGISTRY="$HTTP_REG_URL" RIME_REGISTRY_CACHE="$HTTP
 [[ "$HTTP_REG_OFFLINE_OUT" == "greet 1.3.0" ]] \
     && pass "HTTP registry lockfile works offline from cache" || fail "HTTP registry offline lockfile got [$HTTP_REG_OFFLINE_OUT]"
 
+# Publishing to a local registry directory, refusing duplicates, and consuming it.
+cp -R tests/registry/app "$TMP_P7/pub_app"
+rm -rf "$TMP_P7/pub_local" "$TMP_P7/pub_local_cache"
+PUB_LOCAL_OUT="$("$RIME" publish tests/registry/greet/1.3.0 --registry "$TMP_P7/pub_local" 2>&1)"
+if [[ "$PUB_LOCAL_OUT" == "published greet 1.3.0 to $TMP_P7/pub_local" ]] \
+   && [ -f "$TMP_P7/pub_local/greet/1.3.0/rime.toml" ] \
+   && [ -f "$TMP_P7/pub_local/greet/1.3.0/src/main.rime" ]; then
+    pass "publish to local registry"
+else
+    fail "publish to local registry got [$PUB_LOCAL_OUT]"
+fi
+set +e
+PUB_DUP_OUT="$("$RIME" publish tests/registry/greet/1.3.0 --registry "$TMP_P7/pub_local" 2>&1)"
+PUB_DUP_RC=$?
+set -e
+[[ "$PUB_DUP_RC" -ne 0 && "$PUB_DUP_OUT" == *"already exists"* ]] \
+    && pass "publish rejects duplicate version" || fail "publish duplicate got rc=$PUB_DUP_RC [$PUB_DUP_OUT]"
+PUB_LOCAL_RUN="$(RIME_REGISTRY="$TMP_P7/pub_local" RIME_REGISTRY_CACHE="$TMP_P7/pub_local_cache" "$RIME" run "$TMP_P7/pub_app" --release 2>&1)"
+[[ "$PUB_LOCAL_RUN" == "greet 1.3.0" ]] \
+    && pass "published local package resolves" || fail "published local package got [$PUB_LOCAL_RUN]"
+
+# Publishing through the reference authenticated HTTP registry server.
+rm -rf "$TMP_P7/pub_http_root" "$TMP_P7/pub_http_cache" "$TMP_P7/pub_http.log"
+mkdir -p "$TMP_P7/pub_http_root"
+python3 tools/registry_server.py "$TMP_P7/pub_http_root" --port 0 --token publish-secret >"$TMP_P7/pub_http.log" 2>/dev/null &
+HTTP_REG_PID=$!
+PUB_HTTP_PORT=""
+for _ in $(seq 1 50); do
+    PUB_HTTP_PORT="$(sed -n 's/^listening on .*:\([0-9][0-9]*\)$/\1/p' "$TMP_P7/pub_http.log" | head -1)"
+    [[ -n "$PUB_HTTP_PORT" ]] && break
+    sleep 0.1
+done
+PUB_HTTP_URL="http://127.0.0.1:$PUB_HTTP_PORT"
+set +e
+PUB_HTTP_OUT="$(RIME_REGISTRY_TOKEN=publish-secret "$RIME" publish tests/registry/greet/1.3.0 --registry "$PUB_HTTP_URL" 2>&1)"
+PUB_HTTP_RC=$?
+set -e
+[[ "$PUB_HTTP_RC" -eq 0 && "$PUB_HTTP_OUT" == *"published greet 1.3.0"* ]] \
+    && pass "publish to authenticated HTTP registry" || fail "publish to HTTP registry got rc=$PUB_HTTP_RC [$PUB_HTTP_OUT]"
+set +e
+PUB_BAD_OUT="$(RIME_REGISTRY_TOKEN=wrong "$RIME" publish tests/registry/greet/1.3.0 --registry "$PUB_HTTP_URL" 2>&1)"
+PUB_BAD_RC=$?
+set -e
+[[ "$PUB_BAD_RC" -ne 0 ]] \
+    && pass "publish rejects invalid HTTP token" || fail "publish invalid token got rc=$PUB_BAD_RC [$PUB_BAD_OUT]"
+PUB_HTTP_RUN="$(RIME_REGISTRY="$PUB_HTTP_URL" RIME_REGISTRY_CACHE="$TMP_P7/pub_http_cache" "$RIME" run "$TMP_P7/pub_app" --release 2>&1)"
+[[ "$PUB_HTTP_RUN" == "greet 1.3.0" ]] \
+    && pass "published HTTP package resolves" || fail "published HTTP package got [$PUB_HTTP_RUN]"
+cleanup_http_registry
+
 # Shared cross-project binary cache: same content in two project dirs compiles
 # once; a cache hit works even when the C compiler wrapper fails afterwards.
 mkdir -p "$TMP_P7/proj1" "$TMP_P7/proj2" "$TMP_P7/shared_cache"
@@ -961,6 +1011,70 @@ then
     pass "tooling lsp cross-file imports (diagnostics/definition/completion/references/rename/hover)"
 else
     fail "tooling lsp cross-file imports (diagnostics/definition/completion/references/rename/hover)"
+fi
+
+if python3 - "$RIME" "$TMP_P7" <<'PY'
+import json, os, subprocess, sys
+rime, tmp = sys.argv[1], sys.argv[2]
+root = os.path.join(tmp, "lsp_index")
+os.makedirs(root, exist_ok=True)
+helper = os.path.join(root, "helper.rime")
+app = os.path.join(root, "app.rime")
+shadow = os.path.join(root, "shadow.rime")
+helper_text = 'pub fn square(x: i64) -> i64 {\n    return x * x\n}\n'
+app_text = 'use helper\n\npub fn main() -> i32 {\n    println(square(4))\n    return 0\n}\n'
+shadow_text = 'pub fn main() -> i32 {\n    let x: i64 = 1\n    if true {\n        let x: i64 = 2\n        println(x)\n    }\n    println(x)\n    return 0\n}\n'
+with open(helper, "w") as f: f.write(helper_text)
+with open(app, "w") as f: f.write(app_text)
+with open(shadow, "w") as f: f.write(shadow_text)
+helper_uri = "file://" + helper
+app_uri = "file://" + app
+shadow_uri = "file://" + shadow
+def frame(obj):
+    b = json.dumps(obj).encode("utf-8")
+    return f"Content-Length: {len(b)}\r\n\r\n".encode("ascii") + b
+msgs_in = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_uri, "languageId": "rime", "version": 1, "text": helper_text}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": shadow_uri, "languageId": "rime", "version": 1, "text": shadow_text}}},
+    {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": helper_uri}, "position": {"line": 0, "character": 8}, "context": {"includeDeclaration": True}}},
+    {"jsonrpc": "2.0", "id": 3, "method": "textDocument/references", "params": {"textDocument": {"uri": shadow_uri}, "position": {"line": 1, "character": 8}, "context": {"includeDeclaration": True}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": shadow_uri}, "position": {"line": 1, "character": 8}, "context": {"includeDeclaration": False}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": shadow_uri}, "position": {"line": 1, "character": 8}, "newName": "y"}},
+    {"jsonrpc": "2.0", "id": 6, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": shadow_uri}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+    {"jsonrpc": "2.0", "method": "exit", "params": None},
+]
+p = subprocess.run([rime, "lsp"], input=b"".join(frame(m) for m in msgs_in), capture_output=True)
+assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+raw, i, msgs = p.stdout, 0, []
+while i < len(raw):
+    end = raw.index(b"\r\n\r\n", i)
+    hdr = raw[i:end].decode("ascii")
+    ln = int([l.split(":", 1)[1].strip() for l in hdr.split("\r\n") if l.lower().startswith("content-length")][0])
+    msgs.append(json.loads(raw[end+4:end+4+ln]))
+    i = end + 4 + ln
+caps = next(m for m in msgs if m.get("id") == 1)["result"]["capabilities"]
+assert "semanticTokensProvider" in caps and caps["semanticTokensProvider"]["full"] is True
+assert "keyword" in caps["semanticTokensProvider"]["legend"]["tokenTypes"]
+refs_helper = next(m for m in msgs if m.get("id") == 2)["result"]
+assert {r["uri"] for r in refs_helper} == {helper_uri, app_uri}, refs_helper
+refs_outer = next(m for m in msgs if m.get("id") == 3)["result"]
+assert [r["range"]["start"]["line"] for r in refs_outer] == [1, 6], refs_outer
+refs_outer_no_decl = next(m for m in msgs if m.get("id") == 4)["result"]
+assert [r["range"]["start"]["line"] for r in refs_outer_no_decl] == [6], refs_outer_no_decl
+ren = next(m for m in msgs if m.get("id") == 5)["result"]["changes"]
+assert set(ren.keys()) == {shadow_uri}
+assert [e["range"]["start"]["line"] for e in ren[shadow_uri]] == [1, 6], ren
+sem = next(m for m in msgs if m.get("id") == 6)["result"]["data"]
+assert len(sem) > 0 and len(sem) % 5 == 0
+kinds = {sem[i] for i in range(3, len(sem), 5)}
+assert {0, 1, 2, 8}.issubset(kinds), kinds
+PY
+then
+    pass "tooling lsp semantic tokens and scope-aware references/rename across project files"
+else
+    fail "tooling lsp semantic tokens and scope-aware references/rename across project files"
 fi
 
 echo "=== Examples (build/rime) ==="
