@@ -10,7 +10,7 @@ Build from source (Linux, x86-64, g++ with C++20):
 
     make -j2 && ./build/rime --version
 
-Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums and a combined `SHA256SUMS` are attached to each GitHub release.
+Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums, a combined `SHA256SUMS`, and GitHub build-provenance attestations are attached to each GitHub release.
 
 ## CLI
 
@@ -32,6 +32,6 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
 
 ## Docs
 
-See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; AArch64 Windows is not supported), package manager limited to path dependencies and local/static HTTP(S) registries with a checksummed lockfile (no hosted registry or publishing), flat module namespace, no signed releases yet.
+See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; AArch64 Windows is not supported), package manager limited to path dependencies and local/static HTTP(S) registries with a checksummed lockfile (no hosted registry or publishing), flat module namespace, and no offline/GPG signing or reproducible builds yet.
 
 License: MIT.
