@@ -65,9 +65,9 @@ for i in range(nsyms):
         undefined.add(name)
     else:
         defined.add(name)
-bad = sorted(n for n in undefined if not n.startswith('_'))
+bad = sorted(n for n in undefined if not n.startswith('_') or n.startswith('_.'))
 if bad:
-    print(f"unprefixed undefined symbols: {bad}")
+    print(f"bad undefined symbols: {bad}")
     sys.exit(1)
 if expect_main not in defined:
     print(f"missing defined symbol {expect_main}")

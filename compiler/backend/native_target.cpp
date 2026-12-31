@@ -104,9 +104,10 @@ std::set<std::string> collect_defined_symbols(const std::vector<std::string>& li
     std::set<std::string> defined;
     for (const std::string& l : lines) {
         std::string t = trim(l);
-        if (t.empty() || t.back() != ':') continue;
-        std::string name = t.substr(0, t.size() - 1);
-        if (valid_symbol(name) && name.find(':') == std::string::npos) {
+        size_t colon = t.find(':');
+        if (colon == std::string::npos) continue;
+        std::string name = t.substr(0, colon);
+        if (valid_symbol(name)) {
             defined.insert(name);
         }
     }
@@ -238,7 +239,7 @@ std::string rewrite_aarch64_macho(const std::string& asm_text) {
         // bl/b symbol
         if (trimmed.rfind("bl ", 0) == 0 || trimmed.rfind("b ", 0) == 0) {
             size_t prefix_len = trimmed.rfind("bl ", 0) == 0 ? 3 : 2;
-            std::string op = trimmed.substr(0, prefix_len);
+            std::string op = trimmed.substr(0, prefix_len - 1);
             std::string sym = trim(trimmed.substr(prefix_len));
             if (valid_symbol(sym) && sym[0] != '.') {
                 out.push_back("    " + op + " " + macho_symbol(sym, defined));

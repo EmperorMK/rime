@@ -202,8 +202,10 @@ for t in "${CASES[@]}"; do
         http) start_http_server ;;
         tls*) start_tls_server "${server#tls }" ;;
     esac
+    set +e
     run_expected "$f" "$input" "$envkv" "$TMP/$t.exp.out" "$TMP/$t.exp.err"
     erc=$?
+    set -e
     stop_server
 
     case "$server" in
@@ -211,8 +213,10 @@ for t in "${CASES[@]}"; do
         http) start_http_server ;;
         tls*) start_tls_server "${server#tls }" ;;
     esac
+    set +e
     run_native "$f" "$input" "$envkv" "$TMP/$t.nat.out" "$TMP/$t.nat.err"
     arc=$?
+    set -e
     stop_server
 
     if [ "$arc" -eq "$erc" ] && cmp -s "$TMP/$t.exp.out" "$TMP/$t.nat.out" \
