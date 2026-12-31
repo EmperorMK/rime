@@ -40,7 +40,9 @@ pub fn main() -> i32 {
     println(made.rem)
 
     println(hcreate(16) != 0)
-    let item: Entry = Entry { key: "rime", data: 0 }
+    let name: str = "rime"
+    let key: cstr = to_cstr(name)
+    let item: Entry = Entry { key: key, data: 0 }
     println(lookup(item))
     hdestroy()
     return 0

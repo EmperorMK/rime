@@ -2130,6 +2130,8 @@ private:
         bool has_val = (res_t != 0 && res_t != sem_.unit_type());
         LocalId dest = has_val ? new_temp(res_t) : kInvalidMirId;
         BlockId join_bb = fn_.add_block();
+        bool has_dest_cleanup = false;
+        CleanupKind dest_cleanup_kind = CleanupKind::String;
 
         for (uint32_t i = 0; i < n.list_len; ++i) {
             const auto& arm = ast_.match_arms[n.list_start + i];
@@ -2149,6 +2151,14 @@ private:
                 cur_bb_ = body_bb;
             }
 
+            const size_t cleanup_mark = active_cleanups_.size();
+            LocalId result_local = kInvalidMirId;
+            const auto note_result = [&](const MirOperand& op) {
+                if ((op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move) &&
+                    op.place.is_bare_local()) {
+                    result_local = op.place.local;
+                }
+            };
             const auto& body = ast_.nodes[arm.body];
             if (body.kind == NodeKind::Block) {
                 for (uint32_t bi = 0; bi < body.list_len; ++bi) {
@@ -2156,6 +2166,7 @@ private:
                     NodeId sid = ast_.node_ids[body.list_start + bi];
                     if (has_val && bi + 1 == body.list_len && ast_.nodes[sid].kind == NodeKind::ExprStmt) {
                         MirOperand v = lower_expr(ast_.nodes[sid].a);
+                        note_result(v);
                         MirStmt astmt;
                         astmt.kind = MirStmtKind::Assign;
                         astmt.lhs = {dest, {}};
@@ -2170,6 +2181,7 @@ private:
                 if (!is_terminated(cur_bb_)) emit_drops_after(arm.body);
             } else {
                 MirOperand v = lower_expr(arm.body);
+                note_result(v);
                 if (has_val && !is_terminated(cur_bb_)) {
                     MirStmt astmt;
                     astmt.kind = MirStmtKind::Assign;
@@ -2180,12 +2192,39 @@ private:
                     emit_stmt(std::move(astmt));
                 }
             }
+            if (!is_terminated(cur_bb_)) {
+                for (size_t ci = cleanup_mark; ci < active_cleanups_.size(); ++ci) {
+                    const CleanupEntry& e = active_cleanups_[ci];
+                    bool is_result_cleanup = false;
+                    if (has_val && result_local != kInvalidMirId) {
+                        LocalId origin = result_local;
+                        auto oit = handle_origin_.find(origin);
+                        if (oit != handle_origin_.end()) origin = oit->second;
+                        if (e.local == result_local || e.local == origin) {
+                            is_result_cleanup = true;
+                        }
+                    }
+                    if (is_result_cleanup) {
+                        if (!has_dest_cleanup) {
+                            has_dest_cleanup = true;
+                            dest_cleanup_kind = e.kind;
+                        }
+                    } else {
+                        emit_cleanup_entry(e);
+                    }
+                }
+            }
+            active_cleanups_.resize(cleanup_mark);
             var_stacks_.pop_back();
             if (!is_terminated(cur_bb_)) set_goto(cur_bb_, join_bb);
             cur_bb_ = next_arm_bb;
         }
 
         cur_bb_ = join_bb;
+        if (has_val && has_dest_cleanup) {
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({dest_cleanup_kind, dest, ldepth, block_depth_});
+        }
         return has_val ? read_place({dest, {}}, res_t) : make_unit_const();
     }
 };
