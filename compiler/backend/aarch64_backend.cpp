@@ -41,7 +41,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
             out.error = emitter.error();
             return out;
         }
-        if (mir.debug_info && target_os == NativeTargetOS::Linux) {
+        if (mir.debug_info) {
             debug_fns.push_back(emitter.debug_entry());
         }
     }
@@ -199,7 +199,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
 
     out.ok = true;
     std::string final_asm = text.str();
-    if (mir.debug_info && target_os == NativeTargetOS::Linux) {
+    if (mir.debug_info) {
         auto dbg_types = collect_native_debug_types(sem, debug_fns, [&](TypeId t) {
             return static_cast<uint32_t>(layouts.of(t).size);
         });

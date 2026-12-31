@@ -91,6 +91,24 @@ done
 for arch in x86_64 aarch64; do
     target="x86_64-apple-macos11"
     [ "$arch" = "aarch64" ] && target="arm64-apple-macos11"
+    cat > "$TMP/$arch-debug.rime" <<'EOF'
+pub fn main() -> i32 {
+    let debug_value: i64 = 7
+    println(debug_value)
+    return 0
+}
+EOF
+    if "$RIME" --emit-asm "$TMP/$arch-debug.rime" --arch "$arch" --os macos --debug-info > "$TMP/$arch-debug.s" 2>/dev/null \
+       && grep -q '__DWARF,__debug_info' "$TMP/$arch-debug.s" \
+       && grep -q '__DWARF,__debug_abbrev' "$TMP/$arch-debug.s" \
+       && clang --target="$target" -c "$TMP/$arch-debug.s" -o "$TMP/$arch-debug.o" 2>/dev/null \
+       && grep -a -q '__debug_info' "$TMP/$arch-debug.o" \
+       && grep -a -q '__debug_abbrev' "$TMP/$arch-debug.o" \
+       && grep -a -q 'debug_value' "$TMP/$arch-debug.o"; then
+        pass "$arch Mach-O --debug-info emits variable/type DWARF"
+    else
+        fail "$arch Mach-O --debug-info emits variable/type DWARF"
+    fi
     failures=0
     for t in "${CASES[@]}"; do
         asm="$TMP/$arch-$t.s"

@@ -88,17 +88,26 @@ inline std::vector<NativeDebugTypeInfo> collect_native_debug_types(
     return types;
 }
 
-// Emits GNU-as DWARF 4 info for Rime functions and named locals.
-// Only supported for ELF/Linux targets, where GNU as accepts these section
-// directives directly; other targets keep the assembler-generated line table.
+inline std::string dwarf_section_directive(const std::string& name, NativeTargetOS target_os) {
+    std::string bare = (!name.empty() && name[0] == '.') ? name.substr(1) : name;
+    if (target_os == NativeTargetOS::MacOS) {
+        return ".section __DWARF,__" + bare + ",regular,debug\n";
+    }
+    if (target_os == NativeTargetOS::Windows) {
+        return ".section ." + bare + ",\"dr\"\n";
+    }
+    return ".section ." + bare + ",\"\",@progbits\n";
+}
+
+// Emits DWARF 4 info for Rime functions and named locals.
 inline std::string emit_native_dwarf_info(const MirProgram& prog,
                                            const std::vector<NativeDebugFn>& fns,
                                            const std::vector<NativeDebugTypeInfo>& types,
                                            bool frame_is_x29,
                                            NativeTargetOS target_os) {
-    if (target_os != NativeTargetOS::Linux) return "";
     std::ostringstream out;
-    out << ".section .debug_abbrev,\"\",@progbits\n";
+    out << dwarf_section_directive(".debug_abbrev", target_os);
+    out << ".Lrime_dbg_abbrev_start:\n";
     out << ".Lrime_dbg_abbrev:\n";
     // 1: compile unit
     out << "    .byte 1, 0x11, 1\n";
@@ -134,12 +143,12 @@ inline std::string emit_native_dwarf_info(const MirProgram& prog,
     out << "    .byte 0, 0\n";
     out << "    .byte 0\n";
 
-    out << ".section .debug_info,\"\",@progbits\n";
+    out << dwarf_section_directive(".debug_info", target_os);
     out << ".Lrime_dbg_cu_start:\n";
     out << "    .long .Lrime_dbg_cu_end - .Lrime_dbg_cu_body\n";
     out << ".Lrime_dbg_cu_body:\n";
     out << "    .short 4\n";
-    out << "    .long .Lrime_dbg_abbrev - .debug_abbrev\n";
+    out << "    .long .Lrime_dbg_abbrev - .Lrime_dbg_abbrev_start\n";
     out << "    .byte 8\n";
     // CU DIE
     out << "    .byte 1\n";

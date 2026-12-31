@@ -82,6 +82,24 @@ for f in tests/integration/*.rime; do
     fi
 done
 
+cat > "$TMP/debug.rime" <<'EOF'
+pub fn main() -> i32 {
+    let debug_value: i64 = 7
+    println(debug_value)
+    return 0
+}
+EOF
+if "$RIME" --emit-asm "$TMP/debug.rime" --arch x86_64 --os windows --debug-info > "$TMP/debug.s" 2>/dev/null \
+   && grep -q '\.section \.debug_info,"dr"' "$TMP/debug.s" \
+   && clang --target=x86_64-pc-windows-gnu -c "$TMP/debug.s" -o "$TMP/debug.o" 2>/dev/null \
+   && grep -a -q 'debug_info' "$TMP/debug.o" \
+   && grep -a -q 'debug_abbrev' "$TMP/debug.o" \
+   && grep -a -q 'debug_value' "$TMP/debug.o"; then
+    pass "x86_64 COFF --debug-info emits variable/type DWARF"
+else
+    fail "x86_64 COFF --debug-info emits variable/type DWARF"
+fi
+
 failures=0
 for t in "${CASES[@]}"; do
     asm="$TMP/$t.s"
