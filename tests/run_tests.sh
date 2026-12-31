@@ -61,7 +61,40 @@ run_negative() {
 
 echo "=== Integration tests (build/rime) ==="
 run_integration "hello"             tests/integration/hello.rime             "hello from rime"               "$RIME"
-run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4\n1.5\n1.5\n-1.5'                   "$RIME"
+run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5'                   "$RIME"
+TMP_ARR="$(mktemp -d /tmp/rime_arr_XXXXXX)"
+cat > "$TMP_ARR/oob.rime" <<'EOF'
+pub fn main() -> i32 {
+    let a: [i64; 3] = [1, 2, 3]
+    let i: i64 = 3
+    println(a[i])
+    return 0
+}
+EOF
+set +e
+"$RIME" run "$TMP_ARR/oob.rime" --no-native >/dev/null 2>&1
+ARR_OOB_C99=$?
+"$RIME" run "$TMP_ARR/oob.rime" --native >/dev/null 2>&1
+ARR_OOB_NATIVE=$?
+set -e
+if [ "$ARR_OOB_C99" -ne 0 ] && [ "$ARR_OOB_NATIVE" -ne 0 ]; then
+    pass "fixed array bounds check aborts (C99 and native)"
+else
+    fail "fixed array bounds check aborts (C99 rc=$ARR_OOB_C99, native rc=$ARR_OOB_NATIVE)"
+fi
+cat > "$TMP_ARR/mismatch.rime" <<'EOF'
+pub fn main() -> i32 {
+    let a: [i64; 2] = [1, 2, 3]
+    return 0
+}
+EOF
+MISMATCH_OUT="$("$RIME" check "$TMP_ARR/mismatch.rime" 2>&1 || true)"
+if [[ "$MISMATCH_OUT" != *"E0220"* ]]; then
+    fail "fixed array literal length mismatch diagnostic"
+else
+    pass "fixed array literal length mismatch diagnostic"
+fi
+rm -rf "$TMP_ARR"
 run_integration "structs_enums"     tests/integration/structs_enums.rime     $'10\n3\n1'                     "$RIME"
 run_integration "adts_match"        tests/integration/adts_match.rime        $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME"
 run_integration "option_result_try" tests/integration/option_result_try.rime $'5\n-1\n6\n-9'                 "$RIME"
@@ -246,7 +279,7 @@ fi
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
-run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4\n1.5\n1.5\n-1.5'                   "$RIME_SAN"
+run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5'                   "$RIME_SAN"
 run_integration "structs_enums"      tests/integration/structs_enums.rime      $'10\n3\n1'                     "$RIME_SAN"
 run_integration "adts_match"         tests/integration/adts_match.rime         $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME_SAN"
 run_integration "option_result_try"  tests/integration/option_result_try.rime  $'5\n-1\n6\n-9'                 "$RIME_SAN"

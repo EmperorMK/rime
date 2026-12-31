@@ -270,6 +270,12 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
         case NodeKind::CharLit: out << "Char(" << src.slice(n.span) << ")\n"; break;
         case NodeKind::BoolLit: out << "Bool(" << (n.bool_val ? "true" : "false") << ")\n"; break;
         case NodeKind::UnitLit: out << "Unit()\n"; break;
+        case NodeKind::ArrayLit:
+            out << "Array\n";
+            for (uint32_t i = 0; i < n.list_len; ++i) {
+                dump_node(ast, src, ast.node_ids[n.list_start + i], indent + 1, out);
+            }
+            break;
         case NodeKind::Ident: out << "Ident(" << src.slice(n.name) << ")\n"; break;
         case NodeKind::Binary:
             out << "Binary(" << binop_name(n.bin_op) << ")\n";

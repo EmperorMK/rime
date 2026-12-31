@@ -203,7 +203,45 @@ std::vector<TypeRefId> Parser::parse_generic_args() {
 
 TypeRefId Parser::parse_type_ref() {
     TypeRefId base = kInvalidId;
-    if (check(TokenKind::KwFn)) {
+    if (check(TokenKind::LBracket)) {
+        Token l = advance();
+        TypeRefId elem = parse_type_ref();
+        if (elem == kInvalidId) return kInvalidId;
+        if (!expect(TokenKind::Semicolon, "';'")) return kInvalidId;
+        Token len_tok = peek();
+        if (len_tok.kind != TokenKind::IntLit) {
+            diags_.error("E0101", "expected integer literal array length", len_tok.span);
+            return kInvalidId;
+        }
+        advance();
+        uint64_t len = 0;
+        for (char c : src_.slice(len_tok.span)) {
+            if (c == '_') continue;
+            if (c < '0' || c > '9') {
+                diags_.error("E0101", "array length must be a decimal integer literal", len_tok.span);
+                return kInvalidId;
+            }
+            len = len * 10 + static_cast<uint64_t>(c - '0');
+            if (len > 1000000) {
+                diags_.error("E0101", "array length is too large", len_tok.span);
+                return kInvalidId;
+            }
+        }
+        if (len == 0) {
+            diags_.error("E0101", "array length must be greater than zero", len_tok.span);
+            return kInvalidId;
+        }
+        Token r = peek();
+        expect(TokenKind::RBracket, "']'");
+        TypeRef tr;
+        tr.kind = TypeRefKind::Array;
+        tr.name = len_tok.span;
+        tr.span = join(l.span, r.span);
+        tr.args_start = ast_->push_type_ids({elem});
+        tr.args_len = 1;
+        tr.array_len = static_cast<uint32_t>(len);
+        base = ast_->add_type(tr);
+    } else if (check(TokenKind::KwFn)) {
         Token f = advance();
         if (!expect(TokenKind::LParen, "'('")) return kInvalidId;
         std::vector<TypeRefId> args;
@@ -1531,6 +1569,27 @@ NodeId Parser::parse_prefix() {
             n.kind = NodeKind::BoolLit;
             n.bool_val = (tok.kind == TokenKind::KwTrue);
             n.span = tok.span;
+            return ast_->add_node(n);
+        }
+        case TokenKind::LBracket: {
+            Token l = advance();
+            std::vector<NodeId> elems;
+            if (!check(TokenKind::RBracket)) {
+                while (true) {
+                    NodeId e = parse_expr();
+                    if (e == kInvalidId) break;
+                    elems.push_back(e);
+                    if (!match(TokenKind::Comma)) break;
+                    if (check(TokenKind::RBracket)) break;
+                }
+            }
+            Token r = peek();
+            expect(TokenKind::RBracket, "']'");
+            Node n;
+            n.kind = NodeKind::ArrayLit;
+            n.list_start = ast_->push_node_ids(elems);
+            n.list_len = static_cast<uint32_t>(elems.size());
+            n.span = join(l.span, r.span);
             return ast_->add_node(n);
         }
         case TokenKind::KwSelf: {

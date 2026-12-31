@@ -1090,6 +1090,21 @@ private:
                 break;
             }
 
+            case NodeKind::ArrayLit: {
+                for (uint32_t i = 0; i < n.list_len; ++i) {
+                    NodeId val = ast_.node_ids[n.list_start + i];
+                    if (type_contains_slice(node_type(val))) {
+                        diags_.error("E0444",
+                                     "cannot store slice '" + sem_.type_name(node_type(val)) +
+                                         "' in an array element; a slice borrows a Vec and must stay a local view",
+                                     ast_.nodes[val].span,
+                                     "copy the elements into an owned container or consume the slice first");
+                    }
+                    analyze_expr(val, /*is_move_ctx=*/true);
+                }
+                break;
+            }
+
             case NodeKind::Cast:
             case NodeKind::TryExpr:
                 analyze_expr(n.a, false);
@@ -1291,6 +1306,18 @@ private:
         if (rc.kind == CallKind::BuiltinPrint || rc.kind == CallKind::BuiltinPrintln) {
             direct_effects_ |= EFF_IO;
             for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
+        if (rc.kind == CallKind::ArrayLen) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            return;
+        }
+
+        if (rc.kind == CallKind::ArrayIndex) {
+            analyze_expr(n.a, false);
+            analyze_expr(n.b, false);
             return;
         }
 

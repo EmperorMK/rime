@@ -26,6 +26,7 @@ enum class TypeRefKind : uint8_t {
     Option,  // T?
     Generic, // Name<T1, T2, ...>
     Function, // fn(T1, T2) -> R; type_ids = [params..., return]
+    Array,   // [T; N]; args = [T], name = span of N
 };
 
 struct TypeRef {
@@ -34,6 +35,7 @@ struct TypeRef {
     Span span;
     uint32_t args_start = 0; // slice into AstArena::type_ids
     uint32_t args_len = 0;
+    uint32_t array_len = 0; // fixed inline array length for TypeRefKind::Array
 };
 
 struct GenericParam {
@@ -138,6 +140,7 @@ enum class NodeKind : uint8_t {
     BoolLit,
     UnitLit,
     Ident,
+    ArrayLit,    // [e1, e2, ...]
     Binary,
     Unary,
     Call,

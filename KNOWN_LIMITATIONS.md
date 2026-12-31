@@ -55,7 +55,12 @@ Nothing here is claimed as implemented elsewhere.
   Vec's scope is rejected (`E0441`, `E0442`); passing a Vec and a slice of it to the same call
   is rejected (`E0443`); storing or sending a slice in a struct, container, channel, or spawned
   task is rejected (`E0444`); and slicing a temporary Vec is rejected (`E0445`). Slices are
-  still invalidated by Vec growth, and fixed arrays are not yet implemented. `str` plus the built-in growable `String`
+  still invalidated by Vec growth. Fixed inline arrays `[T; N]` (`N > 0`) are
+  supported as stack/inline aggregates: literals `[e0, e1, ...]`, indexed
+  reads and writes with bounds checks that abort on out-of-bounds, `.len()`,
+  storage in structs, parameters and returns, and copy semantics when the
+  element type is copyable. Empty arrays (`[]`/`[T; 0]`) and array slicing are
+  not supported. `str` plus the built-in growable `String`
   handle are the string types. `str`
   values come from literals, the built-in `read_line()`/`read_all()` stdin
   readers, file reads on `File` handles (backed by runtime buffers, valid until

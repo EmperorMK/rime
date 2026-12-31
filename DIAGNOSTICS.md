@@ -18,7 +18,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0100` — expected 'pkg' in 'pub(pkg)'
 
-- `E0101` — tuple types are not yet supported
+- `E0101` — expected integer literal array length; array length must be a decimal integer literal; array length is too large; array length must be greater than zero; tuple types are not yet supported
 
 - `E0104` — expected function name
 
@@ -96,7 +96,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0204` — duplicate variant '
 
-- `E0205` — duplicate function '
+- `E0205` — duplicate generic function '; duplicate function '
 
 - `E0206` — duplicate const '
 
@@ -146,7 +146,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0245` — assignment type mismatch: expected '
 
-- `E0246` — binary operand type mismatch: '
+- `E0246` — binary operand type mismatch: '; array element type mismatch: '
 
 - `E0250` — enum '
 
@@ -164,7 +164,9 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0257` — cannot index type '
 
-- `E0258` — index must be i64, got '; Vec index must be i64, got '
+- `E0258` — index must be i64, got '; array index must be i64, got '; Vec index must be i64, got '
+
+- `E0259` — empty array literals are not supported
 
 - `E0260` — invalid cast from '
 
@@ -172,7 +174,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 ## semantic analysis
 
-- `E0300` — Option<T> expects exactly 1 type argument; Result<T, E> expects exactly 2 type arguments; Channel<T> expects exactly 1 type argument; Vec<T> expects exactly 1 type argument; Vec element type cannot be '()'; Slice<T> expects exactly 1 type argument; Map<K, V> expects exactly 2 type arguments
+- `E0300` — array element type cannot be '()'; Option<T> expects exactly 1 type argument; Result<T, E> expects exactly 2 type arguments; Channel<T> expects exactly 1 type argument; Vec<T> expects exactly 1 type argument; Vec element type cannot be '()'; Slice<T> expects exactly 1 type argument; Map<K, V> expects exactly 2 type arguments
 
 - `E0301` — 'Some' expects 1 argument; cannot infer type for 'None'
 
@@ -282,7 +284,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0505` — 'scope.spawn' expects exactly 1 function call argument; 'scope.spawn' requires a direct function call
 
-- `E0506` — scope '; task handle '; channel '; AtomicI64 supports '.load()', '.store(val)', and '.add(delta)'; Args supports '.len()' and '.get(index)'; File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'; TcpStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'; TlsStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; str supports '.len()', '.is_empty()', '.slice(start, end)', '.find(needle)', '.rfind(needle)', '.contains(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'; String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'; Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'; Slice supports '.len()', '.is_empty()', and '.get(index)'; Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', '.clear()', and '.keys()'
+- `E0506` — scope '; task handle '; channel '; AtomicI64 supports '.load()', '.store(val)', and '.add(delta)'; Args supports '.len()' and '.get(index)'; File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'; TcpStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'; TlsStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; str supports '.len()', '.is_empty()', '.slice(start, end)', '.find(needle)', '.rfind(needle)', '.contains(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'; String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'; Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'; fixed array supports '.len()' and indexing; Slice supports '.len()', '.is_empty()', and '.get(index)'; Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', '.clear()', and '.keys()'
 
 - `E0507` — cannot infer element type for 'channel'; 'channel<T>(cap)' expects exactly 1 capacity argument; 'atomic_i64(init)' expects exactly 1 initial value
 

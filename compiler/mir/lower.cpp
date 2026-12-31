@@ -539,6 +539,113 @@ private:
         return MirOperand::cval(std::move(c));
     }
 
+    MirOperand make_int_const(TypeId t, int64_t value) const {
+        MirConst c;
+        c.kind = MirConstKind::Int;
+        c.type_id = t;
+        c.int_val = value;
+        return MirOperand::cval(std::move(c));
+    }
+
+    void emit_assign_local(LocalId dst, MirOperand value, TypeId t) {
+        MirStmt st;
+        st.kind = MirStmtKind::Assign;
+        st.lhs = {dst, {}};
+        st.rhs.kind = MirRvalueKind::Use;
+        st.rhs.a = std::move(value);
+        st.rhs.type_id = t;
+        emit_stmt(std::move(st));
+    }
+
+    MirOperand lower_array_index_read(NodeId base_node, NodeId idx_node, TypeId elem_t) {
+        const TypeId arr_t = node_type(base_node);
+        if (!sem_.is_array(arr_t)) return make_unit_const();
+        MirPlace base = lower_place(base_node);
+        LocalId idx_tmp = new_temp(sem_.i64_type());
+        emit_assign_local(idx_tmp, lower_expr(idx_node), sem_.i64_type());
+        LocalId res = new_temp(elem_t);
+        const BlockId join = fn_.add_block();
+        const BlockId oob = fn_.add_block();
+        const uint32_t len = sem_.types[arr_t].array_len;
+        for (uint32_t k = 0; k < len; ++k) {
+            const BlockId take = fn_.add_block();
+            const BlockId next = (k + 1 == len) ? oob : fn_.add_block();
+            MirRvalue cmp;
+            cmp.kind = MirRvalueKind::Binary;
+            cmp.bin_op = BinOp::Eq;
+            cmp.type_id = sem_.bool_type();
+            cmp.a = read_place({idx_tmp, {}}, sem_.i64_type());
+            cmp.b = make_int_const(sem_.i64_type(), static_cast<int64_t>(k));
+            LocalId cond = new_temp(sem_.bool_type());
+            MirStmt cst;
+            cst.kind = MirStmtKind::Assign;
+            cst.lhs = {cond, {}};
+            cst.rhs = std::move(cmp);
+            emit_stmt(std::move(cst));
+            set_branch(cur_bb_, read_place({cond, {}}, sem_.bool_type()), take, next);
+
+            cur_bb_ = take;
+            MirPlace p = base;
+            p.proj.push_back({MirProjection::Kind::Field, std::to_string(k), elem_t, arr_t});
+            emit_assign_local(res, read_place(std::move(p), elem_t), elem_t);
+            set_goto(cur_bb_, join);
+            cur_bb_ = next;
+        }
+        MirTerminator term;
+        term.kind = MirTermKind::Unreachable;
+        fn_.blocks[cur_bb_].term = term;
+        cur_bb_ = join;
+        return read_place({res, {}}, elem_t);
+    }
+
+    void lower_array_index_store(NodeId base_node, NodeId idx_node, MirOperand value,
+                                  TypeId elem_t) {
+        const TypeId arr_t = node_type(base_node);
+        if (!sem_.is_array(arr_t)) return;
+        MirPlace base = lower_place(base_node);
+        LocalId val_tmp = new_temp(elem_t);
+        emit_assign_local(val_tmp, std::move(value), elem_t);
+        LocalId idx_tmp = new_temp(sem_.i64_type());
+        emit_assign_local(idx_tmp, lower_expr(idx_node), sem_.i64_type());
+        const BlockId join = fn_.add_block();
+        const BlockId oob = fn_.add_block();
+        const uint32_t len = sem_.types[arr_t].array_len;
+        for (uint32_t k = 0; k < len; ++k) {
+            const BlockId take = fn_.add_block();
+            const BlockId next = (k + 1 == len) ? oob : fn_.add_block();
+            MirRvalue cmp;
+            cmp.kind = MirRvalueKind::Binary;
+            cmp.bin_op = BinOp::Eq;
+            cmp.type_id = sem_.bool_type();
+            cmp.a = read_place({idx_tmp, {}}, sem_.i64_type());
+            cmp.b = make_int_const(sem_.i64_type(), static_cast<int64_t>(k));
+            LocalId cond = new_temp(sem_.bool_type());
+            MirStmt cst;
+            cst.kind = MirStmtKind::Assign;
+            cst.lhs = {cond, {}};
+            cst.rhs = std::move(cmp);
+            emit_stmt(std::move(cst));
+            set_branch(cur_bb_, read_place({cond, {}}, sem_.bool_type()), take, next);
+
+            cur_bb_ = take;
+            MirPlace p = base;
+            p.proj.push_back({MirProjection::Kind::Field, std::to_string(k), elem_t, arr_t});
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = std::move(p);
+            st.rhs.kind = MirRvalueKind::Use;
+            st.rhs.a = read_place({val_tmp, {}}, elem_t);
+            st.rhs.type_id = elem_t;
+            emit_stmt(std::move(st));
+            set_goto(cur_bb_, join);
+            cur_bb_ = next;
+        }
+        MirTerminator term;
+        term.kind = MirTermKind::Unreachable;
+        fn_.blocks[cur_bb_].term = term;
+        cur_bb_ = join;
+    }
+
     MirOperand lower_expr(NodeId id) {
         if (id == kInvalidId || is_terminated(cur_bb_)) return make_unit_const();
         const auto& n = ast_.nodes[id];
@@ -585,6 +692,17 @@ private:
             }
             case NodeKind::UnitLit:
                 return make_unit_const();
+
+            case NodeKind::ArrayLit: {
+                if (t == 0 || !sem_.is_array(t)) return make_unit_const();
+                MirRvalue rv;
+                rv.kind = MirRvalueKind::StructLit;
+                rv.type_id = t;
+                for (uint32_t i = 0; i < n.list_len; ++i) {
+                    rv.fields.push_back({std::to_string(i), lower_expr(ast_.node_ids[n.list_start + i])});
+                }
+                return assign_to_temp(std::move(rv), t);
+            }
 
             case NodeKind::ComptimeExpr: {
                 auto it = meta().comptime_vals.find(id);
@@ -680,6 +798,16 @@ private:
 
             case NodeKind::Binary: {
                 if (n.bin_op == BinOp::Assign) {
+                    if (ast_.nodes[n.a].kind == NodeKind::Index) {
+                        const NodeId base_node = ast_.nodes[n.a].a;
+                        const TypeId base_t = node_type(base_node);
+                        if (base_t != 0 && sem_.is_array(base_t)) {
+                            MirOperand rhs = lower_expr(n.b);
+                            lower_array_index_store(base_node, ast_.nodes[n.a].b, std::move(rhs),
+                                                     sem_.types[base_t].elem_type);
+                            return make_unit_const();
+                        }
+                    }
                     auto dit = meta().drop_before_assign.find(id);
                     MirOperand rhs = lower_expr(n.b);
                     if (dit != meta().drop_before_assign.end()) {
@@ -849,8 +977,13 @@ private:
             case NodeKind::Call:
                 return lower_call(id);
 
-            case NodeKind::Index:
+            case NodeKind::Index: {
+                const TypeId obj_t = node_type(n.a);
+                if (obj_t != 0 && sem_.is_array(obj_t)) {
+                    return lower_array_index_read(n.a, n.b, t);
+                }
                 return lower_call(id);
+            }
 
             case NodeKind::MatchExpr:
                 return lower_match(id, t);
@@ -1211,6 +1344,14 @@ private:
             rv.b = lower_expr(ast_.node_ids[n.list_start]);
             rv.type_id = sem_.i64_type();
             return assign_to_temp(std::move(rv), sem_.i64_type());
+        }
+
+        if (rc.kind == CallKind::ArrayLen) {
+            return make_int_const(sem_.i64_type(), static_cast<int64_t>(rc.target_id));
+        }
+
+        if (rc.kind == CallKind::ArrayIndex) {
+            return lower_array_index_read(n.a, n.b, rc.result_type);
         }
 
         if (rc.kind == CallKind::ArgsLen) {

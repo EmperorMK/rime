@@ -52,6 +52,7 @@ struct TypeInfo {
     TypeId err_type = kInvalidId;  // Result<elem, err>
     TypeId key_type = kInvalidId;  // Map<key, elem>
     std::vector<TypeId> param_types; // Function parameter types
+    uint32_t array_len = 0; // fixed inline array length; 0 for non-arrays
 };
 
 struct StructInfo {
@@ -138,6 +139,8 @@ enum class CallKind : uint8_t {
     ArgsLen,          // args.len() -> i64
     ArgsGet,          // args.get(i) -> str?
     ArgsIndex,        // args[i] -> str (bounds-checked, aborts)
+    ArrayLen,         // a.len() -> i64 (fixed array length)
+    ArrayIndex,       // a[i] -> T (bounds-checked)
     BuiltinReadLine, // read_line() -> str?
     BuiltinReadAll,  // read_all() -> str
     FileOpen,         // file_open(path, mode) -> File
@@ -335,6 +338,7 @@ struct SemanticInfo {
     std::unordered_map<std::string, TypeId> vec_cache;
     std::unordered_map<std::string, TypeId> slice_cache;
     std::unordered_map<std::string, TypeId> map_cache;
+    std::unordered_map<std::string, TypeId> array_cache;
     std::unordered_map<std::string, TypeId> fn_type_cache;
     std::unordered_map<std::string, TypeId> struct_inst_cache;
     std::unordered_map<std::string, uint32_t> fn_inst_cache;
@@ -364,6 +368,7 @@ struct SemanticInfo {
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;
     bool is_numeric(TypeId t) const { return is_integer(t) || is_float(t); }
+    bool is_array(TypeId t) const;
     bool is_copy(TypeId t) const;
     bool is_c_repr_struct(TypeId t) const;
     uint32_t lookup_drop(TypeId t) const;
@@ -415,6 +420,7 @@ private:
     TypeId get_or_create_vec(TypeId elem);
     TypeId get_or_create_slice(TypeId elem);
     TypeId get_or_create_map(TypeId key, TypeId value);
+    TypeId get_or_create_array(TypeId elem, uint32_t len);
     TypeId get_or_create_fn_type(const std::vector<TypeId>& params, TypeId ret);
     NodeId lookup_region(const std::string& name) const;
     NodeId lookup_conc_scope(const std::string& name) const;

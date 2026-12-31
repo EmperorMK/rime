@@ -1,5 +1,13 @@
 const LIMIT: i32 = 10
 
+struct PairArr {
+    xs: [i64; 2]
+}
+
+fn sum3(x: [i64; 3]) -> i64 {
+    return x[0] + x[1] + x[2]
+}
+
 fn fact(n: i32) -> i32 {
     if n <= 1 {
         return 1
@@ -39,5 +47,13 @@ pub fn main() -> i32 {
     var mc: f64 = -5.5
     mc %= 2.0
     println(mc)
+
+    var arr: [i64; 3] = [10, 20, 30]
+    let copy = arr
+    arr[0] = 99
+    println(sum3(arr) + sum3(copy))
+    println(arr.len())
+    let pa = PairArr { xs: [4, 5] }
+    println(pa.xs[1])
     return 0
 }

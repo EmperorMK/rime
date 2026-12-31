@@ -132,6 +132,12 @@ std::string format_type_ref(const AstArena& ast, const SourceFile& src, TypeRefI
             return std::string(src.slice(tr.name));
         case TypeRefKind::Option:
             return format_type_ref(ast, src, ast.type_ids[tr.args_start]) + "?";
+        case TypeRefKind::Array: {
+            std::string s = "[";
+            if (tr.args_len > 0) s += format_type_ref(ast, src, ast.type_ids[tr.args_start]);
+            s += "; " + std::to_string(tr.array_len) + "]";
+            return s;
+        }
         case TypeRefKind::Generic: {
             std::string s(src.slice(tr.name));
             s.push_back('<');
@@ -431,7 +437,7 @@ private:
             if (idx != static_cast<size_t>(-1)) {
                 vars_[idx].mutated = true;
             }
-        } else if (n.kind == NodeKind::FieldAccess) {
+        } else if (n.kind == NodeKind::FieldAccess || n.kind == NodeKind::Index) {
             mark_mutated_root(n.a);
         }
     }
@@ -554,6 +560,9 @@ private:
                 break;
             case NodeKind::StructLit:
                 for (uint32_t i = 0; i < n.aux_len; ++i) check_expr(ast_.field_inits[n.aux_start + i].value);
+                break;
+            case NodeKind::ArrayLit:
+                for (uint32_t i = 0; i < n.list_len; ++i) check_expr(ast_.node_ids[n.list_start + i]);
                 break;
             case NodeKind::MatchExpr:
                 check_expr(n.a);
