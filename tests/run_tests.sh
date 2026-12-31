@@ -403,6 +403,35 @@ if [ "$DOCTOR_RC" -eq 0 ] \
 else
     fail "cli doctor (rc=$DOCTOR_RC) got [$DOCTOR_OUT]"
 fi
+AARCH64_ASM="$TMP_P7/hello_aarch64.s"
+if "$RIME" --emit-asm tests/integration/hello.rime --arch aarch64 > "$AARCH64_ASM" 2>/dev/null \
+   && grep -q 'stp x29, x30' "$AARCH64_ASM" \
+   && grep -q 'bl fwrite' "$AARCH64_ASM"; then
+    pass "cli --emit-asm --arch aarch64"
+else
+    fail "cli --emit-asm --arch aarch64"
+fi
+set +e
+AARCH64_UNKNOWN_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --arch riscv64 2>&1)"
+AARCH64_UNKNOWN_RC=$?
+AARCH64_NEEDS_NATIVE_OUT="$("$RIME" check tests/integration/hello.rime --arch aarch64 2>&1)"
+AARCH64_NEEDS_NATIVE_RC=$?
+set -e
+if [ "$AARCH64_UNKNOWN_RC" -ne 0 ] \
+   && [[ "$AARCH64_UNKNOWN_OUT" == *"unknown --arch 'riscv64'"* ]] \
+   && [ "$AARCH64_NEEDS_NATIVE_RC" -ne 0 ] \
+   && [[ "$AARCH64_NEEDS_NATIVE_OUT" == *"--arch requires --native or --emit-asm"* ]]; then
+    pass "cli --arch validation diagnostics"
+else
+    fail "cli --arch validation diagnostics got rc=$AARCH64_UNKNOWN_RC [$AARCH64_UNKNOWN_OUT] / rc=$AARCH64_NEEDS_NATIVE_RC [$AARCH64_NEEDS_NATIVE_OUT]"
+fi
+if ! "$RIME" --emit-asm tests/integration/adts_match.rime --arch aarch64 \
+       >/dev/null 2>"$TMP_P7/a64_decline.err" \
+   && [[ "$(cat "$TMP_P7/a64_decline.err")" == *"aarch64 native backend:"* ]]; then
+    pass "cli --emit-asm --arch aarch64 decline diagnostic"
+else
+    fail "cli --emit-asm --arch aarch64 decline diagnostic: $(cat "$TMP_P7/a64_decline.err")"
+fi
 DEBUG_INFO_BIN="$TMP_P7/debug_info_bin"
 if "$RIME" build tests/integration/hello.rime --release --debug-info --no-native -o "$DEBUG_INFO_BIN" >/dev/null 2>&1 \
    && [[ "$("$DEBUG_INFO_BIN")" == "hello from rime" ]] \

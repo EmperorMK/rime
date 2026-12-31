@@ -234,20 +234,48 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). All 55 runnable
+  --native`). On Linux x86-64, all 55 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
+
+## Native AArch64 backend (initial milestone)
+
+The `AArch64Backend` (`compiler/backend/aarch64_backend.cpp`) emits Linux ELF
+AAPCS64 GNU-as assembly for a deliberately small MIR subset. It is selected on
+Linux aarch64 hosts by explicit `rime build`/`rime run --native`, on any Linux
+host by `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to
+cross-build), and by `--emit-asm --arch aarch64`. Default Debug selection on
+Linux aarch64 remains the portable C99 backend until coverage is complete.
+
+- Supported: integer/bool/char/unit locals and parameters, scalar arithmetic,
+  bitwise and comparison operators, logical `and`/`or`, unary `-`/`!`/`~`,
+  casts, `str` locals/constants/parameters/returns and printing, direct and
+  `extern "C"` calls using up to eight integer argument registers (internal
+  `str` values use two consecutive registers; C `str` arguments pass the
+  pointer), control flow (`goto`, `switchBool`, `return`), and a `main`
+  wrapper.
+- Declines with an `aarch64 native backend:` diagnostic for floats, aggregates,
+  enums/`Option`/`Result`, projections, `inout`, regions, concurrency,
+  containers/`String`, files, sockets, TLS, stack-spilled call arguments, and
+  other runtime helpers.
+- Coverage: 9 of 55 runnable integration programs compile natively and match
+  C99 output (`hello`, `arith_control`, `extern_c`, `comptime`, `const_chain`,
+  `mir_opt`, `mod_priv_const`, `mod_priv_scope`, `pkg_vis_use`). Verified via
+  cross-build + `qemu-aarch64` on Linux x86-64 with `tests/aarch64_native.sh`,
+  and the CI `native-aarch64` job runs it natively on `ubuntu-24.04-arm`.
 
 ## Platform and environment
 
 - The full test suite and native x86-64 backend are tested on Linux/x86-64
-  (Debian 13). The compiler builds and the portable C99 path is tested in CI on
-  Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64 (MSYS2), via
-  `tests/c99_platform.sh`. The compiler relies on POSIX headers (`unistd.h`,
-  `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins; native
-  Windows outside an MSYS2 environment is not supported. The native x86-64
-  backend and its default Debug selection are Linux/x86-64 only; other hosts
-  default to the portable C99 backend.
+  (Debian 13), and the native AArch64 backend is tested on Linux arm64 in the
+  `native-aarch64` CI job. The compiler builds and the portable C99 path is
+  tested in CI on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64
+  (MSYS2), via `tests/c99_platform.sh`. The compiler relies on POSIX headers
+  (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style `__atomic_*`
+  builtins; native Windows outside an MSYS2 environment is not supported. The
+  native x86-64 backend and its default Debug selection are Linux/x86-64 only;
+  Linux aarch64 can select the initial AArch64 backend with `--native`; all
+  other hosts default to the portable C99 backend.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows

@@ -22,6 +22,7 @@ Layout:
 - Examples (`examples/*.rime` must compile, run, and produce the expected output).
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
-Current status: `make test` → 175 passed, 0 failed.
+Current status: `make test` → 310 passed, 0 failed.
+- `aarch64_native.sh` — native AArch64 backend checks: `bash tests/aarch64_native.sh [build/rime]` (on Linux aarch64 runs `rime run --native`; on Linux x86-64 with `aarch64-linux-gnu-gcc` + `qemu-aarch64` cross-builds and runs under QEMU; skips without the cross toolchain).
 - `cross_matrix.sh` — standalone host/cross compiler matrix: `bash tests/cross_matrix.sh [build/rime]` (detects `gcc`/`cc`, `clang`, `aarch64-linux-gnu-gcc` and optional `qemu-aarch64`; skips absent toolchains).
 - `lsp_smoke.py` — standalone LSP smoke test: `python3 tests/lsp_smoke.py ./build/rime` (framed JSON-RPC; checks initialize capabilities, didOpen diagnostics, documentSymbol, shutdown/exit).

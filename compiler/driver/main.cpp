@@ -2,6 +2,7 @@
 #include "compiler/backend/c99_backend.hpp"
 #include "compiler/backend/mir_c99_backend.hpp"
 #include "compiler/backend/x86_64_backend.hpp"
+#include "compiler/backend/aarch64_backend.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
 #include "compiler/diagnostics/diagnostic_catalog.hpp"
 #include "compiler/lexer/lexer.hpp"
@@ -93,6 +94,18 @@ std::string executable_path(std::string path) {
 constexpr bool kNativeX86_64Supported = true;
 #else
 constexpr bool kNativeX86_64Supported = false;
+#endif
+
+#if defined(__linux__) && defined(__aarch64__)
+constexpr bool kNativeAArch64Supported = true;
+#else
+constexpr bool kNativeAArch64Supported = false;
+#endif
+
+#ifdef __linux__
+constexpr bool kHostLinux = true;
+#else
+constexpr bool kHostLinux = false;
 #endif
 
 // One content-addressed binary cache shared across all projects.
@@ -230,9 +243,9 @@ void print_usage() {
     std::cerr << "rime " << kRimeVersion << " (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
-              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native]\n"
+              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64]\n"
               << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
-              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--link <lib>]\n"
+              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--link <lib>]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
@@ -246,7 +259,7 @@ void print_usage() {
               << "  rime --mir-raw <file.rime>\n"
               << "  rime --mir     <file.rime> [--dev|--release]\n"
               << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared]\n"
-              << "  rime --emit-asm <file.rime> [--dev|--release]\n"
+              << "  rime --emit-asm <file.rime> [--dev|--release] [--arch x86_64|aarch64]\n"
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
               << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
               << "  rime explain <CODE>                    diagnostic code reference\n";
@@ -269,8 +282,11 @@ int run_doctor() {
     bool cc_ok = tool_available(cc);
     std::cout << "rime " << kRimeVersion << "\n";
     std::cout << "native backend: "
-              << (kNativeX86_64Supported ? "available (linux-x86-64)"
-                                          : "unavailable (portable C99 default)")
+              << (kNativeX86_64Supported
+                      ? "available (linux-x86-64, default in Debug)"
+                      : (kNativeAArch64Supported
+                             ? "available (linux-aarch64, explicit --native)"
+                             : "unavailable (portable C99 default)"))
               << "\n";
     std::cout << "c compiler: " << cc << " (" << (cc_ok ? "ok" : "missing") << ")\n";
     const char* tools[] = {"clang", "curl", "tar", "openssl", "python3", "sha256sum"};
@@ -410,6 +426,7 @@ int main(int argc, char** argv) {
     bool native_backend = false;
     bool native_explicit = false;
     bool no_native = false;
+    std::string native_arch;
     bool library_static = false;
     bool library_shared = false;
     const char* env_cc = std::getenv("CC");
@@ -456,6 +473,8 @@ int main(int argc, char** argv) {
         } else if (a == "--native") {
             native_backend = true;
             native_explicit = true;
+        } else if (a == "--arch" && i + 1 < argc) {
+            native_arch = argv[++i];
         } else if (a == "--no-native") {
             no_native = true;
         } else if (a == "--lib") {
@@ -500,9 +519,31 @@ int main(int argc, char** argv) {
         std::cerr << "error: --native is only valid with build, run or --emit-asm\n";
         return 1;
     }
-    if (native_explicit && !kNativeX86_64Supported) {
-        std::cerr << "error: --native is only supported on Linux x86-64; use the portable C99 backend\n";
+    if (!native_arch.empty() && native_arch != "x86_64" && native_arch != "aarch64") {
+        std::cerr << "error: unknown --arch '" << native_arch << "' (supported: x86_64, aarch64)\n";
         return 1;
+    }
+    if (!native_arch.empty() && !native_backend && cmd != "--emit-asm") {
+        std::cerr << "error: --arch requires --native or --emit-asm\n";
+        return 1;
+    }
+    if (native_explicit && native_arch.empty() &&
+        !kNativeX86_64Supported && !kNativeAArch64Supported) {
+        std::cerr << "error: --native is only supported on Linux x86-64 and Linux aarch64; use the portable C99 backend\n";
+        return 1;
+    }
+    if (native_explicit && !native_arch.empty() && !kHostLinux) {
+        std::cerr << "error: --native cross-architecture assembly output requires a Linux host; use the portable C99 backend\n";
+        return 1;
+    }
+    bool use_aarch64_native = false;
+    if (native_arch == "aarch64") {
+        use_aarch64_native = true;
+    } else if (native_arch == "x86_64") {
+        use_aarch64_native = false;
+    } else if ((native_backend || cmd == "--emit-asm") &&
+               !kNativeX86_64Supported && kNativeAArch64Supported) {
+        use_aarch64_native = true;
     }
 
     // Resolve rime.toml manifest when given a directory or manifest path
@@ -607,6 +648,7 @@ int main(int argc, char** argv) {
         !library_static && !library_shared) {
         std::string key = main_source_key + "|p=" + std::to_string(static_cast<int>(profile)) + "|cc=" + cc +
                             "|native=" + std::string(native_backend ? "1" : "0") +
+                            "|arch=" + std::string(use_aarch64_native ? "aarch64" : "x86_64") +
                             "|dbg=" + std::string(debug_info ? "1" : "0") +
                             "|v=" + kCacheKeyVersion + "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
@@ -757,11 +799,21 @@ int main(int argc, char** argv) {
     rime::MirC99Split split;
     bool gen_native = native_backend;
     if (emit_asm) {
-        rime::X86_64Backend backend;
-        cg = backend.emit_mir(mir, sem, profile);
+        if (use_aarch64_native) {
+            rime::AArch64Backend backend;
+            cg = backend.emit_mir(mir, sem, profile);
+        } else {
+            rime::X86_64Backend backend;
+            cg = backend.emit_mir(mir, sem, profile);
+        }
     } else if (native_backend) {
-        rime::X86_64Backend backend;
-        cg = backend.emit_mir(mir, sem, profile);
+        if (use_aarch64_native) {
+            rime::AArch64Backend backend;
+            cg = backend.emit_mir(mir, sem, profile);
+        } else {
+            rime::X86_64Backend backend;
+            cg = backend.emit_mir(mir, sem, profile);
+        }
         if (!cg.ok) {
             // Automatic fallback: the native backend covers a subset of the
             // language, so unsupported constructs fall back to the C backend.
