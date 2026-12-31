@@ -263,6 +263,7 @@ void print_usage() {
               << "  rime lint  <file.rime|dir>...\n"
               << "  rime doc   <file.rime|dir>... [-o <out.md>]\n"
               << "  rime test  [file.rime|dir]\n"
+              << "  rime publish [dir] [--registry <url|dir>] [--token <token>]  (or RIME_REGISTRY_TOKEN)\n"
               << "  rime lsp\n"
               << "  rime doctor                            check compiler, tools, cache, and registry setup\n"
               << "  rime --version|version                 print compiler version and default backend\n"
@@ -406,6 +407,25 @@ int main(int argc, char** argv) {
     if (cmd == "init") {
         std::string dir = (argc >= 3) ? argv[2] : ".";
         return rime::cmd_init(dir);
+    }
+    if (cmd == "publish") {
+        std::string dir = ".";
+        std::string registry;
+        std::string token;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--registry" && i + 1 < argc) {
+                registry = argv[++i];
+            } else if (a == "--token" && i + 1 < argc) {
+                token = argv[++i];
+            } else if (!a.empty() && a[0] == '-') {
+                std::cerr << "error: unknown publish option '" << a << "'\n";
+                return 1;
+            } else {
+                dir = a;
+            }
+        }
+        return rime::cmd_publish(dir, registry, token);
     }
     if (cmd == "fmt") {
         std::vector<std::string> targets;

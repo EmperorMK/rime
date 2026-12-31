@@ -1047,6 +1047,46 @@ std::string package_checksum(const fs::path& dir) {
     return "fnv1a64:" + hash_hex(hash_bytes(blob));
 }
 
+bool copy_package_files(const fs::path& src_dir, const fs::path& dst_dir, std::string& error) {
+    std::error_code ec;
+    fs::create_directories(dst_dir, ec);
+    if (ec) {
+        error = "could not create package directory '" + dst_dir.string() + "': " + ec.message();
+        return false;
+    }
+    for (fs::recursive_directory_iterator it(src_dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_directory(e2)) {
+            const std::string name = it->path().filename().string();
+            if (name == ".git" || name == "target" || name == "build" || name == "node_modules") {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (!it->is_regular_file(e2)) continue;
+        fs::path rel = fs::relative(it->path(), src_dir, e2);
+        if (e2 || rel.empty()) continue;
+        if (rel == "rime.lock") continue;
+        fs::path dst = dst_dir / rel;
+        fs::create_directories(dst.parent_path(), e2);
+        if (e2) {
+            error = "could not create directory '" + dst.parent_path().string() + "': " + e2.message();
+            return false;
+        }
+        fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, e2);
+        if (e2) {
+            error = "could not copy '" + it->path().string() + "': " + e2.message();
+            return false;
+        }
+    }
+    if (ec) {
+        error = "could not read package directory '" + src_dir.string() + "': " + ec.message();
+        return false;
+    }
+    return true;
+}
+
 bool read_lockfile(const fs::path& lock_path, std::map<std::string, LockEntry>& out,
                     std::string& error) {
     std::error_code ec;
@@ -1621,6 +1661,158 @@ bool load_manifest(const std::string& dir_or_file, Manifest& out, std::string& e
     if (!resolve_deps(raw_deps, root_base, error)) return false;
     if (!write_lockfile(lock_path, out.dependencies, error)) return false;
     return true;
+}
+
+int cmd_publish(const std::string& dir, const std::string& registry_override,
+                 const std::string& token_override) {
+    Manifest manifest;
+    std::string err;
+    if (!load_manifest(dir, manifest, err)) {
+        std::cerr << "error: " << err << "\n";
+        return 1;
+    }
+    if (manifest.name.empty() || manifest.name == "." || manifest.name == ".." ||
+        manifest.name.find('/') != std::string::npos || manifest.name.find('\\') != std::string::npos) {
+        std::cerr << "error: invalid package name '" << manifest.name << "'\n";
+        return 1;
+    }
+    SemVer sv;
+    if (!parse_semver(manifest.version, sv)) {
+        std::cerr << "error: package '" << manifest.name << "' version '" << manifest.version
+                  << "' is not semver (expected MAJOR.MINOR.PATCH)\n";
+        return 1;
+    }
+    std::error_code ec;
+    fs::path pkg_dir(dir);
+    if (fs::is_regular_file(pkg_dir, ec)) pkg_dir = pkg_dir.parent_path();
+    pkg_dir = fs::absolute(pkg_dir, ec);
+    if (!fs::is_directory(pkg_dir, ec)) {
+        std::cerr << "error: package directory '" << pkg_dir.string() << "' does not exist\n";
+        return 1;
+    }
+    const std::string root = registry_override.empty() ? registry_root() : registry_override;
+
+    if (!is_registry_url(root)) {
+        fs::path dest = fs::path(root) / manifest.name / manifest.version;
+        if (fs::is_directory(dest, ec)) {
+            std::cerr << "error: package " << manifest.name << " " << manifest.version
+                      << " already exists in registry '" << root << "'\n";
+            return 1;
+        }
+        if (!copy_package_files(pkg_dir, dest, err)) {
+            std::cerr << "error: " << err << "\n";
+            return 1;
+        }
+        std::cout << "published " << manifest.name << " " << manifest.version << " to " << root << "\n";
+        return 0;
+    }
+
+    std::string token = token_override;
+    if (token.empty()) {
+        const char* env = std::getenv("RIME_REGISTRY_TOKEN");
+        if (env) token = env;
+    }
+    if (token.empty()) {
+        std::cerr << "error: publishing to '" << root
+                  << "' requires RIME_REGISTRY_TOKEN or --token\n";
+        return 1;
+    }
+    if (token.find('\n') != std::string::npos || token.find('\r') != std::string::npos) {
+        std::cerr << "error: registry token must be a single line\n";
+        return 1;
+    }
+
+    char tmpl[] = "/tmp/rime_publish_XXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) {
+        std::cerr << "error: could not create temporary directory for publishing\n";
+        return 1;
+    }
+    fs::path tmp(td);
+    auto cleanup = [&]() {
+        std::error_code ce;
+        fs::remove_all(tmp, ce);
+    };
+    fs::path staging = tmp / "pkg";
+    if (!copy_package_files(pkg_dir, staging, err)) {
+        std::cerr << "error: " << err << "\n";
+        cleanup();
+        return 1;
+    }
+    fs::path tarball = tmp / (manifest.version + ".tar.gz");
+    std::string tar_cmd = "tar -czf " + quote_shell_arg(tarball.string()) + " -C " +
+                           quote_shell_arg(staging.string()) + " .";
+    if (std::system(tar_cmd.c_str()) != 0) {
+        std::cerr << "error: could not create package archive\n";
+        cleanup();
+        return 1;
+    }
+
+    const std::string index_url = root + "/" + manifest.name + "/index";
+    fs::path index_file = tmp / "index";
+    std::string existing_index;
+    if (fetch_url(index_url, index_file)) {
+        read_file_str(index_file.string(), existing_index);
+    }
+    std::vector<std::string> versions;
+    {
+        std::istringstream iss(existing_index);
+        std::string line;
+        while (std::getline(iss, line)) {
+            std::string v = trim(strip_toml_comment(line));
+            if (!v.empty()) versions.push_back(v);
+        }
+    }
+    if (std::find(versions.begin(), versions.end(), manifest.version) == versions.end()) {
+        versions.push_back(manifest.version);
+    }
+    std::sort(versions.begin(), versions.end(), [](const std::string& a, const std::string& b) {
+        SemVer sa, sb;
+        bool oka = parse_semver(a, sa);
+        bool okb = parse_semver(b, sb);
+        if (oka && okb) return compare_semver(sa, sb) < 0;
+        return a < b;
+    });
+    {
+        std::ofstream idx(index_file, std::ios::binary | std::ios::trunc);
+        for (const auto& v : versions) idx << v << "\n";
+    }
+
+    fs::path curl_cfg = tmp / "curl.cfg";
+    {
+        std::ofstream cfg(curl_cfg, std::ios::binary | std::ios::trunc);
+        std::string esc;
+        for (char c : token) {
+            if (c == '\\' || c == '"') esc.push_back('\\');
+            esc.push_back(c);
+        }
+        cfg << "header = \"Authorization: Bearer " << esc << "\"\n";
+    }
+    std::error_code perr;
+    fs::permissions(curl_cfg, fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace, perr);
+
+    auto put_file = [&](const std::string& url, const fs::path& file, const char* content_type) {
+        std::string cmd = "curl -fsSL -X PUT -K " + quote_shell_arg(curl_cfg.string()) +
+                           " -H " + quote_shell_arg(std::string("Content-Type: ") + content_type) +
+                           " --data-binary @" + quote_shell_arg(file.string()) + " " +
+                           quote_shell_arg(url);
+        return std::system(cmd.c_str()) == 0;
+    };
+    const std::string tarball_url = root + "/" + manifest.name + "/" + manifest.version + ".tar.gz";
+    if (!put_file(tarball_url, tarball, "application/gzip")) {
+        std::cerr << "error: failed to upload '" << tarball_url << "'\n";
+        cleanup();
+        return 1;
+    }
+    if (!put_file(index_url, index_file, "text/plain")) {
+        std::cerr << "error: failed to upload '" << index_url << "'\n";
+        cleanup();
+        return 1;
+    }
+    cleanup();
+    std::cout << "published " << manifest.name << " " << manifest.version << " to " << root << "\n";
+    return 0;
 }
 
 int cmd_init(const std::string& dir) {

@@ -43,6 +43,8 @@ int cmd_lint(const std::vector<std::string>& targets);
 std::string generate_docs_markdown(const std::vector<std::string>& files);
 int cmd_doc(const std::vector<std::string>& targets, const std::string& out_path);
 int cmd_test(const std::string& target, const std::string& rime_exe);
+int cmd_publish(const std::string& dir, const std::string& registry_override,
+                 const std::string& token_override);
 int cmd_lsp();
 
 } // namespace rime
