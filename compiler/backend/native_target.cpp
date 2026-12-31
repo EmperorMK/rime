@@ -34,7 +34,7 @@ bool parse_native_target_os(const std::string& text, NativeTargetOS& out) {
 NativeTargetOS host_native_target_os() {
 #if defined(__APPLE__)
     return NativeTargetOS::MacOS;
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)
     return NativeTargetOS::Windows;
 #else
     return NativeTargetOS::Linux;

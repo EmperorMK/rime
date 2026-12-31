@@ -90,7 +90,7 @@ std::string executable_path(std::string path) {
     return path;
 }
 
-#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)) && defined(__x86_64__)
 constexpr bool kNativeX86_64Supported = true;
 #else
 constexpr bool kNativeX86_64Supported = false;
@@ -108,7 +108,7 @@ constexpr bool kHostLinux = true;
 constexpr bool kHostLinux = false;
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)
 constexpr bool kHostWindows = true;
 #else
 constexpr bool kHostWindows = false;
