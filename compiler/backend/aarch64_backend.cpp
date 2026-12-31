@@ -31,7 +31,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
     for (const MirFn& fn : mir.functions) {
         if (fn.is_extern) continue;
         a64::FnEmitter emitter(fn, sem, layouts, text, rodata, str_labels,
-                                str_counter);
+                                str_counter, target_os);
         emitter.emit();
         if (!emitter.ok()) {
             out.ok = false;

@@ -198,9 +198,9 @@ Layout Layouts::compute(TypeId t) {
 FnEmitter::FnEmitter(const MirFn& fn, const SemanticInfo& sem, Layouts& layouts,
                        std::ostringstream& text, std::ostringstream& rodata,
                        std::map<std::string, std::string>& str_labels,
-                       size_t& str_counter)
+                       size_t& str_counter, NativeTargetOS target_os)
     : fn_(fn), sem_(sem), layouts_(layouts), text_(text), rodata_(rodata),
-      str_labels_(str_labels), str_counter_(str_counter) {}
+      str_labels_(str_labels), str_counter_(str_counter), target_os_(target_os) {}
 
 bool FnEmitter::fail(const std::string& msg) {
     if (ok_) {
@@ -864,6 +864,13 @@ bool FnEmitter::emit_cast(TypeKind from, TypeKind to) {
 
 bool FnEmitter::emit_print(const MirStmt& st) {
     const TypeKind k = kind_of(st.op.type_id);
+    const bool darwin = target_os_ == NativeTargetOS::MacOS;
+    auto emit_printf_call = [&](const std::string& fmt) {
+        text_ << "    adrp x0, " << fmt << "\n";
+        text_ << "    add x0, x0, :lo12:" << fmt << "\n";
+        text_ << "    bl printf\n";
+        if (darwin) text_ << "    add sp, sp, #16\n";
+    };
     if (k == TypeKind::Str) {
         if (!eval_operand(st.op)) return false;
         text_ << "    mov x2, x1\n";
@@ -882,9 +889,12 @@ bool FnEmitter::emit_print(const MirStmt& st) {
         if (!eval_operand(st.op)) return false;
         if (k == TypeKind::F32) text_ << "    fcvt d0, s0\n";
         const std::string fmt = st.newline ? ".Lfmt_g_nl" : ".Lfmt_g";
-        text_ << "    adrp x0, " << fmt << "\n";
-        text_ << "    add x0, x0, :lo12:" << fmt << "\n";
-        text_ << "    bl printf\n";
+        if (darwin) {
+            // Darwin arm64 passes variadic arguments on the stack.
+            text_ << "    sub sp, sp, #16\n";
+            text_ << "    str d0, [sp]\n";
+        }
+        emit_printf_call(fmt);
         return true;
     }
     if (!is_integer_kind(k)) {
@@ -895,28 +905,36 @@ bool FnEmitter::emit_print(const MirStmt& st) {
         text_ << "    adrp x1, .Ltrue\n    add x1, x1, :lo12:.Ltrue\n";
         text_ << "    adrp x2, .Lfalse\n    add x2, x2, :lo12:.Lfalse\n";
         text_ << "    cmp x0, #0\n    csel x1, x1, x2, ne\n";
+        if (darwin) {
+            text_ << "    sub sp, sp, #16\n";
+            text_ << "    str x1, [sp]\n";
+        }
         const std::string fmt = st.newline ? ".Lfmt_s_nl" : ".Lfmt_s";
-        text_ << "    adrp x0, " << fmt << "\n";
-        text_ << "    add x0, x0, :lo12:" << fmt << "\n";
-        text_ << "    bl printf\n";
+        emit_printf_call(fmt);
         return true;
     }
     if (k == TypeKind::Char) {
-        text_ << "    mov x1, x0\n";
+        if (darwin) {
+            text_ << "    sub sp, sp, #16\n";
+            text_ << "    str x0, [sp]\n";
+        } else {
+            text_ << "    mov x1, x0\n";
+        }
         const std::string fmt = st.newline ? ".Lfmt_c_nl" : ".Lfmt_c";
-        text_ << "    adrp x0, " << fmt << "\n";
-        text_ << "    add x0, x0, :lo12:" << fmt << "\n";
-        text_ << "    bl printf\n";
+        emit_printf_call(fmt);
         return true;
     }
-    text_ << "    mov x1, x0\n";
+    if (darwin) {
+        text_ << "    sub sp, sp, #16\n";
+        text_ << "    str x0, [sp]\n";
+    } else {
+        text_ << "    mov x1, x0\n";
+    }
     const bool sgn = is_signed_kind(k);
     const std::string fmt = sgn
         ? (st.newline ? ".Lfmt_i64_nl" : ".Lfmt_i64")
         : (st.newline ? ".Lfmt_u64_nl" : ".Lfmt_u64");
-    text_ << "    adrp x0, " << fmt << "\n";
-    text_ << "    add x0, x0, :lo12:" << fmt << "\n";
-    text_ << "    bl printf\n";
+    emit_printf_call(fmt);
     return true;
 }
 
