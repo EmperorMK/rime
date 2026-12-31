@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compiler/backend/mir_backend.hpp"
+#include "compiler/backend/native_debug.hpp"
 
 #include <cstdint>
 #include <map>
@@ -55,6 +56,7 @@ public:
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
+    NativeDebugFn debug_entry() const;
     void emit();
 
 private:

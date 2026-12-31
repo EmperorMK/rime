@@ -348,6 +348,7 @@ struct MirProgram {
     bool uses_concurrency = false;
     bool uses_sockets = false;
     bool uses_tls = false;
+    bool debug_info = false;
 
     // Source map for `#line` emission: path plus byte offsets of each line start.
     std::string source_path;

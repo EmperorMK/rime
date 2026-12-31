@@ -1048,6 +1048,36 @@ if "$RIME" --emit-asm tests/integration/hello.rime > "$TMP_P7/hello.s" 2>/dev/nu
 else
     fail "native hello (--emit-asm) with DWARF line table"
 fi
+cat > "$TMP_P7/native_dbg.rime" <<'EOF'
+fn add(a: i64, b: i64) -> i64 {
+    let total: i64 = a + b
+    return total
+}
+pub fn main() -> i32 {
+    let x: i64 = add(20, 22)
+    println(x)
+    return 0
+}
+EOF
+if "$RIME" build "$TMP_P7/native_dbg.rime" --native --release --debug-info -o "$TMP_P7/native_dbg" >/dev/null 2>&1 \
+   && [ "$("$TMP_P7/native_dbg")" = "42" ] \
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_subprogram' \
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_variable' \
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_base_type' \
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -qE 'DW_AT_name[[:space:]]*: add$' \
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -qE 'DW_AT_name[[:space:]]*: total$'; then
+    pass "native --debug-info emits variables and types"
+else
+    fail "native --debug-info emits variables and types"
+fi
+RIME_ABS="$(cd "$(dirname "$RIME")" && pwd)/$(basename "$RIME")"
+if (cd "$TMP_P7" && RIME_CACHE_DIR="$TMP_P7/prof_cache" "$RIME_ABS" build "$TMP_P7/native_dbg.rime" --native --release --profile -o "$TMP_P7/prof_bin" >/dev/null 2>&1 \
+    && "$TMP_P7/prof_bin" >/dev/null \
+    && [ -f "$TMP_P7/gmon.out" ]); then
+    pass "native --profile produces gmon.out"
+else
+    fail "native --profile produces gmon.out"
+fi
 if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
    && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" -lm 2>/dev/null \
    && [ "$("$TMP_P7/arith_native")" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then

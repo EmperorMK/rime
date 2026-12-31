@@ -1,4 +1,5 @@
 #include "compiler/backend/x86_64_backend.hpp"
+#include "compiler/backend/native_debug.hpp"
 #include "compiler/mir/opt.hpp"
 
 #include <algorithm>
@@ -2965,6 +2966,20 @@ public:
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
 
+    NativeDebugFn debug_entry() const {
+        NativeDebugFn d;
+        d.name = fn_.name;
+        d.label = fn_.c_name;
+        d.end_label = ".Lrime_fn_end_" + std::to_string(fn_.fn_idx);
+        for (const MirLocal& loc : fn_.locals) {
+            if (loc.name.empty() || loc.type_id == 0) continue;
+            if (loc.is_conc_scope || loc.is_arena) continue;
+            if (loc.id >= slot_.size() || slot_[loc.id] == 0) continue;
+            d.locals.push_back({loc.name, loc.type_id, slot_[loc.id]});
+        }
+        return d;
+    }
+
     void emit() {
         if (fn_.is_extern) return;
         compute_block_order();
@@ -3004,6 +3019,7 @@ public:
             }
             text_ << "    leave\n";
             text_ << "    ret\n";
+            text_ << ".Lrime_fn_end_" << fn_.fn_idx << ":\n";
             if (promo_conflict_local_ < 0 || attempt >= max_attempts) {
                 if (promo_conflict_local_ < 0) {
                     if (!promoted_floats_.empty() || has_caller_gp_promoted())
@@ -3305,6 +3321,7 @@ private:
         float_local_reg_.assign(fn_.locals.size(), -1);
         promoted_.clear();
         promoted_floats_.clear();
+        if (prog_.debug_info) return;
         // Natural loop nesting depth of each block: blocks in a CFG cycle have
         // depth >= 1 and nested loops get higher depth. Accesses in deeper
         // loops are weighted more when choosing promoted locals, because a
@@ -8789,6 +8806,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     CodegenOutput out;
     std::ostringstream text;
     std::ostringstream rodata;
+    std::vector<NativeDebugFn> debug_fns;
     std::map<std::string, std::string> str_labels;
     size_t str_counter = 0;
     size_t local_label = 0;
@@ -8798,13 +8816,15 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     // private copy so the C99 path and the driver's MIR are untouched; if the
     // rewrite fails structural verification, fall back to the original.
     MirProgram work = mir;
-    inline_small_leaf_calls(work, sem);
-    cleanup_mir_after_inline(work, sem);
-    // Increment 34: self-recursive tail calls with an associative accumulator.
-    optimize_self_tail_recursion(work, sem);
-    // Increment 36: bounded self-inlining of small recursive functions.
-    inline_self_calls(work, sem);
-    cleanup_mir_after_inline(work, sem);
+    if (!work.debug_info) {
+        inline_small_leaf_calls(work, sem);
+        cleanup_mir_after_inline(work, sem);
+        // Increment 34: self-recursive tail calls with an associative accumulator.
+        optimize_self_tail_recursion(work, sem);
+        // Increment 36: bounded self-inlining of small recursive functions.
+        inline_self_calls(work, sem);
+        cleanup_mir_after_inline(work, sem);
+    }
     // Increment 35: forward single-use binary temporaries into their only read.
     native_forward_single_use_binary(work, sem);
     {
@@ -8842,6 +8862,9 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
             out.ok = false;
             out.error = e.error();
             return out;
+        }
+        if (work.debug_info && target_os == NativeTargetOS::Linux) {
+            debug_fns.push_back(e.debug_entry());
         }
     }
 
@@ -12118,7 +12141,14 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    .section .note.GNU-stack,\"\",@progbits\n";
 
     out.ok = true;
-    out.source = rewrite_assembly_for_target(peephole_text(text.str()), false, target_os);
+    std::string final_asm = peephole_text(text.str());
+    if (work.debug_info && target_os == NativeTargetOS::Linux) {
+        auto dbg_types = collect_native_debug_types(sem, debug_fns, [&](TypeId t) {
+            return static_cast<uint32_t>(layouts.of(t).size);
+        });
+        final_asm += emit_native_dwarf_info(work, debug_fns, dbg_types, false, target_os);
+    }
+    out.source = rewrite_assembly_for_target(final_asm, false, target_os);
     return out;
 }
 

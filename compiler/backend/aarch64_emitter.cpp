@@ -510,6 +510,21 @@ void FnEmitter::emit() {
     text_ << "    mov sp, x29\n";
     text_ << "    ldp x29, x30, [sp], #16\n";
     text_ << "    ret\n";
+    text_ << ".Lrime_fn_end_" << fn_.fn_idx << ":\n";
+}
+
+NativeDebugFn FnEmitter::debug_entry() const {
+    NativeDebugFn d;
+    d.name = fn_.name;
+    d.label = fn_.c_name;
+    d.end_label = ".Lrime_fn_end_" + std::to_string(fn_.fn_idx);
+    for (const MirLocal& loc : fn_.locals) {
+        if (loc.name.empty() || loc.type_id == 0) continue;
+        if (loc.is_conc_scope || loc.is_arena) continue;
+        if (loc.id >= slot_.size() || slot_[loc.id] == 0) continue;
+        d.locals.push_back({loc.name, loc.type_id, -slot_[loc.id]});
+    }
+    return d;
 }
 
 bool FnEmitter::place_type(const MirPlace& p, TypeId& out) {

@@ -1,6 +1,7 @@
 #include "compiler/backend/aarch64_backend.hpp"
 #include "compiler/backend/aarch64_emitter.hpp"
 #include "compiler/backend/aarch64_runtime.hpp"
+#include "compiler/backend/native_debug.hpp"
 
 #include <map>
 #include <set>
@@ -26,6 +27,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
     std::map<std::string, std::string> str_labels;
     size_t str_counter = 0;
     a64::Layouts layouts(sem);
+    std::vector<NativeDebugFn> debug_fns;
 
     text << "    .file 1 " << asm_quoted_string(mir.source_path.empty() ? "main.rime" : mir.source_path) << "\n";
     text << "    .text\n";
@@ -38,6 +40,9 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
             out.ok = false;
             out.error = emitter.error();
             return out;
+        }
+        if (mir.debug_info && target_os == NativeTargetOS::Linux) {
+            debug_fns.push_back(emitter.debug_entry());
         }
     }
 
@@ -193,7 +198,14 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
     emit_aarch64_runtime(text, mir.uses_tls, target_os);
 
     out.ok = true;
-    out.source = rewrite_assembly_for_target(text.str(), true, target_os);
+    std::string final_asm = text.str();
+    if (mir.debug_info && target_os == NativeTargetOS::Linux) {
+        auto dbg_types = collect_native_debug_types(sem, debug_fns, [&](TypeId t) {
+            return static_cast<uint32_t>(layouts.of(t).size);
+        });
+        final_asm += emit_native_dwarf_info(mir, debug_fns, dbg_types, true, target_os);
+    }
+    out.source = rewrite_assembly_for_target(final_asm, true, target_os);
     return out;
 }
 
