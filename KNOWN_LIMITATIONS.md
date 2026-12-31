@@ -132,8 +132,8 @@ Nothing here is claimed as implemented elsewhere.
   that file.
 - **Debug info:** the C99 backend emits `#line` directives mapping generated C
   back to `.rime`; Debug/Dev builds compile with `-g`, and `--debug-info` adds
-  `-g` to Release builds. The native x86-64 backend emits assembly without
-  DWARF line tables. `rime --version`/`rime version` and `rime doctor` report
+  `-g` to Release builds. The native backends emit assembly without DWARF
+  line tables. `rime --version`/`rime version` and `rime doctor` report
   version, default backend, detected tools, cache, and registry configuration.
 - **`rime doc`** parses one file at a time and does not resolve `use` imports.
 - **`rime fmt`** is token-based: it preserves comments and literals but is not
@@ -152,8 +152,9 @@ Nothing here is claimed as implemented elsewhere.
 ## Native x86-64 backend
 
 The native backend (`--emit-asm`, and `rime build`/`rime run --native`,
-`compiler/backend/x86_64_backend.cpp`) covers the C backend's language and
-runtime surface, including dynamic containers (`Vec`, `Slice`, `String`,
+`compiler/backend/x86_64_backend.cpp`) emits System V AMD64 GNU-as assembly for
+Linux ELF and macOS Mach-O. It covers the C backend's language and runtime
+surface, including dynamic containers (`Vec`, `Slice`, `String`,
 `Map`, `Args`), TCP and TLS, and `cstr`/function-pointer constants and C ABI
 aggregates:
 
@@ -192,11 +193,11 @@ aggregates:
   as ordinary calls (register class up to 16 bytes, stack spill when argument
   registers run out, hidden return pointer when larger than 16 bytes).
   `Vec`, `Map` and channels also accept aggregate elements, keys and values.
-  The runtime assumes x86-64 Linux/glibc pthread sizes (`pthread_t` 8,
-  `pthread_mutex_t` 40, `pthread_cond_t` 48).
+  The pthread handle, mutex, and condition layouts are verified by the native
+  Linux and macOS integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 55 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 56 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit`, ordering `str`
   values with `<`, float `%`, unit-only struct fields, and aggregate map keys).
@@ -236,7 +237,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, all 55 runnable
+  --native`). On Linux x86-64 and macOS x86-64, all 56 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -244,39 +245,47 @@ aggregates:
 
 The `AArch64Backend` (`compiler/backend/aarch64_backend.cpp`,
 `aarch64_emitter.cpp`, `aarch64_codegen.cpp`, `aarch64_runtime.cpp`) emits
-Linux ELF AAPCS64 GNU-as assembly. It is the default Debug backend on Linux
-aarch64 hosts, is available on any Linux host via `--native --arch aarch64`
-(use `--cc aarch64-linux-gnu-gcc` to cross-build), and via
-`--emit-asm --arch aarch64`.
+GNU-as AAPCS64 assembly for Linux ELF and macOS Mach-O (via
+`target_os` and `compiler/backend/native_target.cpp`). It is the default Debug
+backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
+`--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
+and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 55 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 56 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container
   element destructors, structured concurrency (scopes, tasks/join, bounded
   channels, atomics), dynamic `String`/`Vec`/`Slice`/`Map`, files and stdin,
   TCP sockets, OpenSSL TLS, `extern "C"` calls, and function pointers.
+- External calls support more than 8 GP or 8 FP argument registers (overflow
+  arguments on the stack), external aggregate arguments and returns larger
+  than 16 bytes (passed by reference), homogeneous floating-point aggregates
+  (HFAs) in FP registers, and extern `str` arguments and returns.
 - Remaining declines use an `aarch64 native backend:` diagnostic and automatic
-  fallback to C99: external calls with more than 8 GP or 8 FP argument
-  registers, external aggregate arguments/returns larger than 16 bytes,
-  external `str` returns, and `main` parameters other than none or `Args`.
+  fallback to C99 (for example, `main` parameters other than none or `Args`).
 - Coverage is verified on Linux x86-64 with `aarch64-linux-gnu-gcc` +
-  `qemu-aarch64` via `tests/aarch64_native.sh`, and natively on Linux arm64 by
-  the CI `native-aarch64` job on `ubuntu-24.04-arm`. The TLS cases are skipped
-  only when arm64 OpenSSL development libraries are unavailable.
+  `qemu-aarch64` via `tests/aarch64_native.sh`, natively on Linux arm64 by the
+  CI `native-aarch64` job on `ubuntu-24.04-arm`, and natively on macOS arm64 by
+  the CI `native-macos` job (`tests/macos_native.sh`). The TLS cases are skipped
+  only when OpenSSL development libraries are unavailable.
 
 ## Platform and environment
 
-- The full test suite and native x86-64 backend are tested on Linux/x86-64
-  (Debian 13), and the native AArch64 backend is tested on Linux arm64 in the
-  `native-aarch64` CI job. The compiler builds and the portable C99 path is
-  tested in CI on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64
-  (MSYS2), via `tests/c99_platform.sh`. The compiler relies on POSIX headers
-  (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style `__atomic_*`
-  builtins; native Windows outside an MSYS2 environment is not supported. The
-  native x86-64 and AArch64 backends and their default Debug selection cover
-  Linux x86-64 and Linux aarch64; all other hosts default to the portable C99
-  backend.
+- The full test suite and native x86-64/AArch64 backends are tested on
+  Linux/x86-64 (Debian 13), Linux arm64 (`native-aarch64` CI job), macOS
+  arm64, and macOS x86-64 (`native-macos` CI jobs). The compiler builds and the
+  portable C99 path are tested in CI on Linux x86-64, Linux arm64, macOS arm64
+  and Windows x86-64 (MSYS2), via `tests/c99_platform.sh`. The compiler relies
+  on POSIX headers (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style
+  `__atomic_*` builtins; native Windows outside an MSYS2 environment is not
+  supported. Native x86-64 and AArch64 backends and their default Debug
+  selection cover Linux x86-64, Linux aarch64, macOS x86-64, and macOS arm64;
+  Windows and other hosts default to the portable C99 backend, and `--os
+  windows` with a native backend reports an unsupported-target diagnostic.
+  macOS native assembly uses Mach-O symbol/section rewriting (including Darwin
+  arm64 variadic stack arguments and Darwin address-info layout); Windows uses
+  the portable C99 path.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows

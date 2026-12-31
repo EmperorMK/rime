@@ -1,0 +1,31 @@
+// A match expression that creates an owned String in an arm must only clean up
+// the arm that actually ran, and must free the selected result exactly once.
+fn choose(flag: bool) -> String {
+    return match flag {
+        true => string_from("chosen")
+        false => string_new()
+    }
+}
+
+fn choose_block(flag: bool) -> String {
+    return match flag {
+        true => {
+            string_new()
+        }
+        false => {
+            string_from("other")
+        }
+    }
+}
+
+pub fn main() -> i32 {
+    let a = choose(true)
+    println(a.as_str())
+    let b = choose(false)
+    println(b.len() == 0)
+    let c = choose_block(true)
+    println(c.len() == 0)
+    let d = choose_block(false)
+    println(d.as_str())
+    return 0
+}

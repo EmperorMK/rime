@@ -2224,6 +2224,7 @@ private:
         if (has_val && has_dest_cleanup) {
             int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
             active_cleanups_.push_back({dest_cleanup_kind, dest, ldepth, block_depth_});
+            handle_origin_[dest] = dest;
         }
         return has_val ? read_place({dest, {}}, res_t) : make_unit_const();
     }

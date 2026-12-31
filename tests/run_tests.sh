@@ -87,6 +87,7 @@ run_integration "extern_struct"      tests/integration/extern_struct.rime      $
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME"
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME"
+run_integration "match_cleanup"      tests/integration/match_cleanup.rime      $'chosen\ntrue\ntrue\nother' "$RIME"
 run_integration "string_methods"    tests/integration/string_methods.rime       $'hello world\ntrue\ntrue\ntrue\n8\n9\n42' "$RIME"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME"
@@ -264,6 +265,7 @@ run_integration "extern_struct"      tests/integration/extern_struct.rime      $
 run_integration "cli_args"           tests/integration/cli_args.rime            $'1\nnone\nnone\nnone'          "$RIME_SAN"
 run_integration "file_io"            tests/integration/file_io.rime             $'true\nalpha\nbeta\ntrue\ntrue\nalpha\nbeta\ngamma\nnone\nfalse\ntrue\none\ntwo\n\nthree\nfalse\nfalse\nnone\nnone\none\ntwo\n\nthree\nnone' "$RIME_SAN"
 run_integration "string_dynamic"     tests/integration/string_dynamic.rime      $'0\ntrue\ntrue\n40\nfalse\ntrue\n44\n0\ntrue\ntrue\nhello, rime!\n12\nabc\nfoobar\nababababab\n10\n0\nstable\noptional' "$RIME_SAN"
+run_integration "match_cleanup"      tests/integration/match_cleanup.rime      $'chosen\ntrue\ntrue\nother' "$RIME_SAN"
 run_integration "string_methods"    tests/integration/string_methods.rime       $'hello world\ntrue\ntrue\ntrue\n8\n9\n42' "$RIME_SAN"
 run_integration "str_slice"          tests/integration/str_slice.rime          $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "str_find"           tests/integration/str_find.rime           $'true\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
@@ -431,6 +433,37 @@ if ! "$RIME" --emit-asm tests/aarch64/str_ordering_decline.rime --arch aarch64 \
     pass "cli --emit-asm --arch aarch64 decline diagnostic"
 else
     fail "cli --emit-asm --arch aarch64 decline diagnostic: $(cat "$TMP_P7/a64_decline.err")"
+fi
+MACOS_X86_ASM="$TMP_P7/const_chain_macos_x86.s"
+MACOS_ARM_ASM="$TMP_P7/const_chain_macos_arm64.s"
+if "$RIME" --emit-asm tests/integration/const_chain.rime --arch x86_64 --os macos > "$MACOS_X86_ASM" 2>/dev/null \
+   && "$RIME" --emit-asm tests/integration/const_chain.rime --arch aarch64 --os macos > "$MACOS_ARM_ASM" 2>/dev/null \
+   && grep -q '^_main:' "$MACOS_X86_ASM" \
+   && grep -q 'call _printf' "$MACOS_X86_ASM" \
+   && ! grep -q '@PLT' "$MACOS_X86_ASM" \
+   && ! grep -q 'GNU-stack' "$MACOS_X86_ASM" \
+   && grep -q '^_main:' "$MACOS_ARM_ASM" \
+   && grep -q '@PAGE' "$MACOS_ARM_ASM" \
+   && grep -q 'bl _printf' "$MACOS_ARM_ASM" \
+   && grep -q 'sub sp, sp, #16' "$MACOS_ARM_ASM" \
+   && ! grep -q 'GNU-stack' "$MACOS_ARM_ASM"; then
+    pass "cli --emit-asm --os macos (x86_64 and aarch64)"
+else
+    fail "cli --emit-asm --os macos (x86_64 and aarch64)"
+fi
+set +e
+MACOS_UNKNOWN_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --os plan9 2>&1)"
+MACOS_UNKNOWN_RC=$?
+WIN_NATIVE_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --native --os windows 2>&1)"
+WIN_NATIVE_RC=$?
+set -e
+if [ "$MACOS_UNKNOWN_RC" -ne 0 ] \
+   && [[ "$MACOS_UNKNOWN_OUT" == *"unknown --os 'plan9'"* ]] \
+   && [ "$WIN_NATIVE_RC" -ne 0 ] \
+   && [[ "$WIN_NATIVE_OUT" == *"native Windows targets are not supported yet"* ]]; then
+    pass "cli --os validation diagnostics"
+else
+    fail "cli --os validation diagnostics got rc=$MACOS_UNKNOWN_RC [$MACOS_UNKNOWN_OUT] / rc=$WIN_NATIVE_RC [$WIN_NATIVE_OUT]"
 fi
 DEBUG_INFO_BIN="$TMP_P7/debug_info_bin"
 if "$RIME" build tests/integration/hello.rime --release --debug-info --no-native -o "$DEBUG_INFO_BIN" >/dev/null 2>&1 \
@@ -1666,7 +1699,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
+for t in hello channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread 2>/dev/null \
