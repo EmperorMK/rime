@@ -1,6 +1,7 @@
 #include "compiler/semantic/resolver.hpp"
 
 #include <cstdlib>
+#include <functional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -10,6 +11,13 @@ namespace rime {
 namespace {
 
 static constexpr int kMaxComptimeSteps = 100000;
+
+struct TypeScopeGuard {
+    uint32_t& slot;
+    uint32_t prev;
+    TypeScopeGuard(uint32_t& s, uint32_t v) : slot(s), prev(s) { slot = v; }
+    ~TypeScopeGuard() { slot = prev; }
+};
 
 std::string strip_underscores(std::string_view sv) {
     std::string out;
@@ -503,9 +511,9 @@ TypeId Resolver::resolve_type_ref(TypeRefId tid) {
             }
             return get_or_create_map(args[0], args[1]);
         }
-        auto git = sem_.gen_struct_by_name.find(name);
-        if (git != sem_.gen_struct_by_name.end()) {
-            return instantiate_struct(git->second, args, tr.span);
+        uint32_t git = find_gen_struct_in_scope(name);
+        if (git != kInvalidId) {
+            return instantiate_struct(git, args, tr.span);
         }
         diags_.error("E0201", "unknown generic type '" + name + "'", tr.span);
         return 0;
@@ -516,12 +524,12 @@ TypeId Resolver::resolve_type_ref(TypeRefId tid) {
         auto sit = active_subst_->find(name);
         if (sit != active_subst_->end()) return sit->second;
     }
-    auto it = sem_.type_by_name.find(name);
-    if (it == sem_.type_by_name.end()) {
+    TypeId resolved_tid = find_type_in_scope(name);
+    if (resolved_tid == kInvalidId) {
         diags_.error("E0201", "unknown type '" + name + "'", tr.span);
         return 0;
     }
-    return it->second;
+    return resolved_tid;
 }
 
 TypeId Resolver::instantiate_struct(uint32_t gen_idx, const std::vector<TypeId>& args, Span sp) {
@@ -562,6 +570,7 @@ TypeId Resolver::instantiate_struct(uint32_t gen_idx, const std::vector<TypeId>&
     const auto* prev = active_subst_;
     active_subst_ = &subst;
     const auto& n = ast_.nodes[gt.decl_node];
+    TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
     std::vector<StructInfo::Field> fields;
     for (uint32_t i = 0; i < n.aux_len; ++i) {
         const auto& fd = ast_.fields[n.aux_start + i];
@@ -613,6 +622,7 @@ uint32_t Resolver::instantiate_fn(uint32_t gen_idx, const std::vector<TypeId>& a
     const auto* prev = active_subst_;
     active_subst_ = &subst;
     const auto& n = ast_.nodes[gt.decl_node];
+    TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
     FnSig sig;
     sig.name = gt.name;
     sig.c_name = cname;
@@ -652,23 +662,36 @@ void Resolver::collect_declarations() {
             sem_.c_includes.emplace_back(text);
             continue;
         }
+        TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
         if (n.kind == NodeKind::StructDecl) {
+            const bool scoped = (n.module_idx != kInvalidId);
             if (n.gen_len > 0) {
                 GenericStructTemplate gt{name, id, {}};
                 for (uint32_t g = 0; g < n.gen_len; ++g) {
                     gt.param_names.emplace_back(src_.slice(ast_.gen_params[n.gen_start + g].name));
                 }
-                sem_.gen_struct_by_name[name] = static_cast<uint32_t>(sem_.gen_structs.size());
+                if (scoped) {
+                    if (sem_.gen_struct_by_mod[n.module_idx].count(name)) {
+                        diags_.error("E0202", "duplicate type '" + name + "'", n.name);
+                        continue;
+                    }
+                    sem_.gen_struct_by_mod[n.module_idx][name] = static_cast<uint32_t>(sem_.gen_structs.size());
+                } else {
+                    sem_.gen_struct_by_name[name] = static_cast<uint32_t>(sem_.gen_structs.size());
+                }
                 sem_.gen_structs.push_back(std::move(gt));
                 continue;
             }
-            if (sem_.type_by_name.count(name)) {
+            bool duplicate = scoped ? (sem_.type_by_mod[n.module_idx].count(name) > 0)
+                                     : (sem_.type_by_name.count(name) > 0);
+            if (duplicate) {
                 diags_.error("E0202", "duplicate type '" + name + "'", n.name);
                 continue;
             }
             uint32_t si = static_cast<uint32_t>(sem_.structs.size());
             TypeId tid = static_cast<TypeId>(sem_.types.size());
-            std::string cname = "rm_" + name;
+            std::string cname = scoped ? ("rm_" + name + "_m" + std::to_string(n.module_idx))
+                                        : ("rm_" + name);
             bool is_c_repr = false;
             if (n.c_name.len() > 0) {
                 if (n.gen_len > 0) {
@@ -687,18 +710,24 @@ void Resolver::collect_declarations() {
                 }
             }
             sem_.types.push_back({TypeKind::Struct, name, cname, si, kInvalidId, kInvalidId, kInvalidId, {}});
-            sem_.type_by_name[name] = tid;
+            if (scoped) sem_.type_by_mod[n.module_idx][name] = tid;
+            else sem_.type_by_name[name] = tid;
             sem_.structs.push_back({name, cname, id, tid, is_c_repr, {}});
         } else if (n.kind == NodeKind::EnumDecl) {
-            if (sem_.type_by_name.count(name)) {
+            const bool scoped = (n.module_idx != kInvalidId);
+            bool duplicate = scoped ? (sem_.type_by_mod[n.module_idx].count(name) > 0)
+                                     : (sem_.type_by_name.count(name) > 0);
+            if (duplicate) {
                 diags_.error("E0202", "duplicate type '" + name + "'", n.name);
                 continue;
             }
             uint32_t ei = static_cast<uint32_t>(sem_.enums.size());
             TypeId tid = static_cast<TypeId>(sem_.types.size());
-            std::string cname = "rm_" + name;
+            std::string cname = scoped ? ("rm_" + name + "_m" + std::to_string(n.module_idx))
+                                        : ("rm_" + name);
             sem_.types.push_back({TypeKind::Enum, name, cname, ei, kInvalidId, kInvalidId, kInvalidId, {}});
-            sem_.type_by_name[name] = tid;
+            if (scoped) sem_.type_by_mod[n.module_idx][name] = tid;
+            else sem_.type_by_name[name] = tid;
             sem_.enums.push_back({name, cname, id, tid, false, {}});
         } else if (n.kind == NodeKind::TraitDecl) {
             if (sem_.trait_by_name.count(name)) {
@@ -736,6 +765,7 @@ void Resolver::collect_declarations() {
         if (sem_.structs[si].decl_node == kInvalidId) continue;
         const NodeId decl_node = sem_.structs[si].decl_node;
         const auto& n = ast_.nodes[decl_node];
+        TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
         for (uint32_t i = 0; i < n.aux_len; ++i) {
             const auto& fd = ast_.fields[n.aux_start + i];
             std::string fname(src_.slice(fd.name));
@@ -750,6 +780,7 @@ void Resolver::collect_declarations() {
     }
     for (auto& en : sem_.enums) {
         const auto& n = ast_.nodes[en.decl_node];
+        TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
         for (uint32_t i = 0; i < n.aux_len; ++i) {
             const auto& vd = ast_.variants[n.aux_start + i];
             std::string vname(src_.slice(vd.name));
@@ -768,17 +799,18 @@ void Resolver::collect_declarations() {
     for (uint32_t i = 0; i < prog.list_len; ++i) {
         NodeId id = ast_.node_ids[prog.list_start + i];
         const auto& n = ast_.nodes[id];
+        TypeScopeGuard type_guard(type_lookup_module_, n.module_idx);
         std::string name(src_.slice(n.name));
-        // Private items of a merged module live in the per-module tables so
-        // same-module calls resolve while the flat namespace stays export-only.
-        bool scoped = (n.module_idx != kInvalidId && n.visibility == Visibility::Private);
+        // Module-owned items are registered per-module so same-module calls
+        // resolve while the flat namespace remains for main-file items.
+        bool scoped = (n.module_idx != kInvalidId);
         if (n.kind == NodeKind::FnDecl) {
             if (n.is_extern && n.gen_len > 0) {
                 diags_.error("E0207", "extern \"C\" function '" + name + "' cannot be generic", n.name);
                 continue;
             }
             if (n.gen_len > 0) {
-                GenericFnTemplate gt{name, id, n.is_pub(), n.is_comptime, {}, {}};
+                GenericFnTemplate gt{name, id, n.visibility, n.is_pub(), n.is_comptime, {}, {}};
                 for (uint32_t g = 0; g < n.gen_len; ++g) {
                     const auto& gp = ast_.gen_params[n.gen_start + g];
                     gt.type_params.emplace_back(src_.slice(gp.name));
@@ -806,6 +838,7 @@ void Resolver::collect_declarations() {
                                      : (scoped ? ("rm_fn_" + name + "_m" + std::to_string(n.module_idx))
                                                : ("rm_fn_" + name));
             sig.decl_node = id;
+            sig.visibility = n.visibility;
             sig.is_pub = n.is_pub();
             sig.is_comptime = n.is_comptime;
             sig.is_unsafe = n.is_unsafe;
@@ -832,6 +865,7 @@ void Resolver::collect_declarations() {
             ci.name = name;
             ci.decl_node = id;
             ci.init_node = n.a;
+            ci.visibility = n.visibility;
             ci.type_id = (n.type_ref != kInvalidId) ? resolve_type_ref(n.type_ref) : kInvalidId;
             if (scoped) sem_.const_by_mod[n.module_idx][name] = static_cast<uint32_t>(sem_.consts.size());
             else sem_.const_by_name[name] = static_cast<uint32_t>(sem_.consts.size());
@@ -843,12 +877,11 @@ void Resolver::collect_declarations() {
                 diags_.error("E0314", "unknown trait '" + trait_name + "'", n.extra_name);
                 continue;
             }
-            auto tit = sem_.type_by_name.find(target_name);
-            if (tit == sem_.type_by_name.end()) {
+            TypeId target_tid = find_type_in_scope(target_name);
+            if (target_tid == kInvalidId) {
                 diags_.error("E0315", "unknown target type '" + target_name + "' in impl", n.name);
                 continue;
             }
-            TypeId target_tid = tit->second;
             ImplEntry imp;
             imp.trait_name = trait_name;
             imp.target_type = target_tid;
@@ -1458,6 +1491,56 @@ TypeId Resolver::check_method_call(NodeId id, NodeId receiver, const std::string
     return sig.ret_type;
 }
 
+TypeId Resolver::check_direct_fn_call(NodeId id, uint32_t fi, const std::string& fname,
+                                      const std::vector<NodeId>& raw_args, Span span) {
+    const auto& sig = sem_.functions[fi];
+    if (raw_args.size() != sig.param_types.size()) {
+        diags_.error("E0233",
+                     "function '" + fname + "' expects " + std::to_string(sig.param_types.size()) +
+                         " argument(s), got " + std::to_string(raw_args.size()),
+                     span);
+        return sig.ret_type;
+    }
+    for (size_t i = 0; i < raw_args.size(); ++i) {
+        NodeId arg_id = raw_args[i];
+        const auto& arg_n = ast_.nodes[arg_id];
+        ParamMode pmode = sig.param_modes[i];
+        TypeId exp_t = sig.param_types[i];
+        NodeId inner = arg_id;
+        ParamMode call_mode = ParamMode::Default;
+        if (arg_n.kind == NodeKind::ModeArg) {
+            call_mode = arg_n.mode;
+            inner = arg_n.a;
+        }
+        if (pmode == ParamMode::Inout) {
+            if (call_mode != ParamMode::Inout) {
+                diags_.error("E0234", "parameter '" + sig.param_names[i] +
+                             "' requires explicit 'inout' at call site", arg_n.span,
+                             "write `inout <place>` to make mutation visible at the call site");
+            }
+            std::string reason;
+            if (!is_mutable_place(inner, &reason)) {
+                diags_.error("E0235", "cannot pass immutable place as 'inout': " + reason,
+                             ast_.nodes[inner].span,
+                             "declare the binding with 'var' instead of 'let'");
+            }
+        } else if (call_mode == ParamMode::Inout) {
+            diags_.error("E0236", "unexpected 'inout' for non-inout parameter '" + sig.param_names[i] + "'",
+                         arg_n.span);
+        }
+        TypeId at = check_expr(inner, exp_t);
+        if (at != 0 && exp_t != 0 && at != exp_t) {
+            diags_.error("E0237",
+                         "argument type mismatch for '" + sig.param_names[i] + "': expected '" +
+                             sem_.type_name(exp_t) + "', found '" + sem_.type_name(at) + "'",
+                         ast_.nodes[inner].span);
+        }
+    }
+    cur_meta().calls[id] = {CallKind::NormalFn, fi, 0, sig.ret_type};
+    cur_meta().node_types[id] = sig.ret_type;
+    return sig.ret_type;
+}
+
 TypeId Resolver::check_call(NodeId id, TypeId expected) {
     const auto& n = ast_.nodes[id];
     const auto& callee = ast_.nodes[n.a];
@@ -1519,9 +1602,9 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 diags_.error("E0506", "scope '" + oname + "' has no method '" + member + "'", callee.name);
                 return 0;
             }
-            auto tit = sem_.type_by_name.find(oname);
-            if (tit != sem_.type_by_name.end() && sem_.types[tit->second].kind == TypeKind::Enum) {
-                uint32_t ei = sem_.types[tit->second].decl_id;
+            TypeId enum_tid = find_type_in_scope(oname);
+            if (enum_tid != kInvalidId && sem_.types[enum_tid].kind == TypeKind::Enum) {
+                uint32_t ei = sem_.types[enum_tid].decl_id;
                 const auto& en = sem_.enums[ei];
                 for (uint32_t vi = 0; vi < en.variants.size(); ++vi) {
                     if (en.variants[vi].name == member) {
@@ -1548,6 +1631,63 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 }
                 diags_.error("E0250", "enum '" + en.name + "' has no variant '" + member + "'", callee.name);
                 return 0;
+            }
+        }
+        // Module-qualified call: `mod.fn(...)` or `pkg.mod.fn(...)`.
+        std::string module_path;
+        bool have_path = false;
+        {
+            std::function<bool(NodeId, std::string&)> collect_path =
+                [&](NodeId nid, std::string& out_path) -> bool {
+                if (nid == kInvalidId) return false;
+                const auto& qn = ast_.nodes[nid];
+                if (qn.kind == NodeKind::Ident) {
+                    out_path = std::string(src_.slice(qn.name));
+                    return true;
+                }
+                if (qn.kind == NodeKind::FieldAccess) {
+                    std::string prefix;
+                    if (!collect_path(qn.a, prefix)) return false;
+                    out_path = prefix + "." + std::string(src_.slice(qn.name));
+                    return true;
+                }
+                return false;
+            };
+            have_path = collect_path(callee.a, module_path);
+        }
+        if (have_path) {
+            uint32_t target_mod = module_index_for_name(module_path);
+            if (target_mod != kInvalidId) {
+                bool shadowed = false;
+                if (ast_.nodes[callee.a].kind == NodeKind::Ident) {
+                    if (lookup_var(module_path) != nullptr) shadowed = true;
+                    if (sem_.type_by_name.count(module_path)) shadowed = true;
+                }
+                if (!shadowed) {
+                    uint32_t caller_mod = lookup_module();
+                    if (!module_has_import(caller_mod, target_mod)) {
+                        diags_.error("E0601",
+                                     "module '" + module_path + "' is not imported by this file",
+                                     ast_.nodes[callee.a].span);
+                        return 0;
+                    }
+                    uint32_t mfi = find_fn_in_module(target_mod, member);
+                    if (mfi != kInvalidId) {
+                        if (!item_visible(sem_.functions[mfi].visibility, target_mod, caller_mod)) {
+                            diags_.error("E0232",
+                                         "module '" + module_path + "' has no public function '" +
+                                             member + "'",
+                                         callee.name);
+                            return 0;
+                        }
+                        return check_direct_fn_call(id, mfi, module_path + "." + member,
+                                                     raw_args, n.span);
+                    }
+                    diags_.error("E0232",
+                                 "module '" + module_path + "' has no function '" + member + "'",
+                                 callee.name);
+                    return 0;
+                }
             }
         }
         // Check RegionRef `.read()` / `.write(val)`
@@ -2379,7 +2519,14 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
 
     uint32_t fi = find_fn_in_scope(fname);
     if (fi == kInvalidId) {
-        diags_.error("E0232", "undefined function '" + fname + "'", callee.span);
+        if (fn_lookup_ambiguous_) {
+            diags_.error("E0605",
+                         "ambiguous function '" + fname +
+                             "' imported from multiple modules; qualify it with a module path",
+                         callee.span);
+        } else {
+            diags_.error("E0232", "undefined function '" + fname + "'", callee.span);
+        }
         return 0;
     }
     const auto& sig = sem_.functions[fi];
@@ -2741,14 +2888,25 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
                 result = v->type_id;
                 cur_meta().ident_bindings[id] = v->decl_span.start;
             } else if (uint32_t cid = find_const_in_scope(name); cid != kInvalidId) {
+                cur_meta().const_refs[id] = cid;
                 result = sem_.consts[cid].type_id;
-            } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
-                const auto& fsig = sem_.functions[fit->second];
-                cur_meta().fn_refs.push_back(fit->second);
-                result = get_or_create_fn_type(fsig.param_types, fsig.ret_type);
             } else {
-                diags_.error("E0240", "undefined identifier '" + name + "'", n.span);
-                result = 0;
+                uint32_t fi = find_fn_in_scope(name);
+                if (fi != kInvalidId) {
+                    const auto& fsig = sem_.functions[fi];
+                    cur_meta().fn_refs.push_back(fi);
+                    cur_meta().fn_refs_by_node[id] = fi;
+                    result = get_or_create_fn_type(fsig.param_types, fsig.ret_type);
+                } else if (fn_lookup_ambiguous_) {
+                    diags_.error("E0605",
+                                 "ambiguous function '" + name +
+                                     "' imported from multiple modules; qualify it with a module path",
+                                 n.span);
+                    result = 0;
+                } else {
+                    diags_.error("E0240", "undefined identifier '" + name + "'", n.span);
+                    result = 0;
+                }
             }
             break;
         }
@@ -2902,9 +3060,9 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             const auto& obj = ast_.nodes[n.a];
             if (obj.kind == NodeKind::Ident) {
                 std::string oname(src_.slice(obj.name));
-                auto tit = sem_.type_by_name.find(oname);
-                if (tit != sem_.type_by_name.end() && sem_.types[tit->second].kind == TypeKind::Enum) {
-                    uint32_t ei = sem_.types[tit->second].decl_id;
+                TypeId enum_tid = find_type_in_scope(oname);
+                if (enum_tid != kInvalidId && sem_.types[enum_tid].kind == TypeKind::Enum) {
+                    uint32_t ei = sem_.types[enum_tid].decl_id;
                     const auto& en = sem_.enums[ei];
                     std::string vname(src_.slice(n.name));
                     for (uint32_t vi = 0; vi < en.variants.size(); ++vi) {
@@ -2938,9 +3096,9 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
         case NodeKind::StructLit: {
             std::string sname(src_.slice(n.name));
             TypeId st_tid = 0;
-            auto git = sem_.gen_struct_by_name.find(sname);
-            if (git != sem_.gen_struct_by_name.end()) {
-                uint32_t gidx = git->second;
+            uint32_t git = find_gen_struct_in_scope(sname);
+            if (git != kInvalidId) {
+                uint32_t gidx = git;
                 const auto& gt = sem_.gen_structs[gidx];
                 std::vector<TypeId> targs;
                 if (n.type_ref != kInvalidId) {
@@ -2974,12 +3132,12 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
                 }
                 st_tid = instantiate_struct(gidx, targs, n.span);
             } else {
-                auto tit = sem_.type_by_name.find(sname);
-                if (tit == sem_.type_by_name.end() || sem_.types[tit->second].kind != TypeKind::Struct) {
+                TypeId tid = find_type_in_scope(sname);
+                if (tid == kInvalidId || sem_.types[tid].kind != TypeKind::Struct) {
                     diags_.error("E0253", "unknown struct type '" + sname + "'", n.name);
                     return 0;
                 }
-                st_tid = tit->second;
+                st_tid = tid;
             }
             if (st_tid == 0) return 0;
             const auto& st = sem_.structs[sem_.types[st_tid].decl_id];

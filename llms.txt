@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 56 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (363 tests with clang, 333 without clang) plus committed native coverage sweeps gate every change in CI.
+Rime is early but measured: all 57 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (370 tests with clang, 339 without clang) plus committed native coverage sweeps gate every change in CI.
 
 ## Install
 
@@ -10,7 +10,7 @@ Build from source (Linux, x86-64, g++ with C++20):
 
     make -j2 && ./build/rime --version
 
-Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums, a combined `SHA256SUMS`, optional GPG-signed `SHA256SUMS.asc`, and GitHub build-provenance attestations are attached to each GitHub release.
+Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-64 (MSYS2) binaries with per-file SHA-256 checksums are built and uploaded as CI workflow artifacts on every run; a GitHub Release with combined `SHA256SUMS`, optional GPG-signed `SHA256SUMS.asc`, and GitHub build-provenance attestations is published on `v*` tags or by dispatching the workflow with `release_tag`.
 
 ## CLI
 
@@ -29,12 +29,12 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
 ## Guarantees
 
 - Native and C99 backends agree on stdout and exit code for every integration program.
-- The native x86-64 backend covers all 56 integration programs on Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2); the native AArch64 backend covers all 56 on Linux arm64 and macOS arm64 (tested in CI on ubuntu-24.04-arm, macos-latest arm64, and macos-15-intel, plus cross-build/QEMU for AArch64 and Mach-O/COFF assembly checks for all targets).
+- The native x86-64 backend covers all 57 integration programs on Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2); the native AArch64 backend covers all 57 on Linux arm64 and macOS arm64 (tested in CI on ubuntu-24.04-arm, macos-latest arm64, and macos-15-intel, plus cross-build/QEMU for AArch64 and Mach-O/COFF assembly checks for all targets, including Windows AArch64).
 - The native coverage sweeps (tests/native_sweep.sh, tests/aarch64_native.sh, tests/macos_native.sh) must report zero declines and zero parity mismatches.
 - Zero runtime dependencies in the compiler; no garbage collector in generated programs.
 
 ## Docs
 
-See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; AArch64 Windows is not supported), package manager with local/static HTTP(S) registries, unified semver constraints, `rime publish`, and a checksummed lockfile (no global public registry service), flat module namespace, and no LLVM Release backend. `tools/registry_server.py` is a reference authenticated registry server; `tools/verify_release.sh` verifies checksums, optional GPG signatures, and build provenance.
+See DOCS.md for the ordered reading path. KNOWN_LIMITATIONS.md lists what Rime does not do yet: native backends on Linux, macOS, and Windows x86-64 (MSYS2; Windows AArch64 COFF assembly is cross-checked but not CI-run), Windows native execution outside MSYS2, package manager with local/static HTTP(S) registries, unified semver constraints, `rime publish`, and a checksummed lockfile (no global public registry service), no LLVM Release backend, and no long-line re-wrapping in `rime fmt`. `tools/registry_server.py` is a reference authenticated registry server; `tools/verify_release.sh` verifies checksums, optional GPG signatures, and build provenance.
 
 License: MIT.

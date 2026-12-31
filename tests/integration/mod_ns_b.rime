@@ -1,0 +1,20 @@
+pub struct Thing {
+    pub value: i64
+}
+
+pub fn greet() -> str {
+    return "b"
+}
+
+pub fn helper() -> i64 {
+    return 2
+}
+
+pub fn call_helper() -> i64 {
+    return helper()
+}
+
+pub fn thing_value() -> i64 {
+    let t: Thing = Thing { value: 22 }
+    return t.value
+}

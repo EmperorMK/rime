@@ -1,0 +1,12 @@
+use mod_ns_a.{call_helper, thing_value}
+use mod_ns_b.{thing_value}
+
+pub fn main() -> i32 {
+    println(mod_ns_a.greet())
+    println(mod_ns_b.greet())
+    println(mod_ns_a.thing_value())
+    println(mod_ns_b.thing_value())
+    println(mod_ns_a.call_helper())
+    println(mod_ns_b.call_helper())
+    return 0
+}

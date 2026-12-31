@@ -92,12 +92,12 @@ Rime separates **recoverable errors** from **unrecoverable invariant bugs**:
 
 Implemented in `compiler/semantic/modules.{hpp,cpp}` and wired into `rime run/build/check`, `rime lint`, and `rime test`:
 
-- Syntax: `use a.b.c` (imports every `pub` item of module `a.b.c`) and `use a.b.c.{X, Y}` (imports only the named `pub` items).
+- Syntax: `use a.b.c` (imports every `pub` item of module `a.b.c`) and `use a.b.c.{X, Y}` (imports only the named `pub` items). Function calls may also be module-qualified: `a.b.c.fn(...)`. Two modules may export the same name; importing both unqualified is rejected with `E0605` until the call is qualified.
 - Resolution: for an importing file in directory `D`, the compiler searches `D`, each parent directory of `D`, and the current working directory for `<seg1>/<seg2>/.../<last>.rime` and then `<dir>/stdlib/<seg1>/.../<last>.rime`. The first match wins, so local modules shadow the standard library.
 - Standard library root: `stdlib/core/`, `stdlib/alloc/`, `stdlib/std/` (see `stdlib/README.md` for the modules implemented so far).
 - `pub` items are exported; non-`pub` items of a module are not visible to importers. `impl` blocks, `extern "C"` declarations, and `@c_include` directives from an imported module are always included.
-- Diagnostics: `E0600` unreadable source/module, `E0601` module not found, `E0602` module failed to compile, `E0603` requested public item does not exist.
-- Known limitation: the implemented resolver uses a single flat namespace, so two modules cannot define the same exported name, and an exported module function cannot call a private helper in its own module yet (private helpers are simply not merged).
+- Diagnostics: `E0600` unreadable source/module, `E0601` module not found, `E0602` module failed to compile, `E0603` requested public item does not exist, `E0605` ambiguous unqualified import (qualify with a module path).
+- Module scope: functions, constants, structs, and enums are registered per module with module-suffixed C symbols. A module's own items resolve in its own scope first; `pub`/`pub(pkg)` imports resolve from the importing module's selected names. Struct and enum annotations import types by name; functions can also be called with a qualified module path.
 
 ---
 

@@ -18,7 +18,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0100` — expected 'pkg' in 'pub(pkg)'
 
-- `E0101` — expected integer literal array length; array length must be a decimal integer literal; array length is too large; array length must be greater than zero; tuple types are not yet supported
+- `E0101` — expected integer literal array length; array length must be a decimal integer literal; array length is too large; tuple types are not yet supported
 
 - `E0104` — expected function name
 
@@ -120,7 +120,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0231` — '; 'read_line' expects no arguments; 'read_all' expects no arguments; 'file_open' expects 2 arguments (path, mode); 'tcp_connect' expects 2 arguments (host, port); 'tcp_listen' expects 2 arguments (host, port); 'string_new' expects no arguments; 'string_from' expects 1 argument; 'to_cstr' expects 1 argument; 'cstr_to_str' expects 1 argument
 
-- `E0232` — undefined function '
+- `E0232` — module '; undefined function '
 
 - `E0233` — method '; function '
 
@@ -130,7 +130,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0236` — unexpected 'inout' for non-inout parameter '
 
-- `E0237` — argument type mismatch: expected '; variant payload mismatch: expected '; region write type mismatch: expected '; channel send type mismatch: expected '; '; argument type mismatch for '
+- `E0237` — argument type mismatch: expected '; argument type mismatch for '; variant payload mismatch: expected '; region write type mismatch: expected '; channel send type mismatch: expected '; '
 
 - `E0238` — main expects 0 parameters or a single 'Args' parameter
 
@@ -166,7 +166,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0258` — index must be i64, got '; array index must be i64, got '; Vec index must be i64, got '
 
-- `E0259` — empty array literals are not supported
+- `E0259` — cannot infer element type for an empty array literal
 
 - `E0260` — invalid cast from '
 
@@ -284,7 +284,7 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0505` — 'scope.spawn' expects exactly 1 function call argument; 'scope.spawn' requires a direct function call
 
-- `E0506` — scope '; task handle '; channel '; AtomicI64 supports '.load()', '.store(val)', and '.add(delta)'; Args supports '.len()' and '.get(index)'; File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'; TcpStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'; TlsStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; str supports '.len()', '.is_empty()', '.slice(start, end)', '.find(needle)', '.rfind(needle)', '.contains(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'; String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'; Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'; fixed array supports '.len()' and indexing; Slice supports '.len()', '.is_empty()', and '.get(index)'; Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', '.clear()', and '.keys()'
+- `E0506` — scope '; task handle '; channel '; AtomicI64 supports '.load()', '.store(val)', and '.add(delta)'; Args supports '.len()' and '.get(index)'; File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'; TcpStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'; TlsStream supports '.is_open()', '.send(data)', '.recv(max)', and '.close()'; str supports '.len()', '.is_empty()', '.slice(start, end)', '.find(needle)', '.rfind(needle)', '.contains(needle)', '.starts_with(prefix)', '.ends_with(suffix)', '.trim()', and '.parse_i64()'; String supports '.len()', '.is_empty()', '.push(data)', '.push_char(c)', '.clear()', and '.as_str()'; Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'; fixed array supports '.len()', '.as_slice()', '.slice(start, end)', and indexing; Slice supports '.len()', '.is_empty()', and '.get(index)'; Map supports '.len()', '.is_empty()', '.insert(key, val)', '.get(key)', '.contains(key)', '.remove(key)', '.clear()', and '.keys()'
 
 - `E0507` — cannot infer element type for 'channel'; 'channel<T>(cap)' expects exactly 1 capacity argument; 'atomic_i64(init)' expects exactly 1 initial value
 
@@ -294,13 +294,15 @@ E05xx backend, E06xx modules, W0xxx warnings. `rime explain <CODE>` prints one e
 
 - `E0600` — could not open '
 
-- `E0601` — cannot find module '
+- `E0601` — cannot find module '; module '
 
 - `E0602` — circular import: 
 
 - `E0603` — module '
 
 - `E0604` — '
+
+- `E0605` — ambiguous function '
 
 ## warnings
 

@@ -33,13 +33,15 @@ fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
 check_coff() {
     local obj="$1"
-    python3 - "$obj" <<'PY'
+    local expected_machine="$2"
+    python3 - "$obj" "$expected_machine" <<'PY'
 import struct, sys
 path = sys.argv[1]
+expected = int(sys.argv[2], 16)
 data = open(path, 'rb').read()
 machine = struct.unpack_from('<H', data, 0)[0]
-if machine != 0x8664:
-    print(f"bad COFF machine 0x{machine:x}")
+if machine != expected:
+    print(f"bad COFF machine 0x{machine:x}, expected 0x{expected:x}")
     sys.exit(1)
 symoff, nsyms = struct.unpack_from('<II', data, 8)
 stroff = symoff + nsyms * 18
@@ -89,48 +91,63 @@ pub fn main() -> i32 {
     return 0
 }
 EOF
-if "$RIME" --emit-asm "$TMP/debug.rime" --arch x86_64 --os windows --debug-info > "$TMP/debug.s" 2>/dev/null \
-   && grep -q '\.section \.debug_info,"dr"' "$TMP/debug.s" \
-   && clang --target=x86_64-pc-windows-gnu -c "$TMP/debug.s" -o "$TMP/debug.o" 2>/dev/null \
-   && grep -a -q 'debug_info' "$TMP/debug.o" \
-   && grep -a -q 'debug_abbrev' "$TMP/debug.o" \
-   && grep -a -q 'debug_value' "$TMP/debug.o"; then
-    pass "x86_64 COFF --debug-info emits variable/type DWARF"
-else
-    fail "x86_64 COFF --debug-info emits variable/type DWARF"
-fi
 
-failures=0
-for t in "${CASES[@]}"; do
-    asm="$TMP/$t.s"
-    obj="$TMP/$t.o"
-    if ! "$RIME" --emit-asm "tests/integration/$t.rime" --arch x86_64 \
-           --os windows >"$asm" 2>"$TMP/$t.emit.err"; then
-        fail "windows-x86_64 emit $t: $(head -1 "$TMP/$t.emit.err")"
-        failures=$((failures + 1))
-        continue
-    fi
-    if grep -qE 'GNU-stack|@PLT|@GOTPCREL|\.type |\.size ' "$asm"; then
-        fail "windows-x86_64 emit $t: Linux-only assembly syntax leaked"
-        failures=$((failures + 1))
-        continue
-    fi
-    if ! clang --target=x86_64-pc-windows-gnu -c "$asm" -o "$obj" \
-         2>"$TMP/$t.clang.err"; then
-        fail "windows-x86_64 clang assemble $t: $(head -2 "$TMP/$t.clang.err" | tr '\n' ' ')"
-        failures=$((failures + 1))
-        continue
-    fi
-    if [ "$t" = "hello" ]; then
-        if ! check_coff "$obj" >"$TMP/hello.sym.err"; then
-            fail "windows-x86_64 COFF symbol check: $(cat "$TMP/hello.sym.err")"
-            failures=$((failures + 1))
+for arch in x86_64 aarch64; do
+    target="x86_64-pc-windows-gnu"
+    machine="8664"
+    if [ "$arch" = "aarch64" ]; then
+        target="aarch64-w64-windows-gnu"
+        machine="aa64"
+        if ! printf 'int main(void){return 0;}\n' \
+           | clang --target="$target" -x c - -c -o "$TMP/probe-$arch.o" >/dev/null 2>&1; then
+            echo "SKIP: clang cannot assemble $arch COFF objects"
+            continue
         fi
     fi
+
+    if "$RIME" --emit-asm "$TMP/debug.rime" --arch "$arch" --os windows --debug-info > "$TMP/$arch-debug.s" 2>/dev/null \
+       && grep -q '\.section \.debug_info,"dr"' "$TMP/$arch-debug.s" \
+       && clang --target="$target" -c "$TMP/$arch-debug.s" -o "$TMP/$arch-debug.o" 2>/dev/null \
+       && grep -a -q 'debug_info' "$TMP/$arch-debug.o" \
+       && grep -a -q 'debug_abbrev' "$TMP/$arch-debug.o" \
+       && grep -a -q 'debug_value' "$TMP/$arch-debug.o"; then
+        pass "$arch COFF --debug-info emits variable/type DWARF"
+    else
+        fail "$arch COFF --debug-info emits variable/type DWARF"
+    fi
+
+    failures=0
+    for t in "${CASES[@]}"; do
+        asm="$TMP/$arch-$t.s"
+        obj="$TMP/$arch-$t.o"
+        if ! "$RIME" --emit-asm "tests/integration/$t.rime" --arch "$arch" \
+               --os windows >"$asm" 2>"$TMP/$arch-$t.emit.err"; then
+            fail "windows-$arch emit $t: $(head -1 "$TMP/$arch-$t.emit.err")"
+            failures=$((failures + 1))
+            continue
+        fi
+        if grep -qE 'GNU-stack|@PLT|@GOTPCREL|:got:|:got_lo12:|\.type |\.size ' "$asm"; then
+            fail "windows-$arch emit $t: Linux-only assembly syntax leaked"
+            failures=$((failures + 1))
+            continue
+        fi
+        if ! clang --target="$target" -c "$asm" -o "$obj" \
+             2>"$TMP/$arch-$t.clang.err"; then
+            fail "windows-$arch clang assemble $t: $(head -2 "$TMP/$arch-$t.clang.err" | tr '\n' ' ')"
+            failures=$((failures + 1))
+            continue
+        fi
+        if [ "$t" = "hello" ]; then
+            if ! check_coff "$obj" "$machine" >"$TMP/$arch-hello.sym.err"; then
+                fail "windows-$arch COFF symbol check: $(cat "$TMP/$arch-hello.sym.err")"
+                failures=$((failures + 1))
+            fi
+        fi
+    done
+    if [ "$failures" -eq 0 ]; then
+        pass "all ${#CASES[@]} integration programs emit and assemble as $arch COFF"
+    fi
 done
-if [ "$failures" -eq 0 ]; then
-    pass "all ${#CASES[@]} integration programs emit and assemble as x86_64 COFF"
-fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

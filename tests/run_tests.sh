@@ -113,6 +113,8 @@ run_negative "cross_mod_private_call" tests/negative/cross_mod_call.rime        
 run_integration "const_chain"         tests/integration/const_chain.rime        $'42' "$RIME"
 run_integration "mod_private_const"   tests/integration/mod_priv_const.rime     $'42\n84\n7' "$RIME"
 run_negative "cross_mod_private_const" tests/negative/cross_mod_const.rime      "E0240" "$RIME"
+run_integration "mod_namespace"      tests/integration/mod_ns_main.rime        $'a\nb\n11\n22\n1\n2' "$RIME"
+run_negative "ambiguous_module_fn"   tests/negative/ambiguous_module_fn.rime "E0605" "$RIME"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME"
 RIME_CSTR_TEST=hello run_integration "extern_cstr"      tests/integration/extern_cstr.rime      $'4\n5\nhello\nhello'            "$RIME"
 run_integration "extern_callback"    tests/integration/extern_callback.rime    $'hi\nbye'                  "$RIME"
@@ -350,6 +352,7 @@ run_negative "import_private"        tests/negative/import_private.rime        "
 run_negative "import_private_pkg"    tests/negative/import_private_pkg.rime    "E0603" "$RIME_SAN"
 run_negative "pub_pkg_bad_name"      tests/negative/pub_pkg_bad_name.rime      "E0122" "$RIME_SAN"
 run_negative "circular_import"       tests/negative/circular_import.rime       "E0602" "$RIME_SAN"
+run_negative "ambiguous_module_fn"   tests/negative/ambiguous_module_fn.rime "E0605" "$RIME_SAN"
 run_negative "extern_bad_abi"        tests/negative/extern_bad_abi.rime        "E0143" "$RIME_SAN"
 run_negative "extern_with_body"      tests/negative/extern_with_body.rime      "E0144" "$RIME_SAN"
 run_negative "extern_generic"        tests/negative/extern_generic.rime        "E0207" "$RIME_SAN"
@@ -496,16 +499,19 @@ fi
 set +e
 MACOS_UNKNOWN_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --os plan9 2>&1)"
 MACOS_UNKNOWN_RC=$?
-WIN_ARM_OUT="$("$RIME" --emit-asm tests/integration/hello.rime --native --os windows --arch aarch64 2>&1)"
-WIN_ARM_RC=$?
 set -e
+WIN_ARM_ASM="$TMP_P7/win_a64.s"
+"$RIME" --emit-asm tests/integration/hello.rime --native --os windows --arch aarch64 > "$WIN_ARM_ASM" 2>&1
+WIN_ARM_RC=$?
 if [ "$MACOS_UNKNOWN_RC" -ne 0 ] \
    && [[ "$MACOS_UNKNOWN_OUT" == *"unknown --os 'plan9'"* ]] \
-   && [ "$WIN_ARM_RC" -ne 0 ] \
-   && [[ "$WIN_ARM_OUT" == *"native Windows targets are only supported for x86_64"* ]]; then
-    pass "cli --os validation diagnostics"
+   && [ "$WIN_ARM_RC" -eq 0 ] \
+   && grep -q '^main:' "$WIN_ARM_ASM" \
+   && grep -q 'bl \.Lrime_win_stdout' "$WIN_ARM_ASM" \
+   && ! grep -q ':got:\|:got_lo12:\|GNU-stack' "$WIN_ARM_ASM"; then
+    pass "cli --os validation diagnostics and Windows AArch64 asm"
 else
-    fail "cli --os validation diagnostics got rc=$MACOS_UNKNOWN_RC [$MACOS_UNKNOWN_OUT] / rc=$WIN_ARM_RC [$WIN_ARM_OUT]"
+    fail "cli --os validation diagnostics got rc=$MACOS_UNKNOWN_RC [$MACOS_UNKNOWN_OUT] / win_arm rc=$WIN_ARM_RC"
 fi
 DEBUG_INFO_BIN="$TMP_P7/debug_info_bin"
 if "$RIME" build tests/integration/hello.rime --release --debug-info --no-native -o "$DEBUG_INFO_BIN" >/dev/null 2>&1 \
@@ -891,6 +897,20 @@ set -e
     && [[ "$FMT_RC1" -ne 0 && "$FMT_OUT1" == "$FMT_OUT2" && "$FMT_OUT1" == *"Option<i32>"* ]] \
     && pass "tooling fmt (--check / --write / idempotent)" || fail "tooling fmt"
 
+cat >"$TMP_P7/compact.rime" <<'EOF'
+pub struct Pair{x:i64,y:i64}
+fn  main()->i32{let x:i32=1;return x;}
+EOF
+FMT_COMPACT="$("$RIME" fmt "$TMP_P7/compact.rime")"
+printf '%s\n' "$FMT_COMPACT" > "$TMP_P7/compact_fmt.rime"
+if [[ "$FMT_COMPACT" == *$'pub struct Pair {\n    x: i64,\n    y: i64\n}'* \
+   && "$FMT_COMPACT" == *$'fn main() -> i32 {\n    let x: i32 = 1;\n    return x;\n}'* ]] \
+   && "$RIME" fmt --check "$TMP_P7/compact_fmt.rime" >/dev/null 2>&1; then
+    pass "tooling fmt AST-guided block and declaration layout"
+else
+    fail "tooling fmt AST-guided got [$FMT_COMPACT]"
+fi
+
 cat >"$TMP_P7/lint.rime" <<'EOF'
 struct bad_struct { x: i32 }
 fn BadName(BadParam: i32) -> i32 {
@@ -937,6 +957,30 @@ if [[ "$DOC_MD" == *"struct Point"* && "$DOC_MD" == *"fn sum_pt"* && "$DOC_MD" =
     pass "tooling doc"
 else
     fail "tooling doc got [$DOC_MD]"
+fi
+
+cat >"$TMP_P7/docmod.rime" <<'EOF'
+/// Imported helper.
+pub fn imported_helper() -> i32 {
+    return 7;
+}
+EOF
+cat >"$TMP_P7/docuse.rime" <<'EOF'
+use docmod
+/// Uses the import.
+pub fn use_helper() -> i32 {
+    return imported_helper();
+}
+EOF
+"$RIME_SAN" doc "$TMP_P7/docuse.rime" -o "$TMP_P7/API2.md" >/dev/null
+DOC2_MD="$(cat "$TMP_P7/API2.md")"
+if [[ "$DOC2_MD" == *"imported_helper"* \
+   && "$DOC2_MD" == *"Imported helper."* \
+   && "$DOC2_MD" == *"use_helper"* \
+   && "$DOC2_MD" == *"Effects: \`pure\`"* ]]; then
+    pass "tooling doc resolves use imports and documents module APIs"
+else
+    fail "tooling doc imports got [$DOC2_MD]"
 fi
 
 if python3 - "$RIME_SAN" <<'PY'
@@ -2030,7 +2074,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime; do
+for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \

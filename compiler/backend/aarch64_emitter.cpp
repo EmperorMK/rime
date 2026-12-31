@@ -909,9 +909,14 @@ bool FnEmitter::emit_print(const MirStmt& st) {
         if (!eval_operand(st.op)) return false;
         text_ << "    mov x2, x1\n";
         text_ << "    mov x1, #1\n";
-        text_ << "    adrp x3, :got:stdout\n";
-        text_ << "    ldr x3, [x3, :got_lo12:stdout]\n";
-        text_ << "    ldr x3, [x3]\n";
+        if (target_os_ == NativeTargetOS::Windows) {
+            text_ << "    bl .Lrime_win_stdout\n";
+            text_ << "    mov x3, x0\n";
+        } else {
+            text_ << "    adrp x3, :got:stdout\n";
+            text_ << "    ldr x3, [x3, :got_lo12:stdout]\n";
+            text_ << "    ldr x3, [x3]\n";
+        }
         text_ << "    bl fwrite\n";
         if (st.newline) {
             text_ << "    mov w0, #10\n";

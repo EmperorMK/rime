@@ -96,7 +96,7 @@ constexpr bool kNativeX86_64Supported = true;
 constexpr bool kNativeX86_64Supported = false;
 #endif
 
-#if (defined(__linux__) || defined(__APPLE__)) && (defined(__aarch64__) || defined(__arm64__))
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)) && (defined(__aarch64__) || defined(__arm64__))
 constexpr bool kNativeAArch64Supported = true;
 #else
 constexpr bool kNativeAArch64Supported = false;
@@ -314,7 +314,8 @@ int run_doctor() {
                                                       : "available (linux-x86-64, default in Debug)"))
                       : (kNativeAArch64Supported
                              ? (kHostApple ? "available (macos-aarch64, default in Debug)"
-                                            : "available (linux-aarch64, default in Debug)")
+                                            : (kHostWindows ? "available (windows-aarch64, default in Debug)"
+                                                             : "available (linux-aarch64, default in Debug)"))
                              : "unavailable (portable C99 default)"))
               << "\n";
     std::cout << "c compiler: " << cc << " (" << (cc_ok ? "ok" : "missing") << ")\n";
@@ -715,12 +716,12 @@ int main(int argc, char** argv) {
     }
     if (native_explicit && native_arch.empty() &&
         !kNativeX86_64Supported && !kNativeAArch64Supported) {
-        std::cerr << "error: --native is only supported on Linux x86-64/aarch64 and macOS x86-64/aarch64; use the portable C99 backend\n";
+        std::cerr << "error: --native is only supported on Linux, macOS, and Windows hosts; use the portable C99 backend\n";
         return 1;
     }
     if (native_explicit && !native_arch.empty() && !kHostLinux && !kHostApple &&
-        !(kHostWindows && native_arch == "x86_64")) {
-        std::cerr << "error: --native cross-architecture assembly output requires a Linux or macOS host; use the portable C99 backend\n";
+        !(kHostWindows && (native_arch == "x86_64" || native_arch == "aarch64"))) {
+        std::cerr << "error: --native cross-architecture assembly output requires a Linux, macOS, or Windows host; use the portable C99 backend\n";
         return 1;
     }
     bool use_aarch64_native = false;
@@ -731,12 +732,6 @@ int main(int argc, char** argv) {
     } else if ((native_backend || cmd == "--emit-asm") &&
                !kNativeX86_64Supported && kNativeAArch64Supported) {
         use_aarch64_native = true;
-    }
-    if (target_os == rime::NativeTargetOS::Windows &&
-        (native_backend || native_explicit || cmd == "--emit-asm") &&
-        use_aarch64_native) {
-        std::cerr << "error: native Windows targets are only supported for x86_64; use --arch x86_64 or the portable C99 backend\n";
-        return 1;
     }
 
     // Resolve rime.toml manifest when given a directory or manifest path

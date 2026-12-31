@@ -275,6 +275,16 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
     if (diags.has_errors()) return false;
 
     const Node& prog = ast.nodes[ast.root];
+    ast.module_names.clear();
+    ast.module_paths.clear();
+    ast.module_packages.clear();
+    ast.main_package = package_dir(main_canon);
+    for (const auto& mod : mods) {
+        ast.module_names.push_back(mod.name);
+        ast.module_paths.push_back(mod.path);
+        ast.module_packages.push_back(package_dir(mod.path));
+    }
+    ast.module_imports.clear();
     std::vector<NodeId> all_items;
     for (uint32_t i = 0; i < prog.list_len; ++i) {
         all_items.push_back(ast.node_ids[prog.list_start + i]);
@@ -314,12 +324,22 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         Selection& sel = sels[mod_name];
         // Record who imports this module: package visibility is decided per importer.
         std::string importer = main_canon;
+        uint32_t importer_module = kInvalidId;
         for (size_t m = 0; m < mods.size(); ++m) {
             if (n.span.start >= mods[m].start && n.span.start < mods[m].end) {
                 importer = mods[m].path;
+                importer_module = static_cast<uint32_t>(m);
                 break;
             }
         }
+        ModuleImportInfo import_info;
+        import_info.module = mod_name;
+        import_info.importer = importer_module;
+        import_info.import_all = (n.list_len == 0);
+        for (uint32_t i = 0; i < n.list_len; ++i) {
+            import_info.names.push_back(std::string(main_src.slice(ast.use_names[n.list_start + i])));
+        }
+        ast.module_imports.push_back(std::move(import_info));
         sel.importers.insert(importer);
         if (!sel.has_span) {
             sel.span = n.name;
@@ -356,7 +376,6 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
         const Selection* sel = nullptr;
         auto sit = sels.find(mods[m].name);
         if (sit != sels.end()) sel = &sit->second;
-        bool all = sel && sel->all;
         std::set<std::string> want;
         if (sel) want.insert(sel->names.begin(), sel->names.end());
         bool same_pkg = false;
@@ -385,7 +404,7 @@ bool load_program(const std::string& path, SourceFile& main_src, AstArena& ast,
             if (n.visibility == Visibility::Package && !same_pkg) continue;
             std::string iname(main_src.slice(n.name));
             pub_names.insert(iname);
-            if (all || want.count(iname)) merged.push_back(id);
+            merged.push_back(id);
         }
         if (sel) {
             for (const std::string& w : sel->names) {

@@ -833,7 +833,10 @@ private:
                     c.type_id = (nit != meta().none_types.end()) ? nit->second : t;
                     return MirOperand::cval(std::move(c));
                 }
-                uint32_t const_id = sem_.find_const_in_module(name, fn_module_idx());
+                uint32_t const_id = kInvalidId;
+                auto crid = meta().const_refs.find(id);
+                if (crid != meta().const_refs.end()) const_id = crid->second;
+                else const_id = sem_.find_const_in_module(name, fn_module_idx());
                 if (const_id != kInvalidId) {
                     const auto& ci = sem_.consts[const_id];
                     if (sem_.is_array(ci.type_id) && ci.init_node != kInvalidId) {
@@ -857,6 +860,14 @@ private:
                 LocalId lid = lookup_local(name);
                 if (lid != kInvalidMirId) {
                     return read_place(place_for_local(lid), t);
+                }
+                auto frit = meta().fn_refs_by_node.find(id);
+                if (frit != meta().fn_refs_by_node.end()) {
+                    MirConst c;
+                    c.kind = MirConstKind::FnAddr;
+                    c.type_id = t;
+                    c.text = sem_.functions[frit->second].c_name;
+                    return MirOperand::cval(std::move(c));
                 }
                 if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
                     MirConst c;

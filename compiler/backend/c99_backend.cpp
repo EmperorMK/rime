@@ -1033,12 +1033,15 @@ private:
                     auto nit = meta().none_types.find(id);
                     TypeId ot = (nit != meta().none_types.end()) ? nit->second : 0;
                     ss << "(" << c_type(ot) << "){0}";
-                } else if (uint32_t cid = sem_.find_const_in_module(name, cur_module_idx()); cid != kInvalidId) {
+                } else if (uint32_t cid = meta().const_refs.count(id) ? meta().const_refs.at(id)
+                                                               : sem_.find_const_in_module(name, cur_module_idx()); cid != kInvalidId) {
                     ss << const_c_name(cid);
                 } else if (inout_params_.count(name)) {
                     ss << "(*v_" << name << ")";
                 } else if (lookup_var_type(name) != 0) {
                     ss << "v_" << name;
+                } else if (meta().fn_refs_by_node.count(id)) {
+                    ss << sem_.functions[meta().fn_refs_by_node.at(id)].c_name;
                 } else if (auto fit = sem_.fn_by_name.find(name); fit != sem_.fn_by_name.end()) {
                     ss << sem_.functions[fit->second].c_name;
                 } else {

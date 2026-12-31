@@ -5,16 +5,15 @@ Nothing here is claimed as implemented elsewhere.
 
 ## Language and compiler
 
-- **Module system:** merged module items carry a module index; private functions and
-  generic templates resolve from exported functions of the same module through
-  per-module scope tables (C symbols carry a `_m<module>` suffix to stay unique).
-  Two modules still cannot export the same name in the flat namespace. Private
-  consts now resolve and fold inside their own module, in expressions and in
-  const initializers alike (a private const stays invisible from other
-  modules); structs/enums and impl methods remain flat-namespace. `pub(pkg)`
+- **Module system:** module-owned items (functions, constants, structs, and enums) are
+  registered in per-module scope tables with module-suffixed C symbols. Two modules
+  can export the same name: unqualified `use` imports select names, a module's
+  own items resolve in its own scope first, and functions can be called
+  explicitly as `module.fn(...)` (nested paths like `pkg.mod.fn(...)` are
+  supported). Importing two modules that export the same unqualified name is
+  rejected with `E0605`; qualify the call with the module path. `pub(pkg)`
   limits an item to its own package (modules sharing the defining module's
-  source directory).
-  Circular `use` imports are rejected with `E0602`.
+  source directory). Circular `use` imports are rejected with `E0602`.
 - **Package manager uses local/static registries only:** manifests can declare
   dependencies under `[dependencies]` (`name = { path = "../dep" }`, the
   shorthand `name = "../dep"`, or `[dependencies.name]` with `path` and/or
@@ -164,9 +163,14 @@ Nothing here is claimed as implemented elsewhere.
   repeated builds across paths are byte-identical. `rime --version`/`rime version`
   and `rime doctor` report version, default backend, detected tools, cache, and
   registry configuration.
-- **`rime doc`** parses one file at a time and does not resolve `use` imports.
-- **`rime fmt`** is token-based: it preserves comments and literals but is not
-  AST-aware and does not re-wrap long lines.
+- **`rime doc`** resolves `use` imports and manifest path dependencies, documents
+  the requested file plus its transitively imported modules, and de-duplicates
+  files by canonical path. It does not document qualified type paths, since Rime
+  type annotations import types by name.
+- **`rime fmt`** uses the parsed AST to lay out block and declaration boundaries
+  (one statement/field per line, proper block indentation) while preserving
+  comments and literals, and validates the formatted output by parsing it and
+  comparing the token stream before accepting it. It does not re-wrap long lines.
 - **`rime test`** writes a synthesized runner (`rime_test_<pid>.rime`) into the
   test file's directory (falling back to the temp directory).
 
@@ -227,7 +231,7 @@ aggregates:
   Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 56 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 57 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
@@ -266,7 +270,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 56 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 57 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -280,7 +284,7 @@ backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
 `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
 and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 56 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 57 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container
@@ -311,20 +315,24 @@ and via `--emit-asm --arch aarch64 --os linux|macos`.
   `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins; native
   Windows outside an MSYS2 environment is not supported. Native x86-64 and
   AArch64 backends and their default Debug selection cover Linux x86-64, Linux
-  aarch64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2). Native
-  Windows AArch64 is unsupported and reports a diagnostic; other hosts default
+  aarch64, macOS x86-64, macOS arm64, Windows x86-64 (MSYS2), and Windows
+  aarch64. Windows AArch64 native assembly output (COFF) is covered by
+  `tests/windows_cross.sh` and cross-assembles with clang; Windows native
+  execution is tested in CI only on x86-64 under MSYS2. Other hosts default
   to the portable C99 backend. macOS native assembly uses Mach-O symbol/section
   rewriting (including Darwin arm64 variadic stack arguments and Darwin
-  address-info layout); Windows native assembly uses COFF output and Win64 ABI
-  thunks, resolves MSYS stdio streams through `__getreent`, and uses the MSYS2
-  pthread implementation.
+  address-info layout); Windows native assembly uses COFF output, Win64/AAPCS64
+  ABI handling, resolves MSYS stdio streams through `__getreent`, and uses the
+  MSYS2 pthread implementation.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - Release binaries for Linux x86-64, Linux arm64, macOS arm64, macOS x86-64,
-  and Windows x86-64 (MSYS2) are built on version tags, with per-file SHA-256
-  files, a combined `SHA256SUMS`, and GitHub build-provenance attestations for
-  each binary and `SHA256SUMS` (verify with
-  `gh attestation verify <artifact> --repo EmperorMK/rime`). Optional GPG
+  and Windows x86-64 (MSYS2) are built and uploaded as workflow artifacts on
+  every CI run (`release-build` in `.github/workflows/ci.yml`), with per-file
+  SHA-256 files. A GitHub Release with a combined `SHA256SUMS` and
+  build-provenance attestations is published on `v*` tags, or manually by
+  dispatching the workflow with a `release_tag` input; verify with
+  `gh attestation verify <artifact> --repo EmperorMK/rime`. Optional GPG
   signing of `SHA256SUMS` runs when `RIME_GPG_PRIVATE_KEY` (and optionally
   `RIME_GPG_PASSPHRASE`, `RIME_GPG_KEY_ID`) is configured, producing
   `SHA256SUMS.asc`. `tools/verify_release.sh <dir>` verifies checksums,

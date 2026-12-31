@@ -222,6 +222,13 @@ struct Node {
     uint32_t gen_len = 0;
 };
 
+struct ModuleImportInfo {
+    std::string module;              // dotted module path as written in `use`
+    std::vector<std::string> names;  // selected names; empty means import all
+    bool import_all = false;
+    uint32_t importer = kInvalidId;   // module index; kInvalidId = main file
+};
+
 struct AstArena {
     std::vector<Node> nodes;
     std::vector<TypeRef> types;
@@ -236,6 +243,11 @@ struct AstArena {
     std::vector<PatternId> pattern_ids;
     std::vector<Span> use_names;      // selected names in `use a.b.{X, Y}`
     std::vector<MatchArm> match_arms;
+    std::vector<std::string> module_names;         // dotted name by module index
+    std::vector<std::string> module_paths;          // canonical source path by module index
+    std::vector<std::string> module_packages;      // package directory by module index
+    std::string main_package;                      // package directory of main file
+    std::vector<ModuleImportInfo> module_imports; // resolved `use` edges
     NodeId root = kInvalidId;
 
     NodeId add_node(Node n) {

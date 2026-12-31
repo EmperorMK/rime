@@ -1,0 +1,7 @@
+use dup_a
+use dup_b
+
+pub fn main() -> i32 {
+    println(shared())
+    return 0
+}

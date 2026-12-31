@@ -3,6 +3,7 @@
 #include "compiler/ast/ast.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -93,6 +94,7 @@ struct GenericStructTemplate {
 struct GenericFnTemplate {
     std::string name;
     NodeId decl_node = kInvalidId;
+    Visibility visibility = Visibility::Private;
     bool is_pub = false;
     bool is_comptime = false;
     std::vector<std::string> type_params;
@@ -240,6 +242,8 @@ struct BodyMeta {
     std::unordered_map<NodeId, uint32_t> ident_bindings;
     std::unordered_map<NodeId, ResolvedCall> calls;
     std::unordered_map<NodeId, VariantRef> variant_refs;
+    std::unordered_map<NodeId, uint32_t> const_refs;
+    std::unordered_map<NodeId, uint32_t> fn_refs_by_node;
     std::unordered_map<NodeId, TypeId> none_types; // NodeId of `None` ident -> concrete Option<T>
     std::unordered_map<NodeId, TypeId> struct_lit_types;
     std::unordered_map<NodeId, ComptimeValue> comptime_vals;
@@ -257,6 +261,7 @@ struct FnSig {
     std::string name;
     std::string c_name;
     NodeId decl_node = kInvalidId;
+    Visibility visibility = Visibility::Private;
     bool is_pub = false;
     bool is_comptime = false;
     bool is_unsafe = false;
@@ -277,6 +282,7 @@ struct ConstInfo {
     std::string name;
     NodeId decl_node = kInvalidId;
     NodeId init_node = kInvalidId;
+    Visibility visibility = Visibility::Private;
     TypeId type_id = 0;
     int64_t int_val = 0;
     bool bool_val = false;
@@ -302,12 +308,14 @@ struct SemanticInfo {
     std::vector<ImplEntry> impls;
 
     std::unordered_map<std::string, TypeId> type_by_name;
+    std::unordered_map<uint32_t, std::unordered_map<std::string, TypeId>> type_by_mod;
     std::unordered_map<std::string, uint32_t> fn_by_name;
     std::unordered_map<std::string, uint32_t> const_by_name;
     std::unordered_map<std::string, uint32_t> trait_by_name;
 
     std::vector<GenericStructTemplate> gen_structs;
     std::unordered_map<std::string, uint32_t> gen_struct_by_name;
+    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gen_struct_by_mod;
     std::vector<GenericFnTemplate> gen_fns;
     std::unordered_map<std::string, uint32_t> gen_fn_by_name;
 
@@ -408,9 +416,11 @@ private:
     std::vector<std::pair<std::string, NodeId>> conc_scopes_;
     std::vector<uint32_t> pending_fn_checks_;
     uint32_t current_fn_idx_ = kInvalidId;
+    mutable bool fn_lookup_ambiguous_ = false;
     // Module scope for const initializer pre-evaluation (check_const);
     // kInvalidId means use the calling function's module as usual.
     uint32_t const_lookup_module_ = kInvalidId;
+    uint32_t type_lookup_module_ = kInvalidId;
     TypeId current_ret_type_ = 1;
     int loop_depth_ = 0;
     const std::unordered_map<std::string, TypeId>* active_subst_ = nullptr;
@@ -442,6 +452,8 @@ private:
     TypeId check_call(NodeId id, TypeId expected = kInvalidId);
     TypeId check_method_call(NodeId id, NodeId receiver, const std::string& mname,
                              const std::vector<NodeId>& raw_args, Span span);
+    TypeId check_direct_fn_call(NodeId id, uint32_t fi, const std::string& fname,
+                                 const std::vector<NodeId>& raw_args, Span span);
     TypeId check_match(NodeId id, TypeId expected = kInvalidId);
     TypeId check_try(NodeId id);
     TypeId check_comptime_expr(NodeId id);
@@ -478,36 +490,217 @@ private:
     uint32_t lookup_module() const {
         return const_lookup_module_ != kInvalidId ? const_lookup_module_ : caller_module_idx();
     }
-    // Scope-aware lookup: flat name first, then the calling function's module
-    // scope for private module items (phase 10 issue #1).
-    uint32_t find_fn_in_scope(const std::string& name) const {
-        auto it = sem_.fn_by_name.find(name);
-        if (it != sem_.fn_by_name.end()) return it->second;
-        uint32_t m = lookup_module();
+    uint32_t module_index_for_name(const std::string& dotted) const {
+        for (size_t i = 0; i < ast_.module_names.size(); ++i) {
+            if (ast_.module_names[i] == dotted) return static_cast<uint32_t>(i);
+        }
+        uint32_t found = kInvalidId;
+        for (size_t i = 0; i < ast_.module_names.size(); ++i) {
+            const std::string& n = ast_.module_names[i];
+            if (n.size() <= dotted.size()) continue;
+            if (n.compare(n.size() - dotted.size(), dotted.size(), dotted) != 0) continue;
+            if (n[n.size() - dotted.size() - 1] != '.') continue;
+            if (found != kInvalidId) return kInvalidId;
+            found = static_cast<uint32_t>(i);
+        }
+        return found;
+    }
+    uint32_t find_fn_in_module(uint32_t module_idx, const std::string& name) const {
+        auto mit = sem_.fn_by_mod.find(module_idx);
+        if (mit == sem_.fn_by_mod.end()) return kInvalidId;
+        auto it = mit->second.find(name);
+        return it == mit->second.end() ? kInvalidId : it->second;
+    }
+    bool item_visible(Visibility vis, uint32_t owner, uint32_t importer) const {
+        if (vis == Visibility::Public) return true;
+        if (owner == importer) return true;
+        if (vis != Visibility::Package) return false;
+        if (owner >= ast_.module_packages.size()) return false;
+        const std::string& owner_pkg = ast_.module_packages[owner];
+        if (importer == kInvalidId) return owner_pkg == ast_.main_package;
+        if (importer >= ast_.module_packages.size()) return false;
+        return owner_pkg == ast_.module_packages[importer];
+    }
+    bool type_visible(TypeId tid, uint32_t owner, uint32_t importer) const {
+        if (importer == owner) return true;
+        if (tid == kInvalidId || tid >= sem_.types.size()) return false;
+        const auto& ti = sem_.types[tid];
+        NodeId decl = kInvalidId;
+        if (ti.kind == TypeKind::Struct && ti.decl_id < sem_.structs.size()) {
+            decl = sem_.structs[ti.decl_id].decl_node;
+        } else if (ti.kind == TypeKind::Enum && ti.decl_id < sem_.enums.size()) {
+            decl = sem_.enums[ti.decl_id].decl_node;
+        }
+        if (decl == kInvalidId) return true;
+        return item_visible(ast_.nodes[decl].visibility, owner, importer);
+    }
+    uint32_t find_gen_in_module(uint32_t module_idx, const std::string& name) const {
+        auto mit = sem_.gen_fn_by_mod.find(module_idx);
+        if (mit == sem_.gen_fn_by_mod.end()) return kInvalidId;
+        auto it = mit->second.find(name);
+        return it == mit->second.end() ? kInvalidId : it->second;
+    }
+    uint32_t type_scope_module() const {
+        return type_lookup_module_ != kInvalidId ? type_lookup_module_ : lookup_module();
+    }
+    TypeId find_type_in_scope(const std::string& name) const {
+        uint32_t m = type_scope_module();
         if (m != kInvalidId) {
-            auto mod_it = sem_.fn_by_mod.find(m);
-            if (mod_it != sem_.fn_by_mod.end()) {
-                auto mit = mod_it->second.find(name);
-                if (mit != mod_it->second.end()) return mit->second;
+            auto mit = sem_.type_by_mod.find(m);
+            if (mit != sem_.type_by_mod.end()) {
+                auto it = mit->second.find(name);
+                if (it != mit->second.end()) return it->second;
+            }
+        }
+        auto it = sem_.type_by_name.find(name);
+        if (it != sem_.type_by_name.end()) return it->second;
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != m) continue;
+            bool selected = imp.import_all ||
+                            std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end();
+            if (!selected) continue;
+            uint32_t target = module_index_for_name(imp.module);
+            if (target == kInvalidId) continue;
+            auto tmit = sem_.type_by_mod.find(target);
+            if (tmit == sem_.type_by_mod.end()) continue;
+            auto it2 = tmit->second.find(name);
+            if (it2 != tmit->second.end() && type_visible(it2->second, target, m)) return it2->second;
+        }
+        return kInvalidId;
+    }
+    uint32_t find_gen_struct_in_scope(const std::string& name) const {
+        uint32_t m = type_scope_module();
+        if (m != kInvalidId) {
+            auto mit = sem_.gen_struct_by_mod.find(m);
+            if (mit != sem_.gen_struct_by_mod.end()) {
+                auto it = mit->second.find(name);
+                if (it != mit->second.end()) return it->second;
+            }
+        }
+        auto it = sem_.gen_struct_by_name.find(name);
+        if (it != sem_.gen_struct_by_name.end()) return it->second;
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != m) continue;
+            bool selected = imp.import_all ||
+                            std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end();
+            if (!selected) continue;
+            uint32_t target = module_index_for_name(imp.module);
+            if (target == kInvalidId) continue;
+            auto tmit = sem_.gen_struct_by_mod.find(target);
+            if (tmit == sem_.gen_struct_by_mod.end()) continue;
+            auto it2 = tmit->second.find(name);
+            if (it2 == tmit->second.end()) continue;
+            const auto& gt = sem_.gen_structs[it2->second];
+            if (gt.decl_node < ast_.nodes.size() &&
+                item_visible(ast_.nodes[gt.decl_node].visibility, target, m)) {
+                return it2->second;
             }
         }
         return kInvalidId;
+    }
+    bool module_has_import(uint32_t importer, uint32_t target) const {
+        if (importer == target) return true;
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != importer) continue;
+            if (module_index_for_name(imp.module) == target) return true;
+        }
+        return false;
+    }
+    uint32_t find_imported_fn(uint32_t module_idx, const std::string& name,
+                              bool* ambiguous) const {
+        uint32_t found = kInvalidId;
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != module_idx) continue;
+            bool selected = imp.import_all;
+            if (!selected) {
+                selected = std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end();
+            }
+            if (!selected) continue;
+            uint32_t target = module_index_for_name(imp.module);
+            if (target == kInvalidId) continue;
+            uint32_t fi = find_fn_in_module(target, name);
+            if (fi == kInvalidId) continue;
+            if (!item_visible(sem_.functions[fi].visibility, target, module_idx)) continue;
+            if (found != kInvalidId && found != fi) {
+                if (ambiguous) *ambiguous = true;
+                return kInvalidId;
+            }
+            found = fi;
+        }
+        return found;
+    }
+    uint32_t find_imported_gen(uint32_t module_idx, const std::string& name,
+                               bool* ambiguous) const {
+        uint32_t found = kInvalidId;
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != module_idx) continue;
+            bool selected = imp.import_all;
+            if (!selected) {
+                selected = std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end();
+            }
+            if (!selected) continue;
+            uint32_t target = module_index_for_name(imp.module);
+            if (target == kInvalidId) continue;
+            uint32_t gi = find_gen_in_module(target, name);
+            if (gi == kInvalidId) continue;
+            if (!item_visible(sem_.gen_fns[gi].visibility, target, module_idx)) continue;
+            if (found != kInvalidId && found != gi) {
+                if (ambiguous) *ambiguous = true;
+                return kInvalidId;
+            }
+            found = gi;
+        }
+        return found;
+    }
+    // Scope-aware lookup: own module (or main file) first, then names imported
+    // by that module. Ambiguity is recorded for the caller's diagnostic.
+    uint32_t find_fn_in_scope(const std::string& name) const {
+        fn_lookup_ambiguous_ = false;
+        uint32_t m = lookup_module();
+        if (m == kInvalidId) {
+            auto it = sem_.fn_by_name.find(name);
+            if (it != sem_.fn_by_name.end()) return it->second;
+        } else {
+            uint32_t direct = find_fn_in_module(m, name);
+            if (direct != kInvalidId) return direct;
+        }
+        return find_imported_fn(m, name, &fn_lookup_ambiguous_);
     }
     uint32_t find_gen_in_scope(const std::string& name) const {
-        auto it = sem_.gen_fn_by_name.find(name);
-        if (it != sem_.gen_fn_by_name.end()) return it->second;
+        fn_lookup_ambiguous_ = false;
         uint32_t m = lookup_module();
-        if (m != kInvalidId) {
-            auto mod_it = sem_.gen_fn_by_mod.find(m);
-            if (mod_it != sem_.gen_fn_by_mod.end()) {
-                auto mit = mod_it->second.find(name);
-                if (mit != mod_it->second.end()) return mit->second;
-            }
+        if (m == kInvalidId) {
+            auto it = sem_.gen_fn_by_name.find(name);
+            if (it != sem_.gen_fn_by_name.end()) return it->second;
+        } else {
+            uint32_t direct = find_gen_in_module(m, name);
+            if (direct != kInvalidId) return direct;
         }
-        return kInvalidId;
+        return find_imported_gen(m, name, &fn_lookup_ambiguous_);
     }
     uint32_t find_const_in_scope(const std::string& name) const {
-        return sem_.find_const_in_module(name, lookup_module());
+        uint32_t m = lookup_module();
+        if (m == kInvalidId) {
+            auto it = sem_.const_by_name.find(name);
+            if (it != sem_.const_by_name.end()) return it->second;
+        } else {
+            uint32_t direct = sem_.find_const_in_module(name, m);
+            if (direct != kInvalidId) return direct;
+        }
+        for (const auto& imp : ast_.module_imports) {
+            if (imp.importer != m) continue;
+            bool selected = imp.import_all ||
+                            std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end();
+            if (!selected) continue;
+            uint32_t target = module_index_for_name(imp.module);
+            if (target == kInvalidId) continue;
+            auto tmit = sem_.const_by_mod.find(target);
+            if (tmit == sem_.const_by_mod.end()) continue;
+            auto it2 = tmit->second.find(name);
+            if (it2 == tmit->second.end()) continue;
+            if (item_visible(sem_.consts[it2->second].visibility, target, m)) return it2->second;
+        }
+        return kInvalidId;
     }
 };
 

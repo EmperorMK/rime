@@ -35,4 +35,4 @@ Planned strict separation (still to implement):
 - `alloc/` — Explicit allocator/region interfaces, arenas, collections (`Vec`, `Map`, `String`, `Shared`).
 - `std/` — Filesystem, networking, HTTP, JSON, serialization, crypto, sync, concurrency, time, math, randomness, OS/process, compression, testing.
 
-Known limitations: the resolver uses a single flat namespace, so a module's exported function cannot call a private helper in the same module yet, and two modules cannot export the same name.
+Known limitations: the resolver scopes functions, constants, structs, and enums per module; two modules can export the same name and calls can be qualified as `module.fn(...)` (unqualified duplicate imports report `E0605`). Type annotations import types by name, and `rime fmt` does not re-wrap long lines.

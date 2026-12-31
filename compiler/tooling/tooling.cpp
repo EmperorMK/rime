@@ -604,6 +604,7 @@ std::string leading_doc_comment(const SourceFile& src, uint32_t decl_offset) {
     while (line > 1) {
         --line;
         std::string txt = trim(src.line_text(line));
+        if (txt.rfind("// === module ", 0) == 0) break;
         if (txt.rfind("///", 0) == 0) {
             lines.push_back(trim(txt.substr(3)));
         } else if (txt.rfind("//", 0) == 0) {
@@ -2063,6 +2064,52 @@ std::string format_rime_source(const std::string& source, const std::string& pat
     auto toks = lex.tokenize();
     if (diags.has_errors()) return source; // never mangle invalid source
 
+    // Parse the source so formatting is guided by real AST structure rather
+    // than punctuation heuristics alone. If parsing fails, leave the file alone.
+    Parser parser(sf, toks, diags);
+    AstArena ast = parser.parse();
+    if (diags.has_errors() || ast.root == kInvalidId) return source;
+
+    std::set<uint32_t> block_opens;
+    std::set<uint32_t> break_after;
+    std::vector<std::pair<uint32_t, uint32_t>> lbrace_spans;
+    for (const auto& tk : toks) {
+        if (tk.kind == TokenKind::Eof) break;
+        if (tk.kind == TokenKind::LBrace) lbrace_spans.push_back({tk.span.start, tk.span.end});
+    }
+    auto mark_first_lbrace = [&](Span span) {
+        for (const auto& lb : lbrace_spans) {
+            if (lb.first >= span.start && lb.first < span.end) {
+                block_opens.insert(lb.first);
+                break;
+            }
+        }
+    };
+    for (const auto& node : ast.nodes) {
+        if (node.kind == NodeKind::Block) {
+            block_opens.insert(node.span.start);
+            for (uint32_t i = 0; i < node.list_len; ++i) {
+                NodeId child = ast.node_ids[node.list_start + i];
+                if (child < ast.nodes.size()) break_after.insert(ast.nodes[child].span.end);
+            }
+        } else if (node.kind == NodeKind::StructDecl) {
+            mark_first_lbrace(node.span);
+            for (uint32_t i = 0; i < node.aux_len; ++i) {
+                const auto& fd = ast.fields[node.aux_start + i];
+                break_after.insert(fd.span.end);
+            }
+        } else if (node.kind == NodeKind::EnumDecl) {
+            mark_first_lbrace(node.span);
+            for (uint32_t i = 0; i < node.aux_len; ++i) {
+                const auto& vd = ast.variants[node.aux_start + i];
+                break_after.insert(vd.span.end);
+            }
+        } else if (node.kind == NodeKind::TraitDecl || node.kind == NodeKind::ImplBlock ||
+                   node.kind == NodeKind::MatchExpr) {
+            mark_first_lbrace(node.span);
+        }
+    }
+
     std::string out;
     int indent = 0;
     auto push_indent = [&]() {
@@ -2073,9 +2120,12 @@ std::string format_rime_source(const std::string& source, const std::string& pat
     TokenKind prev_kind = TokenKind::Eof;
     bool prev_was_unary = false;
     bool at_line_start = true;
+    bool pending_break = false;
+    bool comma_break = false;
     int angle_depth = 0;
     std::vector<bool> angle_is_generic;
     bool in_import_brace = false;
+    std::vector<bool> brace_is_block;
 
     for (size_t ti = 0; ti < toks.size(); ++ti) {
         const auto& tk = toks[ti];
@@ -2083,8 +2133,25 @@ std::string format_rime_source(const std::string& source, const std::string& pat
 
         bool saw_nl = false;
         TriviaPiece tr = scan_trivia(source, prev_end, tk.span.start, saw_nl);
+        bool consumed_comment = false;
 
-        if (tr.is_comment) {
+        if (pending_break) {
+            if (tr.is_comment && tr.same_line_as_prev && !at_line_start) {
+                out += " ";
+                out += tr.text;
+                out += "\n";
+                at_line_start = true;
+                saw_nl = true;
+                consumed_comment = true;
+                pending_break = false;
+            } else {
+                if (!at_line_start) out += "\n";
+                at_line_start = true;
+                pending_break = false;
+            }
+        }
+
+        if (tr.is_comment && !consumed_comment) {
             if (tr.same_line_as_prev && !at_line_start) {
                 out += " ";
                 out += tr.text;
@@ -2106,19 +2173,28 @@ std::string format_rime_source(const std::string& source, const std::string& pat
             }
             at_line_start = true;
             saw_nl = true;
-        } else if (saw_nl && !at_line_start) {
+        } else if (!tr.is_comment && saw_nl && !at_line_start) {
             out += "\n";
             if (tr.blank_lines > 0 && out.size() >= 2 && out[out.size() - 2] != '\n') {
                 out += "\n";
             }
             at_line_start = true;
+        } else if (consumed_comment && tr.blank_after > 0 && tk.kind != TokenKind::RBrace) {
+            out += "\n";
         }
 
-        if (tk.kind == TokenKind::RBrace && !in_import_brace) {
-            if (indent > 0) --indent;
-            if (!at_line_start && prev_kind != TokenKind::LBrace) {
-                out += "\n";
-                at_line_start = true;
+        bool closing_block = false;
+        if (tk.kind == TokenKind::RBrace) {
+            if (in_import_brace) {
+                if (!brace_is_block.empty()) brace_is_block.pop_back();
+            } else {
+                closing_block = !brace_is_block.empty() && brace_is_block.back();
+                if (!brace_is_block.empty()) brace_is_block.pop_back();
+                if (indent > 0) --indent;
+                if (!at_line_start && prev_kind != TokenKind::LBrace) {
+                    out += "\n";
+                    at_line_start = true;
+                }
             }
         }
 
@@ -2179,11 +2255,36 @@ std::string format_rime_source(const std::string& source, const std::string& pat
             if (prev_kind == TokenKind::Dot) {
                 // `use a.b.{X, Y}` import list stays inline; never indents the block.
                 in_import_brace = true;
+                brace_is_block.push_back(false);
             } else {
+                bool is_block = block_opens.count(tk.span.start) > 0;
+                brace_is_block.push_back(is_block);
                 ++indent;
+                if (is_block) {
+                    bool next_is_rbrace = (ti + 1 < toks.size() && toks[ti + 1].kind == TokenKind::RBrace);
+                    if (!next_is_rbrace) pending_break = true;
+                }
             }
         } else if (tk.kind == TokenKind::RBrace && in_import_brace) {
             in_import_brace = false;
+        } else if (tk.kind == TokenKind::Semicolon) {
+            pending_break = true;
+            comma_break = false;
+        } else if (tk.kind == TokenKind::Comma && comma_break) {
+            pending_break = true;
+            comma_break = false;
+        } else if (break_after.count(tk.span.end)) {
+            bool next_semicolon = (ti + 1 < toks.size() && toks[ti + 1].kind == TokenKind::Semicolon);
+            bool next_comma = (ti + 1 < toks.size() && toks[ti + 1].kind == TokenKind::Comma);
+            if (next_comma) comma_break = true;
+            else if (!next_semicolon) pending_break = true;
+        }
+
+        if (tk.kind == TokenKind::RBrace && !in_import_brace && closing_block) {
+            bool next_is_else = (ti + 1 < toks.size() && toks[ti + 1].kind == TokenKind::KwElse);
+            if (!next_is_else && ti + 1 < toks.size() && toks[ti + 1].kind != TokenKind::Eof) {
+                pending_break = true;
+            }
         }
         prev_end = tk.span.end;
         prev_kind = tk.kind;
@@ -2203,6 +2304,26 @@ std::string format_rime_source(const std::string& source, const std::string& pat
         }
     }
     if (!out.empty() && out.back() != '\n') out.push_back('\n');
+
+    // AST round-trip safety check: the formatted text must parse and preserve
+    // the exact token stream, otherwise keep the original source.
+    {
+        SourceFile check_sf(path, out);
+        Diagnostics check_diags;
+        Lexer check_lex(check_sf, check_diags);
+        auto check_toks = check_lex.tokenize();
+        if (check_diags.has_errors()) return source;
+        Parser check_parser(check_sf, check_toks, check_diags);
+        check_parser.parse();
+        if (check_diags.has_errors()) return source;
+        if (check_toks.size() != toks.size()) return source;
+        for (size_t i = 0; i < toks.size(); ++i) {
+            if (toks[i].kind != check_toks[i].kind ||
+                sf.slice(toks[i].span) != check_sf.slice(check_toks[i].span)) {
+                return source;
+            }
+        }
+    }
     return out;
 }
 
@@ -2288,94 +2409,153 @@ int cmd_lint(const std::vector<std::string>& targets) {
     return had_error ? 1 : 0;
 }
 
-std::string generate_docs_markdown(const std::vector<std::string>& files) {
+std::vector<ModuleDependency> doc_module_dependencies(const std::string& file) {
+    std::vector<ModuleDependency> deps;
+    std::error_code ec;
+    fs::path dir = fs::absolute(fs::path(file).parent_path(), ec);
+    if (ec || dir.empty()) dir = fs::current_path(ec);
+    while (!dir.empty()) {
+        if (fs::exists(dir / "rime.toml", ec)) {
+            Manifest manifest;
+            std::string err;
+            if (load_manifest(dir.string(), manifest, err)) {
+                for (const auto& dep : manifest.dependencies) {
+                    deps.push_back(ModuleDependency{dep.name, dep.path, dep.entry});
+                }
+            }
+            break;
+        }
+        fs::path parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
+    }
+    return deps;
+}
+
+std::string generate_docs_markdown(const std::vector<std::string>& files, bool& had_error) {
     std::ostringstream out;
     out << "# API Reference\n\n";
+    std::set<std::string> documented;
     for (const auto& f : files) {
-        std::string text;
-        if (!read_file_str(f, text)) continue;
-        SourceFile src(f, std::move(text));
+        auto deps = doc_module_dependencies(f);
+        SourceFile src;
         Diagnostics diags;
-        Lexer lexer(src, diags);
-        auto tokens = lexer.tokenize();
-        Parser parser(src, tokens, diags);
-        AstArena ast = parser.parse();
-        if (diags.has_errors() || ast.root == kInvalidId) continue;
-
+        AstArena ast;
+        if (!load_program(f, src, ast, diags, nullptr, deps)) {
+            if (diags.has_errors()) std::cerr << diags.render(src);
+            had_error = true;
+            continue;
+        }
         Resolver resolver(src, ast, diags);
         SemanticInfo sem = resolver.analyze();
-        if (!diags.has_errors()) {
-            OwnershipAnalyzer own(src, ast, sem, diags);
-            own.analyze();
+        if (diags.has_errors()) {
+            std::cerr << diags.render(src);
+            had_error = true;
+            continue;
+        }
+        OwnershipAnalyzer own(src, ast, sem, diags);
+        own.analyze();
+        if (diags.has_errors()) {
+            std::cerr << diags.render(src);
+            had_error = true;
+            continue;
         }
 
-        out << "## `" << f << "`\n\n";
-        const auto& root = ast.nodes[ast.root];
-        bool any = false;
-        for (uint32_t i = 0; i < root.list_len; ++i) {
-            NodeId nid = ast.node_ids[root.list_start + i];
-            const auto& n = ast.nodes[nid];
-            if (!n.is_pub()) continue;
-            std::string name(src.slice(n.name));
-            std::string doc = leading_doc_comment(src, n.span.start);
-            if (n.kind == NodeKind::StructDecl) {
-                any = true;
-                out << "### `struct " << name << "`\n\n";
-                if (!doc.empty()) out << doc << "\n\n";
-                out << "```rime\npub struct " << name << " {\n";
-                for (uint32_t fi = 0; fi < n.aux_len; ++fi) {
-                    const auto& fd = ast.fields[n.aux_start + fi];
-                    out << "    " << (fd.is_pub ? "pub " : "") << src.slice(fd.name)
-                        << ": " << format_type_ref(ast, src, fd.type) << "\n";
-                }
-                out << "}\n```\n\n";
-            } else if (n.kind == NodeKind::EnumDecl) {
-                any = true;
-                out << "### `enum " << name << "`\n\n";
-                if (!doc.empty()) out << doc << "\n\n";
-                out << "```rime\npub enum " << name << " {\n";
-                for (uint32_t vi = 0; vi < n.aux_len; ++vi) {
-                    const auto& v = ast.variants[n.aux_start + vi];
-                    out << "    " << src.slice(v.name);
-                    if (v.payload_type != kInvalidId) out << "(" << format_type_ref(ast, src, v.payload_type) << ")";
-                    out << "\n";
-                }
-                out << "}\n```\n\n";
-            } else if (n.kind == NodeKind::TraitDecl) {
-                any = true;
-                out << "### `trait " << name << "`\n\n";
-                if (!doc.empty()) out << doc << "\n\n";
-            } else if (n.kind == NodeKind::FnDecl) {
-                any = true;
-                out << "### `fn " << name << "`\n\n";
-                if (!doc.empty()) out << doc << "\n\n";
-                out << "```rime\n" << contracts_str(n.contracts)
-                    << (n.is_comptime ? "comptime " : "")
-                    << (n.is_unsafe ? "unsafe " : "")
-                    << "pub fn " << name << "(";
-                for (uint32_t pi = 0; pi < n.aux_len; ++pi) {
-                    if (pi > 0) out << ", ";
-                    const auto& p = ast.params[n.aux_start + pi];
-                    if (p.mode == ParamMode::Read) out << "read ";
-                    else if (p.mode == ParamMode::Inout) out << "inout ";
-                    else if (p.mode == ParamMode::Move) out << "move ";
-                    out << src.slice(p.name);
-                    if (!p.is_self && p.type != kInvalidId) out << ": " << format_type_ref(ast, src, p.type);
-                }
-                out << ")";
-                if (n.type_ref != kInvalidId) out << " -> " << format_type_ref(ast, src, n.type_ref);
-                out << "\n```\n\n";
-                auto fit = sem.fn_by_name.find(name);
-                if (fit != sem.fn_by_name.end()) {
-                    out << "Effects: `" << effects_str(sem.functions[fit->second].effects) << "`\n\n";
-                }
-            } else if (n.kind == NodeKind::ConstDecl) {
-                any = true;
-                out << "### `const " << name << "`\n\n";
-                if (!doc.empty()) out << doc << "\n\n";
-            }
+        std::unordered_map<NodeId, uint32_t> fn_by_decl;
+        for (uint32_t i = 0; i < sem.functions.size(); ++i) {
+            fn_by_decl[sem.functions[i].decl_node] = i;
         }
-        if (!any) out << "_No public declarations._\n\n";
+        std::vector<std::pair<int, std::string>> origins;
+        origins.push_back({-1, f});
+        for (size_t m = 0; m < ast.module_paths.size(); ++m) {
+            origins.push_back({static_cast<int>(m), ast.module_paths[m]});
+        }
+        const auto& root = ast.nodes[ast.root];
+        for (const auto& [origin_idx, label] : origins) {
+            std::error_code cec;
+            std::string canon = fs::weakly_canonical(label, cec).string();
+            if (cec) canon = fs::absolute(label, cec).string();
+            if (!documented.insert(canon).second) continue;
+
+            std::vector<NodeId> items;
+            for (uint32_t i = 0; i < root.list_len; ++i) {
+                NodeId nid = ast.node_ids[root.list_start + i];
+                const auto& n = ast.nodes[nid];
+                if (n.kind == NodeKind::UseDecl || !n.is_pub()) continue;
+                if (origin_idx < 0) {
+                    if (n.module_idx != kInvalidId) continue;
+                } else if (n.module_idx != static_cast<uint32_t>(origin_idx)) {
+                    continue;
+                }
+                items.push_back(nid);
+            }
+            if (items.empty() && origin_idx >= 0) continue;
+
+            out << "## `" << label << "`\n\n";
+            bool any = false;
+            for (NodeId nid : items) {
+                const auto& n = ast.nodes[nid];
+                std::string name(src.slice(n.name));
+                std::string doc = leading_doc_comment(src, n.span.start);
+                if (n.kind == NodeKind::StructDecl) {
+                    any = true;
+                    out << "### `struct " << name << "`\n\n";
+                    if (!doc.empty()) out << doc << "\n\n";
+                    out << "```rime\npub struct " << name << " {\n";
+                    for (uint32_t fi = 0; fi < n.aux_len; ++fi) {
+                        const auto& fd = ast.fields[n.aux_start + fi];
+                        out << "    " << (fd.is_pub ? "pub " : "") << src.slice(fd.name)
+                            << ": " << format_type_ref(ast, src, fd.type) << "\n";
+                    }
+                    out << "}\n```\n\n";
+                } else if (n.kind == NodeKind::EnumDecl) {
+                    any = true;
+                    out << "### `enum " << name << "`\n\n";
+                    if (!doc.empty()) out << doc << "\n\n";
+                    out << "```rime\npub enum " << name << " {\n";
+                    for (uint32_t vi = 0; vi < n.aux_len; ++vi) {
+                        const auto& v = ast.variants[n.aux_start + vi];
+                        out << "    " << src.slice(v.name);
+                        if (v.payload_type != kInvalidId) out << "(" << format_type_ref(ast, src, v.payload_type) << ")";
+                        out << "\n";
+                    }
+                    out << "}\n```\n\n";
+                } else if (n.kind == NodeKind::TraitDecl) {
+                    any = true;
+                    out << "### `trait " << name << "`\n\n";
+                    if (!doc.empty()) out << doc << "\n\n";
+                } else if (n.kind == NodeKind::FnDecl) {
+                    any = true;
+                    out << "### `fn " << name << "`\n\n";
+                    if (!doc.empty()) out << doc << "\n\n";
+                    out << "```rime\n" << contracts_str(n.contracts)
+                        << (n.is_comptime ? "comptime " : "")
+                        << (n.is_unsafe ? "unsafe " : "")
+                        << "pub fn " << name << "(";
+                    for (uint32_t pi = 0; pi < n.aux_len; ++pi) {
+                        if (pi > 0) out << ", ";
+                        const auto& p = ast.params[n.aux_start + pi];
+                        if (p.mode == ParamMode::Read) out << "read ";
+                        else if (p.mode == ParamMode::Inout) out << "inout ";
+                        else if (p.mode == ParamMode::Move) out << "move ";
+                        out << src.slice(p.name);
+                        if (!p.is_self && p.type != kInvalidId) out << ": " << format_type_ref(ast, src, p.type);
+                    }
+                    out << ")";
+                    if (n.type_ref != kInvalidId) out << " -> " << format_type_ref(ast, src, n.type_ref);
+                    out << "\n```\n\n";
+                    auto fit = fn_by_decl.find(nid);
+                    if (fit != fn_by_decl.end()) {
+                        out << "Effects: `" << effects_str(sem.functions[fit->second].effects) << "`\n\n";
+                    }
+                } else if (n.kind == NodeKind::ConstDecl) {
+                    any = true;
+                    out << "### `const " << name << "`\n\n";
+                    if (!doc.empty()) out << doc << "\n\n";
+                }
+            }
+            if (!any) out << "_No public declarations._\n\n";
+        }
     }
     return out.str();
 }
@@ -2393,7 +2573,8 @@ int cmd_doc(const std::vector<std::string>& targets, const std::string& out_path
         std::cerr << "error: no .rime files found\n";
         return 1;
     }
-    std::string md = generate_docs_markdown(files);
+    bool had_error = false;
+    std::string md = generate_docs_markdown(files, had_error);
     if (out_path.empty()) {
         std::cout << md;
     } else {
@@ -2403,7 +2584,7 @@ int cmd_doc(const std::vector<std::string>& targets, const std::string& out_path
         }
         std::cout << "wrote documentation to " << out_path << "\n";
     }
-    return 0;
+    return had_error ? 1 : 0;
 }
 
 int cmd_test(const std::string& target, const std::string& rime_exe) {

@@ -363,6 +363,62 @@ void emit_windows_thunk(std::vector<std::string>& out, const std::string& sym) {
     out.push_back("    ret");
 }
 
+std::string rewrite_aarch64_windows(const std::string& asm_text) {
+    const std::vector<std::string> lines = split_lines(asm_text);
+    std::vector<std::string> out;
+    out.reserve(lines.size());
+    for (const std::string& raw : lines) {
+        const std::string t = trim(raw);
+        if (t.rfind(".type ", 0) == 0 || t.rfind(".size ", 0) == 0) continue;
+        if (t.find(".note.GNU-stack") != std::string::npos) continue;
+        if (t.rfind(".section .rodata", 0) == 0) {
+            out.push_back("    .section .rdata,\"dr\"");
+            continue;
+        }
+        if (t.rfind(".section .data", 0) == 0) {
+            out.push_back("    .section .data,\"dw\"");
+            continue;
+        }
+        if (t.rfind(".section .bss", 0) == 0) {
+            out.push_back("    .section .bss,\"bw\"");
+            continue;
+        }
+        if (t == ".section .text") {
+            out.push_back("    .text");
+            continue;
+        }
+        std::string line = raw;
+        size_t pos = 0;
+        while ((pos = line.find(":got_lo12:", pos)) != std::string::npos) {
+            size_t sym_start = pos + 10;
+            size_t sym_end = sym_start;
+            while (sym_end < line.size() && is_symbol_char(line[sym_end])) ++sym_end;
+            std::string sym = line.substr(sym_start, sym_end - sym_start);
+            if (!sym.empty() && valid_symbol(sym)) {
+                line.replace(pos, sym_end - pos, ":lo12:__imp_" + sym);
+                pos += 12;
+            } else {
+                pos += 10;
+            }
+        }
+        pos = 0;
+        while ((pos = line.find(":got:", pos)) != std::string::npos) {
+            size_t sym_start = pos + 5;
+            size_t sym_end = sym_start;
+            while (sym_end < line.size() && is_symbol_char(line[sym_end])) ++sym_end;
+            std::string sym = line.substr(sym_start, sym_end - sym_start);
+            if (!sym.empty() && valid_symbol(sym)) {
+                line.replace(pos, sym_end - pos, "__imp_" + sym);
+                pos += 6;
+            } else {
+                pos += 5;
+            }
+        }
+        out.push_back(line);
+    }
+    return join_lines(out);
+}
+
 std::string rewrite_assembly_for_windows(const std::string& asm_text) {
     const std::vector<std::string> lines = split_lines(asm_text);
     std::set<std::string> needed;
@@ -447,7 +503,8 @@ std::string rewrite_assembly_for_target(const std::string& asm_text,
         return rewrite_assembly_for_macho(asm_text, is_aarch64);
     }
     if (target_os == NativeTargetOS::Windows) {
-        return rewrite_assembly_for_windows(asm_text);
+        return is_aarch64 ? rewrite_aarch64_windows(asm_text)
+                           : rewrite_assembly_for_windows(asm_text);
     }
     return asm_text;
 }

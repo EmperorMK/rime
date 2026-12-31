@@ -1633,10 +1633,16 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
 
     text << "    .p2align 2\n";
     text << ".Lrime_stdin_read_line:\n";
-    text << "    mov x2, x0\n";
-    text << "    adrp x1, :got:stdin\n";
-    text << "    ldr x1, [x1, :got_lo12:stdin]\n";
-    text << "    ldr x0, [x1]\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    str x0, [sp, #-16]!\n";
+        text << "    bl .Lrime_win_stdin\n";
+        text << "    ldr x2, [sp], #16\n";
+    } else {
+        text << "    mov x2, x0\n";
+        text << "    adrp x1, :got:stdin\n";
+        text << "    ldr x1, [x1, :got_lo12:stdin]\n";
+        text << "    ldr x0, [x1]\n";
+    }
     text << "    adrp x1, .Lrime_fbufs\n";
     text << "    add x1, x1, :lo12:.Lrime_fbufs\n";
     text << "    add x1, x1, #32\n";
@@ -1654,9 +1660,13 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
 
     text << "    .p2align 2\n";
     text << ".Lrime_stdin_read_all:\n";
-    text << "    adrp x1, :got:stdin\n";
-    text << "    ldr x1, [x1, :got_lo12:stdin]\n";
-    text << "    ldr x0, [x1]\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    bl .Lrime_win_stdin\n";
+    } else {
+        text << "    adrp x1, :got:stdin\n";
+        text << "    ldr x1, [x1, :got_lo12:stdin]\n";
+        text << "    ldr x0, [x1]\n";
+    }
     text << "    adrp x1, .Lrime_fbufs\n";
     text << "    add x1, x1, :lo12:.Lrime_fbufs\n";
     text << "    add x1, x1, #48\n";
@@ -2814,9 +2824,13 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << ".Lrime_panic_oob:\n";
     text << "    stp x29, x30, [sp, #-16]!\n";
     text << "    mov x29, sp\n";
-    text << "    adrp x0, :got:stderr\n";
-    text << "    ldr x0, [x0, :got_lo12:stderr]\n";
-    text << "    ldr x0, [x0]\n";
+    if (target_os == NativeTargetOS::Windows) {
+        text << "    bl .Lrime_win_stderr\n";
+    } else {
+        text << "    adrp x0, :got:stderr\n";
+        text << "    ldr x0, [x0, :got_lo12:stderr]\n";
+        text << "    ldr x0, [x0]\n";
+    }
     text << "    adrp x1, .Lrime_panic_oob_str\n";
     text << "    add x1, x1, :lo12:.Lrime_panic_oob_str\n";
     text << "    bl fprintf\n";
@@ -2824,6 +2838,28 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov sp, x29\n";
     text << "    ldp x29, x30, [sp], #16\n";
     text << "    ret\n";
+
+    if (target_os == NativeTargetOS::Windows) {
+        const std::pair<const char*, int> streams[] = {
+            {".Lrime_win_stdout", 16},
+            {".Lrime_win_stdin", 8},
+            {".Lrime_win_stderr", 24},
+        };
+        for (const auto& [label, offset] : streams) {
+            text << "    .p2align 2\n";
+            text << label << ":\n";
+            text << "    stp x29, x30, [sp, #-48]!\n";
+            text << "    mov x29, sp\n";
+            text << "    stp x1, x2, [sp, #16]\n";
+            text << "    str x3, [sp, #32]\n";
+            text << "    bl __getreent\n";
+            text << "    ldr x0, [x0, #" << offset << "]\n";
+            text << "    ldp x1, x2, [sp, #16]\n";
+            text << "    ldr x3, [sp, #32]\n";
+            text << "    ldp x29, x30, [sp], #48\n";
+            text << "    ret\n";
+        }
+    }
 
     // args_len(x0 args_ptr) -> x0
     text << "    .p2align 2\n";
