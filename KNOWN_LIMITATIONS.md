@@ -194,7 +194,7 @@ aggregates:
   registers run out, hidden return pointer when larger than 16 bytes).
   `Vec`, `Map` and channels also accept aggregate elements, keys and values.
   The pthread handle, mutex, and condition layouts are verified by the native
-  Linux and macOS integration suites.
+  Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
   `--emit-asm` reports the error). All 56 runnable integration programs compile natively
@@ -237,7 +237,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64 and macOS x86-64, all 56 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 56 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -274,18 +274,21 @@ and via `--emit-asm --arch aarch64 --os linux|macos`.
 
 - The full test suite and native x86-64/AArch64 backends are tested on
   Linux/x86-64 (Debian 13), Linux arm64 (`native-aarch64` CI job), macOS
-  arm64, and macOS x86-64 (`native-macos` CI jobs). The compiler builds and the
-  portable C99 path are tested in CI on Linux x86-64, Linux arm64, macOS arm64
-  and Windows x86-64 (MSYS2), via `tests/c99_platform.sh`. The compiler relies
-  on POSIX headers (`unistd.h`, `sys/resource.h`), `pthread`, and GCC-style
-  `__atomic_*` builtins; native Windows outside an MSYS2 environment is not
-  supported. Native x86-64 and AArch64 backends and their default Debug
-  selection cover Linux x86-64, Linux aarch64, macOS x86-64, and macOS arm64;
-  Windows and other hosts default to the portable C99 backend, and `--os
-  windows` with a native backend reports an unsupported-target diagnostic.
-  macOS native assembly uses Mach-O symbol/section rewriting (including Darwin
-  arm64 variadic stack arguments and Darwin address-info layout); Windows uses
-  the portable C99 path.
+  arm64, and macOS x86-64 (`native-macos` CI jobs). Native x86-64 is also
+  tested on Windows x86-64 under MSYS2 (the `native-windows` CI job). The
+  compiler builds and the portable C99 path are tested in CI on Linux x86-64,
+  Linux arm64, macOS arm64 and Windows x86-64 (MSYS2), via
+  `tests/c99_platform.sh`. The compiler relies on POSIX headers (`unistd.h`,
+  `sys/resource.h`), `pthread`, and GCC-style `__atomic_*` builtins; native
+  Windows outside an MSYS2 environment is not supported. Native x86-64 and
+  AArch64 backends and their default Debug selection cover Linux x86-64, Linux
+  aarch64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2). Native
+  Windows AArch64 is unsupported and reports a diagnostic; other hosts default
+  to the portable C99 backend. macOS native assembly uses Mach-O symbol/section
+  rewriting (including Darwin arm64 variadic stack arguments and Darwin
+  address-info layout); Windows native assembly uses COFF output and Win64 ABI
+  thunks, resolves MSYS stdio streams through `__getreent`, and uses the MSYS2
+  pthread implementation.
 - No bare-metal benchmarks exist. Numbers in `BENCHMARKS.md` were measured in a
   virtualized 2-CPU container and are indicative only.
 - Release binaries for Linux x86-64, Linux arm64, macOS arm64, and Windows
