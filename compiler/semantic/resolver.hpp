@@ -52,7 +52,8 @@ struct TypeInfo {
     TypeId err_type = kInvalidId;  // Result<elem, err>
     TypeId key_type = kInvalidId;  // Map<key, elem>
     std::vector<TypeId> param_types; // Function parameter types
-    uint32_t array_len = 0; // fixed inline array length; 0 for non-arrays
+    uint32_t array_len = 0; // fixed inline array length
+    bool is_array = false; // true for fixed inline arrays (including [T; 0])
 };
 
 struct StructInfo {
@@ -141,6 +142,8 @@ enum class CallKind : uint8_t {
     ArgsIndex,        // args[i] -> str (bounds-checked, aborts)
     ArrayLen,         // a.len() -> i64 (fixed array length)
     ArrayIndex,       // a[i] -> T (bounds-checked)
+    ArrayAsSlice,    // a.as_slice() -> Slice<T>
+    ArraySlice,      // a.slice(start, end) -> Slice<T>
     BuiltinReadLine, // read_line() -> str?
     BuiltinReadAll,  // read_all() -> str
     FileOpen,         // file_open(path, mode) -> File
@@ -273,6 +276,7 @@ struct FnSig {
 struct ConstInfo {
     std::string name;
     NodeId decl_node = kInvalidId;
+    NodeId init_node = kInvalidId;
     TypeId type_id = 0;
     int64_t int_val = 0;
     bool bool_val = false;

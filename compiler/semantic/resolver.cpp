@@ -76,7 +76,7 @@ bool SemanticInfo::is_float(TypeId t) const {
 
 bool SemanticInfo::is_array(TypeId t) const {
     return t != 0 && t < types.size() && types[t].kind == TypeKind::Struct &&
-           types[t].array_len > 0;
+           types[t].is_array;
 }
 
 const std::string& SemanticInfo::type_name(TypeId t) const {
@@ -185,7 +185,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
             return !enums[ti.decl_id].has_payload;
         }
         case TypeKind::Struct:
-            if (ti.array_len > 0) return is_copy(ti.elem_type);
+            if (ti.is_array) return is_copy(ti.elem_type);
             // Structs are affine (move-only) by default in Rime.
             return false;
         case TypeKind::TypeParam:
@@ -363,7 +363,7 @@ TypeId Resolver::get_or_create_map(TypeId key, TypeId value) {
 }
 
 TypeId Resolver::get_or_create_array(TypeId elem, uint32_t len) {
-    if (elem == 0 || elem >= sem_.types.size() || len == 0) return 0;
+    if (elem == 0 || elem >= sem_.types.size()) return 0;
     std::string key = std::to_string(elem) + ":" + std::to_string(len);
     auto it = sem_.array_cache.find(key);
     if (it != sem_.array_cache.end()) return it->second;
@@ -372,7 +372,7 @@ TypeId Resolver::get_or_create_array(TypeId elem, uint32_t len) {
     std::string disp = "[" + sem_.type_name(elem) + "; " + std::to_string(len) + "]";
     std::string cname = "rm_array_" + std::to_string(id);
     uint32_t si = static_cast<uint32_t>(sem_.structs.size());
-    sem_.types.push_back({TypeKind::Struct, disp, cname, si, elem, kInvalidId, kInvalidId, {}, len});
+    sem_.types.push_back({TypeKind::Struct, disp, cname, si, elem, kInvalidId, kInvalidId, {}, len, true});
     StructInfo st;
     st.name = disp;
     st.c_name = cname;
@@ -831,6 +831,7 @@ void Resolver::collect_declarations() {
             ConstInfo ci;
             ci.name = name;
             ci.decl_node = id;
+            ci.init_node = n.a;
             ci.type_id = (n.type_ref != kInvalidId) ? resolve_type_ref(n.type_ref) : kInvalidId;
             if (scoped) sem_.const_by_mod[n.module_idx][name] = static_cast<uint32_t>(sem_.consts.size());
             else sem_.const_by_name[name] = static_cast<uint32_t>(sem_.consts.size());
@@ -1123,6 +1124,40 @@ bool Resolver::eval_comptime_fn(uint32_t fn_idx, const std::vector<ComptimeValue
 void Resolver::check_const(ConstInfo& ci) {
     const auto& n = ast_.nodes[ci.decl_node];
     if (n.a == kInvalidId) return;
+    const auto& init_n = ast_.nodes[n.a];
+    if (init_n.kind == NodeKind::ArrayLit) {
+        if (ci.type_id == kInvalidId || ci.type_id == 0) {
+            TypeId elem = 0;
+            if (init_n.list_len > 0) {
+                switch (ast_.nodes[ast_.node_ids[init_n.list_start]].kind) {
+                    case NodeKind::IntLit: elem = sem_.i32_type(); break;
+                    case NodeKind::BoolLit: elem = sem_.bool_type(); break;
+                    case NodeKind::FloatLit: elem = sem_.f64_type(); break;
+                    case NodeKind::StringLit: elem = sem_.str_type(); break;
+                    default: break;
+                }
+            }
+            if (elem == 0) {
+                diags_.error("E0211", "const '" + ci.name + "' initializer must be a compile-time constant expression", init_n.span);
+                ci.type_id = 0;
+                return;
+            }
+            ci.type_id = get_or_create_array(elem, init_n.list_len);
+        }
+        if (sem_.is_array(ci.type_id)) {
+            if (init_n.list_len != sem_.types[ci.type_id].array_len) {
+                diags_.error("E0220",
+                             "type mismatch: expected '" + sem_.type_name(ci.type_id) + "', found array of " +
+                                 std::to_string(init_n.list_len) + " element(s)",
+                             init_n.span);
+            }
+            return;
+        }
+    }
+    if (ci.type_id != kInvalidId && sem_.is_array(ci.type_id)) {
+        diags_.error("E0211", "const '" + ci.name + "' initializer must be a compile-time constant expression", init_n.span);
+        return;
+    }
     // Pre-evaluation runs before any function body, so there is no current
     // function to take a module scope from: names in the initializer resolve
     // in the const's own module.
@@ -1901,14 +1936,31 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "Vec supports '.len()', '.capacity()', '.is_empty()', '.push(val)', '.get(i)', '.pop()', '.set(i, val)', '.as_slice()', '.slice(start, end)', and '.clear()'", callee.name);
             return 0;
         }
-        // Check fixed inline array `.len()`
+        // Check fixed inline array `.len()`, `.as_slice()`, `.slice(start, end)`
         if (obj_t != 0 && sem_.is_array(obj_t)) {
+            TypeId elem_t = sem_.types[obj_t].elem_type;
             if (member == "len" && raw_args.empty()) {
                 cur_meta().calls[id] = {CallKind::ArrayLen, sem_.types[obj_t].array_len, 0, sem_.i64_type()};
                 cur_meta().node_types[id] = sem_.i64_type();
                 return sem_.i64_type();
             }
-            diags_.error("E0506", "fixed array supports '.len()' and indexing", callee.name);
+            if (member == "as_slice" && raw_args.empty()) {
+                get_or_create_vec(elem_t);
+                TypeId sl_t = get_or_create_slice(elem_t);
+                cur_meta().calls[id] = {CallKind::ArrayAsSlice, elem_t, 0, sl_t};
+                cur_meta().node_types[id] = sl_t;
+                return sl_t;
+            }
+            if (member == "slice" && raw_args.size() == 2) {
+                check_expr(raw_args[0], sem_.i64_type());
+                check_expr(raw_args[1], sem_.i64_type());
+                get_or_create_vec(elem_t);
+                TypeId sl_t = get_or_create_slice(elem_t);
+                cur_meta().calls[id] = {CallKind::ArraySlice, elem_t, 0, sl_t};
+                cur_meta().node_types[id] = sl_t;
+                return sl_t;
+            }
+            diags_.error("E0506", "fixed array supports '.len()', '.as_slice()', '.slice(start, end)', and indexing", callee.name);
             return 0;
         }
         // Check Slice<T> `.len()`, `.is_empty()`, `.get(index)`
@@ -2790,9 +2842,13 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
                 }
             }
             if (n.list_len == 0) {
-                diags_.error("E0259", "empty array literals are not supported", n.span,
-                             "use a fixed array with at least one element");
-                result = 0;
+                if (expected_elem == 0) {
+                    diags_.error("E0259", "cannot infer element type for an empty array literal", n.span,
+                                 "add an explicit array type annotation such as `[i64; 0]`");
+                    result = 0;
+                } else {
+                    result = get_or_create_array(expected_elem, 0);
+                }
                 break;
             }
             if (elem_t == 0) {

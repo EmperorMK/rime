@@ -646,6 +646,107 @@ private:
         cur_bb_ = join;
     }
 
+    MirOperand lower_const_value(NodeId id, TypeId t) {
+        if (id == kInvalidId) return make_unit_const();
+        const auto& n = ast_.nodes[id];
+        switch (n.kind) {
+            case NodeKind::IntLit: {
+                MirConst c;
+                c.kind = MirConstKind::Int;
+                c.type_id = t;
+                c.text = strip_underscores(src_.slice(n.span));
+                try { c.int_val = std::stoll(c.text, nullptr, 0); } catch (...) { c.int_val = 0; }
+                return MirOperand::cval(std::move(c));
+            }
+            case NodeKind::FloatLit: {
+                MirConst c;
+                c.kind = MirConstKind::Float;
+                c.type_id = t;
+                c.text = strip_underscores(src_.slice(n.span));
+                try { c.float_val = std::stod(c.text); } catch (...) { c.float_val = 0.0; }
+                return MirOperand::cval(std::move(c));
+            }
+            case NodeKind::StringLit: {
+                MirConst c;
+                const bool as_cstr = (t == sem_.cstr_type());
+                c.kind = as_cstr ? MirConstKind::CStr : MirConstKind::Str;
+                c.type_id = as_cstr ? sem_.cstr_type() : sem_.str_type();
+                c.text = std::string(src_.slice(n.span));
+                return MirOperand::cval(std::move(c));
+            }
+            case NodeKind::CharLit: {
+                MirConst c;
+                c.kind = MirConstKind::Char;
+                c.type_id = sem_.char_type();
+                c.text = std::string(src_.slice(n.span));
+                c.int_val = decode_char_literal(c.text);
+                return MirOperand::cval(std::move(c));
+            }
+            case NodeKind::BoolLit: {
+                MirConst c;
+                c.kind = MirConstKind::Bool;
+                c.type_id = sem_.bool_type();
+                c.bool_val = n.bool_val;
+                return MirOperand::cval(std::move(c));
+            }
+            case NodeKind::UnitLit:
+                return make_unit_const();
+            case NodeKind::ArrayLit: {
+                if (!sem_.is_array(t)) return make_unit_const();
+                TypeId elem_t = sem_.types[t].elem_type;
+                MirRvalue rv;
+                rv.kind = MirRvalueKind::StructLit;
+                rv.type_id = t;
+                for (uint32_t i = 0; i < n.list_len && i < sem_.types[t].array_len; ++i) {
+                    rv.fields.push_back({std::to_string(i), lower_const_value(ast_.node_ids[n.list_start + i], elem_t)});
+                }
+                return assign_to_temp(std::move(rv), t);
+            }
+            default:
+                return lower_expr(id);
+        }
+    }
+
+    LocalId lower_array_to_vec(NodeId base_node, TypeId elem_t) {
+        const TypeId arr_t = node_type(base_node);
+        if (!sem_.is_array(arr_t)) return kInvalidMirId;
+        TypeId vec_t = 0;
+        for (TypeId i = 0; i < sem_.types.size(); ++i) {
+            if (sem_.types[i].kind == TypeKind::Vec && sem_.types[i].elem_type == elem_t) {
+                vec_t = i;
+                break;
+            }
+        }
+        if (vec_t == 0) return kInvalidMirId;
+        MirPlace base = lower_place(base_node);
+        const uint32_t len = sem_.types[arr_t].array_len;
+        LocalId vtmp = new_temp(vec_t);
+        MirRvalue nv;
+        nv.kind = MirRvalueKind::VecNew;
+        nv.elem_type = elem_t;
+        nv.a = make_int_const(sem_.i64_type(), static_cast<int64_t>(len));
+        nv.type_id = vec_t;
+        MirStmt nst;
+        nst.kind = MirStmtKind::Assign;
+        nst.lhs = {vtmp, {}};
+        nst.rhs = std::move(nv);
+        emit_stmt(std::move(nst));
+        int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+        active_cleanups_.push_back({CleanupKind::Vec, vtmp, ldepth, block_depth_});
+        handle_origin_[vtmp] = vtmp;
+        for (uint32_t k = 0; k < len; ++k) {
+            MirPlace p = base;
+            p.proj.push_back({MirProjection::Kind::Field, std::to_string(k), elem_t, arr_t});
+            MirStmt push;
+            push.kind = MirStmtKind::VecPush;
+            push.rhs.elem_type = elem_t;
+            push.rhs.a = read_place({vtmp, {}}, vec_t);
+            push.rhs.b = read_place(std::move(p), elem_t);
+            emit_stmt(std::move(push));
+        }
+        return vtmp;
+    }
+
     MirOperand lower_expr(NodeId id) {
         if (id == kInvalidId || is_terminated(cur_bb_)) return make_unit_const();
         const auto& n = ast_.nodes[id];
@@ -735,6 +836,9 @@ private:
                 uint32_t const_id = sem_.find_const_in_module(name, fn_module_idx());
                 if (const_id != kInvalidId) {
                     const auto& ci = sem_.consts[const_id];
+                    if (sem_.is_array(ci.type_id) && ci.init_node != kInvalidId) {
+                        return lower_const_value(ci.init_node, ci.type_id);
+                    }
                     MirConst c;
                     c.type_id = ci.type_id;
                     if (ci.is_bool) {
@@ -1352,6 +1456,29 @@ private:
 
         if (rc.kind == CallKind::ArrayIndex) {
             return lower_array_index_read(n.a, n.b, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::ArrayAsSlice || rc.kind == CallKind::ArraySlice) {
+            const auto& fa = ast_.nodes[n.a];
+            MirOperand start, finish;
+            if (rc.kind == CallKind::ArraySlice) {
+                start = lower_expr(ast_.node_ids[n.list_start]);
+                finish = lower_expr(ast_.node_ids[n.list_start + 1]);
+            }
+            LocalId vtmp = lower_array_to_vec(fa.a, rc.target_id);
+            if (vtmp == kInvalidMirId) return make_unit_const();
+            TypeId vec_t = fn_.locals[vtmp].type_id;
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::ArrayAsSlice) ? MirRvalueKind::VecAsSlice
+                                                          : MirRvalueKind::VecSlice;
+            rv.elem_type = rc.target_id;
+            rv.a = read_place({vtmp, {}}, vec_t);
+            if (rc.kind == CallKind::ArraySlice) {
+                rv.b = std::move(start);
+                rv.c = std::move(finish);
+            }
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
         }
 
         if (rc.kind == CallKind::ArgsLen) {

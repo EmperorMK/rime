@@ -1,4 +1,6 @@
 const LIMIT: i32 = 10
+const NUMS: [i64; 3] = [7, 8, 9]
+const EMPTY: [i64; 0] = []
 
 struct PairArr {
     xs: [i64; 2]
@@ -55,5 +57,17 @@ pub fn main() -> i32 {
     println(arr.len())
     let pa = PairArr { xs: [4, 5] }
     println(pa.xs[1])
+    let empty: [i64; 0] = []
+    println(empty.len())
+    println(EMPTY.len())
+    println(NUMS[0] + NUMS[2])
+    let sl = arr.slice(1, 3)
+    println(sl.len())
+    match sl.get(0) {
+        Some(v) => println(v)
+        None => println(-1)
+    }
+    let all = arr.as_slice()
+    println(all.len())
     return 0
 }

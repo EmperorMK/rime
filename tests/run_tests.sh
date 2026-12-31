@@ -61,7 +61,7 @@ run_negative() {
 
 echo "=== Integration tests (build/rime) ==="
 run_integration "hello"             tests/integration/hello.rime             "hello from rime"               "$RIME"
-run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5'                   "$RIME"
+run_integration "arith_control"     tests/integration/arith_control.rime     $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5\n0\n0\n16\n2\n20\n3'                   "$RIME"
 TMP_ARR="$(mktemp -d /tmp/rime_arr_XXXXXX)"
 cat > "$TMP_ARR/oob.rime" <<'EOF'
 pub fn main() -> i32 {
@@ -279,7 +279,7 @@ fi
 
 echo "=== Integration tests (build/rime-san ASan+UBSan) ==="
 run_integration "hello"              tests/integration/hello.rime              "hello from rime"               "$RIME_SAN"
-run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5'                   "$RIME_SAN"
+run_integration "arith_control"      tests/integration/arith_control.rime      $'55\n120\n4\n1.5\n1.5\n-1.5\n209\n3\n5\n0\n0\n16\n2\n20\n3'                   "$RIME_SAN"
 run_integration "structs_enums"      tests/integration/structs_enums.rime      $'10\n3\n1'                     "$RIME_SAN"
 run_integration "adts_match"         tests/integration/adts_match.rime         $'0\n25\n12\nsmall\nmedium\nlarge' "$RIME_SAN"
 run_integration "option_result_try"  tests/integration/option_result_try.rime  $'5\n-1\n6\n-9'                 "$RIME_SAN"

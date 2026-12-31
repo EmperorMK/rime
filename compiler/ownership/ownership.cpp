@@ -1315,6 +1315,13 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::ArrayAsSlice || rc.kind == CallKind::ArraySlice) {
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
         if (rc.kind == CallKind::ArrayIndex) {
             analyze_expr(n.a, false);
             analyze_expr(n.b, false);

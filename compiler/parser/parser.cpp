@@ -227,10 +227,6 @@ TypeRefId Parser::parse_type_ref() {
                 return kInvalidId;
             }
         }
-        if (len == 0) {
-            diags_.error("E0101", "array length must be greater than zero", len_tok.span);
-            return kInvalidId;
-        }
         Token r = peek();
         expect(TokenKind::RBracket, "']'");
         TypeRef tr;
