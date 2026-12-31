@@ -425,7 +425,7 @@ if [ "$AARCH64_UNKNOWN_RC" -ne 0 ] \
 else
     fail "cli --arch validation diagnostics got rc=$AARCH64_UNKNOWN_RC [$AARCH64_UNKNOWN_OUT] / rc=$AARCH64_NEEDS_NATIVE_RC [$AARCH64_NEEDS_NATIVE_OUT]"
 fi
-if ! "$RIME" --emit-asm tests/aarch64/unsupported_excess_args.rime --arch aarch64 \
+if ! "$RIME" --emit-asm tests/aarch64/str_ordering_decline.rime --arch aarch64 \
        >/dev/null 2>"$TMP_P7/a64_decline.err" \
    && [[ "$(cat "$TMP_P7/a64_decline.err")" == *"aarch64 native backend:"* ]]; then
     pass "cli --emit-asm --arch aarch64 decline diagnostic"

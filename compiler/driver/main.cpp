@@ -90,13 +90,13 @@ std::string executable_path(std::string path) {
     return path;
 }
 
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
 constexpr bool kNativeX86_64Supported = true;
 #else
 constexpr bool kNativeX86_64Supported = false;
 #endif
 
-#if defined(__linux__) && defined(__aarch64__)
+#if (defined(__linux__) || defined(__APPLE__)) && (defined(__aarch64__) || defined(__arm64__))
 constexpr bool kNativeAArch64Supported = true;
 #else
 constexpr bool kNativeAArch64Supported = false;
@@ -106,6 +106,12 @@ constexpr bool kNativeAArch64Supported = false;
 constexpr bool kHostLinux = true;
 #else
 constexpr bool kHostLinux = false;
+#endif
+
+#ifdef __APPLE__
+constexpr bool kHostApple = true;
+#else
+constexpr bool kHostApple = false;
 #endif
 
 // One content-addressed binary cache shared across all projects.
@@ -243,9 +249,9 @@ void print_usage() {
     std::cerr << "rime " << kRimeVersion << " (modules + C ABI interop + tooling + MIR + ISO C99 backend)\n"
               << "Usage:\n"
               << "  rime init  [dir]\n"
-              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64]\n"
+              << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
               << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
-              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--link <lib>]\n"
+              << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows] [--link <lib>]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
@@ -259,7 +265,7 @@ void print_usage() {
               << "  rime --mir-raw <file.rime>\n"
               << "  rime --mir     <file.rime> [--dev|--release]\n"
               << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared]\n"
-              << "  rime --emit-asm <file.rime> [--dev|--release] [--arch x86_64|aarch64]\n"
+              << "  rime --emit-asm <file.rime> [--dev|--release] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
               << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
               << "  rime explain <CODE>                    diagnostic code reference\n";
@@ -274,6 +280,14 @@ void print_version() {
               << "\n";
 }
 
+const char* default_c_compiler() {
+#if defined(__APPLE__)
+    return "clang";
+#else
+    return "gcc";
+#endif
+}
+
 bool tool_available(const std::string& tool) {
     std::string cmd = shell_quote(tool) + " --version >/dev/null 2>&1";
     return std::system(cmd.c_str()) == 0;
@@ -281,14 +295,16 @@ bool tool_available(const std::string& tool) {
 
 int run_doctor() {
     const char* env_cc = std::getenv("CC");
-    std::string cc = (env_cc && *env_cc) ? env_cc : "gcc";
+    std::string cc = (env_cc && *env_cc) ? env_cc : default_c_compiler();
     bool cc_ok = tool_available(cc);
     std::cout << "rime " << kRimeVersion << "\n";
     std::cout << "native backend: "
               << (kNativeX86_64Supported
-                      ? "available (linux-x86-64, default in Debug)"
+                      ? (kHostApple ? "available (macos-x86-64, default in Debug)"
+                                     : "available (linux-x86-64, default in Debug)")
                       : (kNativeAArch64Supported
-                             ? "available (linux-aarch64, default in Debug)"
+                             ? (kHostApple ? "available (macos-aarch64, default in Debug)"
+                                            : "available (linux-aarch64, default in Debug)")
                              : "unavailable (portable C99 default)"))
               << "\n";
     std::cout << "c compiler: " << cc << " (" << (cc_ok ? "ok" : "missing") << ")\n";
@@ -430,10 +446,11 @@ int main(int argc, char** argv) {
     bool native_explicit = false;
     bool no_native = false;
     std::string native_arch;
+    std::string native_os;
     bool library_static = false;
     bool library_shared = false;
     const char* env_cc = std::getenv("CC");
-    std::string cc = (env_cc && *env_cc) ? env_cc : "gcc";
+    std::string cc = (env_cc && *env_cc) ? env_cc : default_c_compiler();
     bool cc_explicit = (env_cc && *env_cc);
     std::vector<std::string> link_libs;
 
@@ -478,6 +495,8 @@ int main(int argc, char** argv) {
             native_explicit = true;
         } else if (a == "--arch" && i + 1 < argc) {
             native_arch = argv[++i];
+        } else if ((a == "--os" || a == "--target-os") && i + 1 < argc) {
+            native_os = argv[++i];
         } else if (a == "--no-native") {
             no_native = true;
         } else if (a == "--lib") {
@@ -510,6 +529,13 @@ int main(int argc, char** argv) {
         if (run_rc == -1) return 1;
         return WIFEXITED(run_rc) ? WEXITSTATUS(run_rc) : 1;
     };
+    rime::NativeTargetOS host_os = rime::host_native_target_os();
+    rime::NativeTargetOS target_os = host_os;
+    if (!native_os.empty() && !rime::parse_native_target_os(native_os, target_os)) {
+        std::cerr << "error: unknown --os '" << native_os
+                  << "' (supported: linux, macos, windows)\n";
+        return 1;
+    }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";
         return 1;
@@ -532,11 +558,16 @@ int main(int argc, char** argv) {
     }
     if (native_explicit && native_arch.empty() &&
         !kNativeX86_64Supported && !kNativeAArch64Supported) {
-        std::cerr << "error: --native is only supported on Linux x86-64 and Linux aarch64; use the portable C99 backend\n";
+        std::cerr << "error: --native is only supported on Linux x86-64/aarch64 and macOS x86-64/aarch64; use the portable C99 backend\n";
         return 1;
     }
-    if (native_explicit && !native_arch.empty() && !kHostLinux) {
-        std::cerr << "error: --native cross-architecture assembly output requires a Linux host; use the portable C99 backend\n";
+    if (native_explicit && !native_arch.empty() && !kHostLinux && !kHostApple) {
+        std::cerr << "error: --native cross-architecture assembly output requires a Linux or macOS host; use the portable C99 backend\n";
+        return 1;
+    }
+    if (target_os == rime::NativeTargetOS::Windows &&
+        (native_backend || native_explicit || cmd == "--emit-asm")) {
+        std::cerr << "error: native Windows targets are not supported yet; use the portable C99 backend\n";
         return 1;
     }
     bool use_aarch64_native = false;
@@ -580,10 +611,9 @@ int main(int argc, char** argv) {
         out_path = executable_path(out_path);
     }
 
-    // Debug builds on Linux x86-64 and Linux aarch64 use the host native
-    // backend by default; it falls back to C99 automatically for constructs it
-    // does not support yet. Other hosts use the portable C99 backend by
-    // default because the native backends emit Linux ELF assembly. An explicit
+    // Debug builds on Linux and macOS use the host native backend by default;
+    // it falls back to C99 automatically for constructs it does not support
+    // yet. Other hosts use the portable C99 backend by default. An explicit
     // --cc/CC selects the portable C99 path, --legacy-c99 forces C99, and
     // release builds keep C99 unless --native.
     if ((kNativeX86_64Supported || kNativeAArch64Supported) &&
@@ -595,6 +625,11 @@ int main(int argc, char** argv) {
     if (native_backend && native_arch.empty() &&
         !kNativeX86_64Supported && kNativeAArch64Supported) {
         use_aarch64_native = true;
+    }
+    if (target_os != host_os && cmd != "--emit-asm" &&
+        (native_backend || native_explicit)) {
+        std::cerr << "error: cross-OS native builds require --emit-asm; use the portable C99 backend\n";
+        return 1;
     }
 
     std::string text;
@@ -809,18 +844,18 @@ int main(int argc, char** argv) {
     if (emit_asm) {
         if (use_aarch64_native) {
             rime::AArch64Backend backend;
-            cg = backend.emit_mir(mir, sem, profile);
+            cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         } else {
             rime::X86_64Backend backend;
-            cg = backend.emit_mir(mir, sem, profile);
+            cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         }
     } else if (native_backend) {
         if (use_aarch64_native) {
             rime::AArch64Backend backend;
-            cg = backend.emit_mir(mir, sem, profile);
+            cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         } else {
             rime::X86_64Backend backend;
-            cg = backend.emit_mir(mir, sem, profile);
+            cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         }
         if (!cg.ok) {
             // Automatic fallback: the native backend covers a subset of the
@@ -894,7 +929,25 @@ int main(int argc, char** argv) {
     std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
     std::string link_flags;
     for (const auto& lib : link_libs) link_flags += " -l" + shell_quote(lib);
-    if (mir.uses_tls) link_flags += " -lssl -lcrypto";
+    if (mir.uses_tls) {
+        if (target_os == rime::NativeTargetOS::MacOS) {
+            const char* openssl_dirs[] = {
+                "/opt/homebrew/opt/openssl@3/lib",
+                "/usr/local/opt/openssl@3/lib",
+                "/opt/homebrew/lib",
+                "/usr/local/lib",
+            };
+            for (const char* d : openssl_dirs) {
+                std::error_code ec;
+                if (fs::exists(fs::path(d) / "libssl.dylib", ec) ||
+                    fs::exists(fs::path(d) / "libssl.a", ec)) {
+                    link_flags += " -L" + shell_quote(d);
+                    break;
+                }
+            }
+        }
+        link_flags += " -lssl -lcrypto";
+    }
 
     int rc = 0;
     if (library_static) {

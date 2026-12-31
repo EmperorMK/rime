@@ -12,6 +12,10 @@ public:
     const char* name() const override { return "aarch64"; }
     CodegenOutput emit_mir(const MirProgram& mir, const SemanticInfo& sem,
                              OptProfile profile) override;
+    CodegenOutput emit_mir_for_target(const MirProgram& mir,
+                                      const SemanticInfo& sem,
+                                      OptProfile profile,
+                                      NativeTargetOS target_os) override;
 };
 
 } // namespace rime

@@ -12,7 +12,14 @@ namespace rime {
 
 CodegenOutput AArch64Backend::emit_mir(const MirProgram& mir,
                                         const SemanticInfo& sem,
-                                        OptProfile) {
+                                        OptProfile profile) {
+    return emit_mir_for_target(mir, sem, profile, NativeTargetOS::Linux);
+}
+
+CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
+                                                  const SemanticInfo& sem,
+                                                  OptProfile,
+                                                  NativeTargetOS target_os) {
     CodegenOutput out;
     std::ostringstream text;
     std::ostringstream rodata;
@@ -182,10 +189,10 @@ CodegenOutput AArch64Backend::emit_mir(const MirProgram& mir,
     text << ".Lfalse: .string \"false\"\n";
     text << rodata.str();
 
-    emit_aarch64_runtime(text, mir.uses_tls);
+    emit_aarch64_runtime(text, mir.uses_tls, target_os);
 
     out.ok = true;
-    out.source = text.str();
+    out.source = rewrite_assembly_for_target(text.str(), true, target_os);
     return out;
 }
 

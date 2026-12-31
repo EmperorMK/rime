@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compiler/backend/backend.hpp"
+#include "compiler/backend/native_target.hpp"
 #include "compiler/mir/mir.hpp"
 
 namespace rime {
@@ -15,6 +16,13 @@ public:
     virtual CodegenOutput emit_mir(const MirProgram& mir,
                                    const SemanticInfo& sem,
                                    OptProfile profile) = 0;
+    virtual CodegenOutput emit_mir_for_target(const MirProgram& mir,
+                                              const SemanticInfo& sem,
+                                              OptProfile profile,
+                                              NativeTargetOS target_os) {
+        (void)target_os;
+        return emit_mir(mir, sem, profile);
+    }
 };
 
 } // namespace rime

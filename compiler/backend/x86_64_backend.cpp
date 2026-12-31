@@ -8602,7 +8602,14 @@ bool optimize_self_tail_recursion(MirProgram& prog, const SemanticInfo& sem) {
 } // namespace
 
 CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo& sem,
-                                      OptProfile) {
+                                       OptProfile profile) {
+    return emit_mir_for_target(mir, sem, profile, NativeTargetOS::Linux);
+}
+
+CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
+                                                 const SemanticInfo& sem,
+                                                 OptProfile,
+                                                 NativeTargetOS target_os) {
     CodegenOutput out;
     std::ostringstream text;
     std::ostringstream rodata;
@@ -11245,7 +11252,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
         text << "    leaq (%r12,%r14), %rsi\n";
         text << "    movq %r13, %rdx\n";
         text << "    subq %r14, %rdx\n";
-        text << "    movl $0x4000, %ecx\n";
+        text << "    movl $" << (target_os == NativeTargetOS::MacOS ? 0 : 0x4000) << ", %ecx\n";
         text << "    call send@PLT\n";
         text << "    testq %rax, %rax\n";
         text << "    jle .Lrime_tcp_send_fail\n";
@@ -11824,7 +11831,7 @@ CodegenOutput X86_64Backend::emit_mir(const MirProgram& mir, const SemanticInfo&
     text << "    .section .note.GNU-stack,\"\",@progbits\n";
 
     out.ok = true;
-    out.source = peephole_text(text.str());
+    out.source = rewrite_assembly_for_target(peephole_text(text.str()), false, target_os);
     return out;
 }
 

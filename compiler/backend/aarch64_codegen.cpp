@@ -1504,7 +1504,30 @@ bool FnEmitter::emit_call(const MirTerminator& t) {
         return true;
     }
 
-    // extern "C" call: stage arguments, then load AAPCS64 register arguments.
+    // extern "C" call: stage arguments, then load AAPCS64 register
+    // arguments and place any overflow arguments on the stack.
+    auto classify_hfa = [&](TypeId tid, TypeKind& ft, std::vector<int>& offsets) -> bool {
+        if (tid >= sem_.types.size()) return false;
+        const TypeInfo& ti = sem_.types[tid];
+        if (ti.kind != TypeKind::Struct) return false;
+        if (ti.decl_id >= sem_.structs.size()) return false;
+        const StructInfo& st = sem_.structs[ti.decl_id];
+        if (st.fields.empty() || st.fields.size() > 4) return false;
+        TypeKind fk = kind_of(st.fields[0].type_id);
+        if (fk != TypeKind::F32 && fk != TypeKind::F64) return false;
+        offsets.clear();
+        for (const StructInfo::Field& f : st.fields) {
+            if (kind_of(f.type_id) != fk) return false;
+            offsets.push_back(static_cast<int>(layouts_.field_offset(tid, f.name)));
+        }
+        ft = fk;
+        return true;
+    };
+    int arg_total = 0;
+    for (TypeId pt : sig.param_types) arg_total += param_slot_size(pt, layouts_, sem_);
+    if (arg_total < 8) arg_total = 8;
+    emit_addr_dist("x9", arg_base_);
+    zero_bytes("x9", 0, arg_total);
     for (size_t k = 0; k < t.args.size(); ++k) {
         const MirOperand& arg = t.args[k];
         const int off = k < poffs.size() ? poffs[k] : 0;
@@ -1517,53 +1540,162 @@ bool FnEmitter::emit_call(const MirTerminator& t) {
         if (!assign_operand_to_argblock(arg.type_id, off, arg))
             return false;
     }
+    struct StackArg {
+        int slot_size;
+        int copy_size;
+        int src_off;
+        bool pass_addr;
+    };
+    std::vector<StackArg> stack_args;
     int iregs = 0;
     int fregs = 0;
     for (size_t k = 0; k < t.args.size(); ++k) {
-        const TypeId at = t.args[k].type_id;
+        const MirOperand& arg = t.args[k];
+        const TypeId at = arg.type_id;
         const TypeKind ak = kind_of(at);
+        const bool is_addr_of = arg.kind == MirOperandKind::AddrOf;
         const int off = k < poffs.size() ? poffs[k] : 0;
-        emit_addr_dist("x9", arg_base_ - off);
-        if (is_float_kind(ak)) {
-            if (fregs >= 8)
-                return fail("aarch64 native backend: more than 8 float argument registers are not supported yet");
-            text_ << "    ldr " << (ak == TypeKind::F32 ? "s" : "d")
-                  << fregs << ", [x9]\n";
-            ++fregs;
-        } else if (is_aggregate_kind(ak)) {
-            int size = static_cast<int>(layouts_.of(at).size);
-            int n = std::max(1, (size + 7) / 8);
-            if (size > 16)
-                return fail("aarch64 native backend: external aggregate arguments larger than 16 bytes are not supported yet");
-            if (iregs + n > 8)
-                return fail("aarch64 native backend: more than 8 argument registers are not supported yet");
-            for (int i = 0; i < n; ++i) {
-                text_ << "    ldr x" << (iregs + i) << ", [x9";
-                if (i != 0) text_ << ", #" << (i * 8);
-                text_ << "]\n";
+        const int asize = is_addr_of ? 8 : std::max(1, static_cast<int>(layouts_.of(at).size));
+        if (!is_addr_of && is_float_kind(ak)) {
+            if (fregs < 8) {
+                emit_addr_dist("x9", arg_base_ - off);
+                text_ << "    ldr " << (ak == TypeKind::F32 ? "s" : "d")
+                      << fregs << ", [x9]\n";
+                ++fregs;
+            } else {
+                stack_args.push_back({8, asize, off, false});
             }
-            iregs += n;
-        } else {
-            if (iregs >= 8)
-                return fail("aarch64 native backend: more than 8 argument registers are not supported yet");
+            continue;
+        }
+        if (!is_addr_of && ak == TypeKind::Str) {
+            // External `str` parameters cross the C ABI as a `const char*`.
+            if (iregs < 8) {
+                emit_addr_dist("x9", arg_base_ - off);
+                text_ << "    ldr x" << iregs << ", [x9]\n";
+                ++iregs;
+            } else {
+                stack_args.push_back({8, 8, off, false});
+            }
+            continue;
+        }
+        if (!is_addr_of && is_aggregate_kind(ak)) {
+            TypeKind hfa_kind = TypeKind::Error;
+            std::vector<int> hfa_offs;
+            if (classify_hfa(at, hfa_kind, hfa_offs)) {
+                const int count = static_cast<int>(hfa_offs.size());
+                if (fregs + count <= 8) {
+                    emit_addr_dist("x9", arg_base_ - off);
+                    for (int i = 0; i < count; ++i) {
+                        text_ << "    ldr " << (hfa_kind == TypeKind::F32 ? "s" : "d")
+                              << (fregs + i) << ", [x9, #" << hfa_offs[i] << "]\n";
+                    }
+                    fregs += count;
+                } else {
+                    const int slot = std::max(8, align_up(asize, 8));
+                    stack_args.push_back({slot, asize, off, false});
+                    fregs = 8;
+                }
+                continue;
+            }
+            if (asize > 16) {
+                // AAPCS64 passes large composites by reference to a caller copy.
+                if (iregs < 8) {
+                    emit_addr_dist("x" + std::to_string(iregs), arg_base_ - off);
+                    ++iregs;
+                } else {
+                    stack_args.push_back({8, 0, off, true});
+                }
+                continue;
+            }
+            const int n = std::max(1, (asize + 7) / 8);
+            if (iregs + n <= 8) {
+                emit_addr_dist("x9", arg_base_ - off);
+                for (int i = 0; i < n; ++i) {
+                    text_ << "    ldr x" << (iregs + i) << ", [x9";
+                    if (i != 0) text_ << ", #" << (i * 8);
+                    text_ << "]\n";
+                }
+                iregs += n;
+            } else {
+                stack_args.push_back({n * 8, asize, off, false});
+                iregs = 8;
+            }
+            continue;
+        }
+        if (iregs < 8) {
+            emit_addr_dist("x9", arg_base_ - off);
             text_ << "    ldr x" << iregs << ", [x9]\n";
             ++iregs;
+        } else {
+            stack_args.push_back({8, asize, off, false});
         }
     }
+    int stack_alloc = 0;
+    if (!stack_args.empty()) {
+        int raw = 0;
+        for (const StackArg& it : stack_args) raw += it.slot_size;
+        const int pad = (16 - (raw % 16)) % 16;
+        stack_alloc = raw + pad;
+        if (stack_alloc <= 4095) {
+            text_ << "    sub sp, sp, #" << stack_alloc << "\n";
+        } else {
+            emit_mov_imm("x9", static_cast<uint64_t>(stack_alloc));
+            text_ << "    sub sp, sp, x9\n";
+        }
+        int cursor = 0;
+        for (const StackArg& it : stack_args) {
+            text_ << "    mov x10, sp\n";
+            if (cursor != 0) emit_add_imm("x10", cursor);
+            zero_bytes("x10", 0, it.slot_size);
+            if (it.pass_addr) {
+                emit_addr_dist("x11", arg_base_ - it.src_off);
+                text_ << "    str x11, [x10]\n";
+            } else if (it.copy_size > 0) {
+                emit_addr_dist("x9", arg_base_ - it.src_off);
+                copy_bytes("x9", 0, "x10", 0, it.copy_size);
+            }
+            cursor += it.slot_size;
+        }
+    }
+    TypeId dest_tid = 0;
+    if (t.has_call_dest && !place_type(t.call_dest, dest_tid)) return false;
+    TypeKind hfa_ret_kind = TypeKind::Error;
+    std::vector<int> hfa_ret_offs;
+    const bool hfa_ret = t.has_call_dest && is_aggregate_kind(kind_of(dest_tid)) &&
+        classify_hfa(dest_tid, hfa_ret_kind, hfa_ret_offs);
+    const bool large_sret = t.has_call_dest && is_aggregate_kind(kind_of(dest_tid)) &&
+        !hfa_ret && static_cast<int>(layouts_.of(dest_tid).size) > 16;
+    if (large_sret) {
+        if (!emit_place_addr(t.call_dest, "x8")) return false;
+    }
     text_ << "    bl " << sig.c_name << "\n";
+    if (stack_alloc > 0) {
+        if (stack_alloc <= 4095) {
+            text_ << "    add sp, sp, #" << stack_alloc << "\n";
+        } else {
+            emit_mov_imm("x9", static_cast<uint64_t>(stack_alloc));
+            text_ << "    add sp, sp, x9\n";
+        }
+    }
     if (t.has_call_dest) {
-        TypeId dt = 0;
-        if (!place_type(t.call_dest, dt)) return false;
-        TypeKind dk = kind_of(dt);
+        TypeKind dk = kind_of(dest_tid);
         if (is_aggregate_kind(dk)) {
-            int size = static_cast<int>(layouts_.of(dt).size);
-            if (size > 16)
-                return fail("aarch64 native backend: external aggregate returns larger than 16 bytes are not supported yet");
+            if (hfa_ret) {
+                if (!emit_place_addr(t.call_dest, "x11")) return false;
+                for (size_t i = 0; i < hfa_ret_offs.size(); ++i) {
+                    text_ << "    str " << (hfa_ret_kind == TypeKind::F32 ? "s" : "d")
+                          << i << ", [x11, #" << hfa_ret_offs[i] << "]\n";
+                }
+            } else if (!large_sret) {
+                const int size = static_cast<int>(layouts_.of(dest_tid).size);
+                if (!emit_place_addr(t.call_dest, "x11")) return false;
+                text_ << "    str x0, [x11]\n";
+                if (size > 8) text_ << "    str x1, [x11, #8]\n";
+            }
+        } else if (dk == TypeKind::Str) {
             if (!emit_place_addr(t.call_dest, "x11")) return false;
             text_ << "    str x0, [x11]\n";
-            if (size > 8) text_ << "    str x1, [x11, #8]\n";
-        } else if (dk == TypeKind::Str) {
-            return fail("aarch64 native backend: extern str returns are not supported");
+            text_ << "    str x1, [x11, #8]\n";
         } else {
             if (is_integer_kind(dk)) canonicalize("x0", dk);
             if (!store_place_value(t.call_dest)) return false;

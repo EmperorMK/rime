@@ -26,6 +26,8 @@ jobs:
         run: bash tests/native_sweep.sh
       - name: Portable C99 platform proof
         run: bash tests/c99_platform.sh ./build/rime
+      - name: Cross-target Mach-O assembly checks
+        run: bash tests/macho_cross.sh ./build/rime
 
   c99-platforms:
     name: C99 (${{ matrix.name }})
@@ -83,6 +85,24 @@ jobs:
         run: make -j2
       - name: Native AArch64 backend checks
         run: bash tests/aarch64_native.sh ./build/rime
+
+  native-macos:
+    name: Native macOS (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64
+            os: macos-latest
+          - name: x86_64
+            os: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build compiler
+        run: make -j2
+      - name: Native macOS backend checks
+        run: bash tests/macos_native.sh ./build/rime
 
   release-build:
     if: startsWith(github.ref, 'refs/tags/')

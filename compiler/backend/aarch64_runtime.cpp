@@ -2,7 +2,8 @@
 
 namespace rime {
 
-void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls) {
+void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
+                           NativeTargetOS target_os) {
     text << "    .section .bss\n";
     text << "    .p2align 3\n";
     text << ".Lrime_args:\n";
@@ -1943,7 +1944,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls) {
     text << "    mov x0, x19\n";
     text << "    add x1, x20, x22\n";
     text << "    sub x2, x21, x22\n";
-    text << "    mov x3, #16384\n";
+    text << "    mov x3, #" << (target_os == NativeTargetOS::MacOS ? 0 : 16384) << "\n";
     text << "    bl send\n";
     text << "    cmp x0, #0\n";
     text << "    b.le .Lrime_tcp_send_err\n";

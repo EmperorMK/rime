@@ -125,7 +125,7 @@ start_tls_server() {
 }
 
 # Graceful decline must still produce an AArch64-specific diagnostic.
-if ! "$RIME" --emit-asm tests/aarch64/unsupported_excess_args.rime --arch aarch64 \
+if ! "$RIME" --emit-asm tests/aarch64/str_ordering_decline.rime --arch aarch64 \
        >/dev/null 2>"$TMP/decline.err" \
    && grep -q "aarch64 native backend:" "$TMP/decline.err"; then
     pass "unsupported construct declines with an AArch64 diagnostic"
@@ -151,6 +151,35 @@ for t in "${CASES[@]}"; do
 done
 if [ "$CODEGEN_FAIL" -eq 0 ]; then
     pass "all ${#CASES[@]} runnable integration programs emit AArch64 assembly"
+fi
+
+# External call stack arguments (more than eight GP registers).
+if [ "$MODE" = "host" ]; then
+    set +e
+    MANY_OUT="$(timeout 30 "$RIME" run tests/aarch64/excess_args.rime --native 2>"$TMP/many.err")"
+    MANY_RC=$?
+    set -e
+else
+    set +e
+    "$RIME" build tests/aarch64/excess_args.rime --native --arch aarch64 \
+        --cc aarch64-linux-gnu-gcc -o "$TMP/excess_args" 2>"$TMP/many.err"
+    MANY_BUILD_RC=$?
+    set -e
+    if [ "$MANY_BUILD_RC" -eq 0 ]; then
+        set +e
+        MANY_OUT="$(timeout 30 qemu-aarch64 -L /usr/aarch64-linux-gnu \
+            "$TMP/excess_args" 2>>"$TMP/many.err")"
+        MANY_RC=$?
+        set -e
+    else
+        MANY_OUT=""
+        MANY_RC=1
+    fi
+fi
+if [ "$MANY_RC" -eq 0 ] && [ "$MANY_OUT" = "stack-args:1" ]; then
+    pass "extern C stack arguments on AArch64"
+else
+    fail "extern C stack arguments on AArch64 (rc=$MANY_RC, got [$MANY_OUT], stderr [$(cat "$TMP/many.err")])"
 fi
 
 run_expected() {

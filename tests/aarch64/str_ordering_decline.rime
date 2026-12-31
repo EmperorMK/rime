@@ -1,0 +1,6 @@
+// Valid Rime that the native backends intentionally decline for now.
+pub fn main() -> i32 {
+    let a: str = "a"
+    println(a < "b")
+    return 0
+}
