@@ -133,10 +133,12 @@ Nothing here is claimed as implemented elsewhere.
   cert_path, key_path)` returns a `TlsListener` handle with `.is_open()`,
   `.port()` (the bound port, useful with port 0), `.accept() -> TlsStream`,
   and `.close()`. Listener and stream handles are auto-closed at scope exit.
-  The listener owns the OpenSSL `SSL_CTX`, so it must outlive every accepted
-  `TlsStream`; each accepted stream owns only its `SSL*` and socket
-  descriptor. Implemented on the C99, native x86-64 and native AArch64
-  backends. There are no HTTPS server helpers in `std.http` yet.
+  The listener owns its OpenSSL `SSL_CTX` reference; accepted streams keep
+  their own OpenSSL context reference through `SSL_new`, so closing the
+  listener before an accepted stream is safe (covered by the TLS server test).
+  Each accepted stream owns its `SSL*` and socket descriptor. Implemented on
+  the C99, native x86-64 and native AArch64 backends. There are no HTTPS
+  server helpers in `std.http` yet.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI:** `extern "C"` supports scalar types, `str`
@@ -170,10 +172,12 @@ Nothing here is claimed as implemented elsewhere.
   implemented as an eager blocking MVP: `await f(args)` runs `f` as a scoped
   task and joins it immediately, and `await task` joins an existing `Task`.
   Lazy futures, suspension points, and stackless state machines are not
-  implemented. Blocking file, socket, TLS and stdin calls are not yet isolated
-  onto a blocking pool, and the six C99 receive helpers still use
-  process-global static buffers, so concurrent blocking I/O between scheduler
-  tasks is not safe yet.
+  implemented. In scheduler mode, C99 file/stdin reads/writes and TCP, UDP,
+  and TLS connect/listen/accept/send/receive operations are dispatched through
+  a four-worker blocking pool, and the C99 receive helpers use per-thread and
+  per-task buffers instead of process-global statics. Native x86-64/AArch64
+  receive helpers still use process-global buffers, so concurrent blocking I/O
+  with the default pthread runtime on native backends is not safe yet.
 - **No LLVM/Cranelift release backend:** codegen is provided by the direct
   native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.

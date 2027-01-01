@@ -1,0 +1,34 @@
+fn accept_one(l: TcpListener, ready: Channel<i32>) -> i32 {
+    ready.send(1)
+    let s = l.accept()
+    if s.is_open() {
+        s.close()
+    }
+    return 7
+}
+
+pub fn main() -> i32 {
+    let l = tcp_listen("127.0.0.1", 0)
+    let port = l.port()
+    let ready = channel<i32>(1)
+    var r = 0
+    var got = 0
+    scope sc {
+        let t = sc.spawn(accept_one(l, ready))
+        match ready.recv() {
+            Some(v) => {
+                r = v
+            },
+            None => {}
+        }
+        let c = tcp_connect("127.0.0.1", port)
+        if c.is_open() {
+            c.close()
+        }
+        got = t.join()
+    }
+    l.close()
+    println(r)
+    println(got)
+    return 0
+}

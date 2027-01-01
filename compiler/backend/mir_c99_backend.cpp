@@ -114,6 +114,9 @@ public:
         out_ << "#define RIME_UNUSED\n";
         out_ << "#endif\n";
         out_ << "typedef struct { const char* ptr; size_t len; } rime_str;\n";
+        out_ << "typedef struct { char* buf[7]; size_t cap[7]; } rime_io_buffers;\n";
+        out_ << "static __thread rime_io_buffers rime_tls_io;\n";
+        out_ << "static inline RIME_UNUSED void rime_blocking_run(void (*fn)(void*), void* arg);\n";
         out_ << "static inline RIME_UNUSED rime_str rime_str_lit(const char* s, size_t n) { rime_str r = {s, n}; return r; }\n";
         out_ << "static inline RIME_UNUSED bool rime_str_eq(rime_str a, rime_str b) {\n";
         out_ << "    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);\n";
@@ -226,9 +229,9 @@ public:
         out_ << "    rime_str r; r.ptr = a->argv[i]; r.len = strlen(r.ptr);\n";
         out_ << "    return r;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_stdin_read_line(rime_str* out) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "static inline RIME_UNUSED bool rime_stdin_read_line_raw(rime_str* out) {\n";
+        out_ << "#define buf rime_tls_io.buf[0]\n";
+        out_ << "#define cap rime_tls_io.cap[0]\n";
         out_ << "    size_t len = 0;\n";
         out_ << "    int c;\n";
         out_ << "    while ((c = fgetc(stdin)) != EOF && c != '\\n') {\n";
@@ -249,9 +252,11 @@ public:
         out_ << "    out->len = len;\n";
         out_ << "    return true;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_str rime_stdin_read_all(void) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_stdin_read_all_raw(void) {\n";
+        out_ << "#define buf rime_tls_io.buf[1]\n";
+        out_ << "#define cap rime_tls_io.cap[1]\n";
         out_ << "    size_t len = 0;\n";
         out_ << "    int c;\n";
         out_ << "    while ((c = fgetc(stdin)) != EOF) {\n";
@@ -269,8 +274,10 @@ public:
         out_ << "    rime_str r = {buf, len};\n";
         out_ << "    return r;\n";
         out_ << "}\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
         out_ << "typedef struct rime_file { FILE* fp; } rime_file;\n";
-        out_ << "static inline RIME_UNUSED rime_file* rime_file_open(rime_str path, rime_str mode) {\n";
+        out_ << "static inline RIME_UNUSED rime_file* rime_file_open_raw(rime_str path, rime_str mode) {\n";
         out_ << "    char* p = (char*)malloc(path.len + 1);\n";
         out_ << "    char* m = (char*)malloc(mode.len + 1);\n";
         out_ << "    if (!p || !m) { free(p); free(m); return NULL; }\n";
@@ -290,9 +297,9 @@ public:
         out_ << "static inline RIME_UNUSED bool rime_file_is_open(rime_file* f) {\n";
         out_ << "    return f != NULL && f->fp != NULL;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_file_read_line(rime_file* f, rime_str* out) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "static inline RIME_UNUSED bool rime_file_read_line_raw(rime_file* f, rime_str* out) {\n";
+        out_ << "#define buf rime_tls_io.buf[2]\n";
+        out_ << "#define cap rime_tls_io.cap[2]\n";
         out_ << "    if (!f || !f->fp) return false;\n";
         out_ << "    size_t len = 0;\n";
         out_ << "    int c;\n";
@@ -314,9 +321,11 @@ public:
         out_ << "    out->len = len;\n";
         out_ << "    return true;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_str rime_file_read_all(rime_file* f) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
+        out_ << "static inline RIME_UNUSED rime_str rime_file_read_all_raw(rime_file* f) {\n";
+        out_ << "#define buf rime_tls_io.buf[3]\n";
+        out_ << "#define cap rime_tls_io.cap[3]\n";
         out_ << "    size_t len = 0;\n";
         out_ << "    if (f && f->fp) {\n";
         out_ << "        for (;;) {\n";
@@ -338,7 +347,9 @@ public:
         out_ << "    rime_str r = {buf, len};\n";
         out_ << "    return r;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_file_write(rime_file* f, rime_str data) {\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
+        out_ << "static inline RIME_UNUSED bool rime_file_write_raw(rime_file* f, rime_str data) {\n";
         out_ << "    if (!f || !f->fp) return false;\n";
         out_ << "    if (data.len == 0) return true;\n";
         out_ << "    return fwrite(data.ptr, 1, data.len, f->fp) == data.len;\n";
@@ -369,7 +380,7 @@ public:
         out_ << "#include <netdb.h>\n";
         out_ << "#include <unistd.h>\n";
         out_ << "typedef struct rime_tcp_stream { int fd; } rime_tcp_stream;\n";
-        out_ << "static inline RIME_UNUSED rime_tcp_stream* rime_tcp_connect(rime_str host, int64_t port) {\n";
+        out_ << "static inline RIME_UNUSED rime_tcp_stream* rime_tcp_connect_raw(rime_str host, int64_t port) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -396,7 +407,7 @@ public:
         out_ << "    return s;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_tcp_is_open(rime_tcp_stream* s) { return s != NULL && s->fd >= 0; }\n";
-        out_ << "static inline RIME_UNUSED int64_t rime_tcp_send(rime_tcp_stream* s, rime_str data) {\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_tcp_send_raw(rime_tcp_stream* s, rime_str data) {\n";
         out_ << "    if (!s || s->fd < 0) return -1;\n";
         out_ << "    int64_t sent = 0;\n";
         out_ << "    while (sent < (int64_t)data.len) {\n";
@@ -406,9 +417,9 @@ public:
         out_ << "    }\n";
         out_ << "    return sent;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_tcp_recv(rime_tcp_stream* s, int64_t max, rime_str* out) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "static inline RIME_UNUSED bool rime_tcp_recv_raw(rime_tcp_stream* s, int64_t max, rime_str* out) {\n";
+        out_ << "#define buf rime_tls_io.buf[4]\n";
+        out_ << "#define cap rime_tls_io.cap[4]\n";
         out_ << "    if (!s || s->fd < 0 || max <= 0) return false;\n";
         out_ << "    if ((size_t)max + 1 > cap) {\n";
         out_ << "        size_t ncap = cap ? cap : 256;\n";
@@ -423,10 +434,12 @@ public:
         out_ << "    out->ptr = buf; out->len = n;\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
         out_ << "static inline RIME_UNUSED void rime_tcp_close(rime_tcp_stream* s) { if (s && s->fd >= 0) { close(s->fd); s->fd = -1; } }\n";
         out_ << "static inline RIME_UNUSED void rime_tcp_free(rime_tcp_stream* s) { if (!s) return; if (s->fd >= 0) close(s->fd); free(s); }\n";
         out_ << "typedef struct rime_tcp_listener { int fd; } rime_tcp_listener;\n";
-        out_ << "static inline RIME_UNUSED rime_tcp_listener* rime_tcp_listen(rime_str host, int64_t port) {\n";
+        out_ << "static inline RIME_UNUSED rime_tcp_listener* rime_tcp_listen_raw(rime_str host, int64_t port) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -461,7 +474,7 @@ public:
         out_ << "    if (getsockname(l->fd, (struct sockaddr*)&sa, &sl) != 0) return -1;\n";
         out_ << "    return (int64_t)ntohs(sa.sin_port);\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_tcp_stream* rime_tcp_accept(rime_tcp_listener* l) {\n";
+        out_ << "static inline RIME_UNUSED rime_tcp_stream* rime_tcp_accept_raw(rime_tcp_listener* l) {\n";
         out_ << "    if (!l || l->fd < 0) return NULL;\n";
         out_ << "    int c = accept(l->fd, NULL, NULL);\n";
         out_ << "    if (c < 0) return NULL;\n";
@@ -473,7 +486,7 @@ public:
         out_ << "static inline RIME_UNUSED void rime_tcp_listener_close(rime_tcp_listener* l) { if (l && l->fd >= 0) { close(l->fd); l->fd = -1; } }\n";
         out_ << "static inline RIME_UNUSED void rime_tcp_listener_free(rime_tcp_listener* l) { if (!l) return; if (l->fd >= 0) close(l->fd); free(l); }\n";
         out_ << "typedef struct rime_udp_socket { int fd; } rime_udp_socket;\n";
-        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_bind(rime_str host, int64_t port) {\n";
+        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_bind_raw(rime_str host, int64_t port) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -499,7 +512,7 @@ public:
         out_ << "    s->fd = fd;\n";
         out_ << "    return s;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_connect(rime_str host, int64_t port) {\n";
+        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_connect_raw(rime_str host, int64_t port) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -533,12 +546,12 @@ public:
         out_ << "    if (sa.ss_family == AF_INET6) return (int64_t)ntohs(((struct sockaddr_in6*)&sa)->sin6_port);\n";
         out_ << "    return (int64_t)ntohs(((struct sockaddr_in*)&sa)->sin_port);\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED int64_t rime_udp_send(rime_udp_socket* s, rime_str data) {\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_udp_send_raw(rime_udp_socket* s, rime_str data) {\n";
         out_ << "    if (!s || s->fd < 0) return -1;\n";
         out_ << "    ssize_t n = send(s->fd, data.ptr, (size_t)data.len, 0);\n";
         out_ << "    return (int64_t)n;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED int64_t rime_udp_send_to(rime_udp_socket* s, rime_str host, int64_t port, rime_str data) {\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_udp_send_to_raw(rime_udp_socket* s, rime_str host, int64_t port, rime_str data) {\n";
         out_ << "    if (!s || s->fd < 0) return -1;\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
@@ -559,9 +572,9 @@ public:
         out_ << "    freeaddrinfo(res);\n";
         out_ << "    return ret;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_udp_recv(rime_udp_socket* s, int64_t max, rime_str* out) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "static inline RIME_UNUSED bool rime_udp_recv_raw(rime_udp_socket* s, int64_t max, rime_str* out) {\n";
+        out_ << "#define buf rime_tls_io.buf[5]\n";
+        out_ << "#define cap rime_tls_io.cap[5]\n";
         out_ << "    if (!s || s->fd < 0 || max <= 0) return false;\n";
         out_ << "    if ((size_t)max + 1 > cap) {\n";
         out_ << "        size_t ncap = cap ? cap : 256;\n";
@@ -576,6 +589,8 @@ public:
         out_ << "    out->ptr = buf; out->len = (size_t)n;\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
         out_ << "static inline RIME_UNUSED void rime_udp_close(rime_udp_socket* s) { if (s && s->fd >= 0) { close(s->fd); s->fd = -1; } }\n";
         out_ << "static inline RIME_UNUSED void rime_udp_free(rime_udp_socket* s) { if (!s) return; if (s->fd >= 0) close(s->fd); free(s); }\n";
         }
@@ -601,7 +616,7 @@ public:
         out_ << "    }\n";
         out_ << "    return ctx;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_tls* rime_tls_connect(rime_str host, int64_t port, bool insecure) {\n";
+        out_ << "static inline RIME_UNUSED rime_tls* rime_tls_connect_raw(rime_str host, int64_t port, bool insecure) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -639,7 +654,7 @@ public:
         out_ << "    return t;\n";
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED bool rime_tls_is_open(rime_tls* t) { return t != NULL && t->ssl != NULL; }\n";
-        out_ << "static inline RIME_UNUSED int64_t rime_tls_send(rime_tls* t, rime_str data) {\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_tls_send_raw(rime_tls* t, rime_str data) {\n";
         out_ << "    if (!t || !t->ssl) return -1;\n";
         out_ << "    int64_t sent = 0;\n";
         out_ << "    while (sent < (int64_t)data.len) {\n";
@@ -649,9 +664,9 @@ public:
         out_ << "    }\n";
         out_ << "    return sent;\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED bool rime_tls_recv(rime_tls* t, int64_t max, rime_str* out) {\n";
-        out_ << "    static char* buf = NULL;\n";
-        out_ << "    static size_t cap = 0;\n";
+        out_ << "static inline RIME_UNUSED bool rime_tls_recv_raw(rime_tls* t, int64_t max, rime_str* out) {\n";
+        out_ << "#define buf rime_tls_io.buf[6]\n";
+        out_ << "#define cap rime_tls_io.cap[6]\n";
         out_ << "    if (!t || !t->ssl || max <= 0) return false;\n";
         out_ << "    if ((size_t)max + 1 > cap) {\n";
         out_ << "        size_t ncap = cap ? cap : 256;\n";
@@ -666,6 +681,8 @@ public:
         out_ << "    out->ptr = buf; out->len = (size_t)n;\n";
         out_ << "    return true;\n";
         out_ << "}\n";
+        out_ << "#undef buf\n";
+        out_ << "#undef cap\n";
         out_ << "static inline RIME_UNUSED void rime_tls_close(rime_tls* t) {\n";
         out_ << "    if (!t) return;\n";
         out_ << "    if (t->ssl) { SSL_shutdown(t->ssl); SSL_free(t->ssl); t->ssl = NULL; }\n";
@@ -678,7 +695,7 @@ public:
         out_ << "    free(t);\n";
         out_ << "}\n";
         out_ << "typedef struct rime_tls_listener { SSL_CTX* ctx; int fd; } rime_tls_listener;\n";
-        out_ << "static inline RIME_UNUSED rime_tls_listener* rime_tls_listen(rime_str host, int64_t port, rime_str cert, rime_str key) {\n";
+        out_ << "static inline RIME_UNUSED rime_tls_listener* rime_tls_listen_raw(rime_str host, int64_t port, rime_str cert, rime_str key) {\n";
         out_ << "    char* h = (char*)malloc(host.len + 1);\n";
         out_ << "    if (!h) abort();\n";
         out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
@@ -728,7 +745,7 @@ public:
         out_ << "    if (getsockname(l->fd, (struct sockaddr*)&sa, &sl) != 0) return -1;\n";
         out_ << "    return (int64_t)ntohs(sa.sin_port);\n";
         out_ << "}\n";
-        out_ << "static inline RIME_UNUSED rime_tls* rime_tls_listener_accept(rime_tls_listener* l) {\n";
+        out_ << "static inline RIME_UNUSED rime_tls* rime_tls_listener_accept_raw(rime_tls_listener* l) {\n";
         out_ << "    if (!l || !l->ctx || l->fd < 0) return NULL;\n";
         out_ << "    int c = accept(l->fd, NULL, NULL);\n";
         out_ << "    if (c < 0) return NULL;\n";
@@ -1042,6 +1059,200 @@ public:
         out_ << "    a->head = NULL;\n";
         out_ << "}\n\n";
 
+        if (!mir_.uses_concurrency) {
+            out_ << "static inline RIME_UNUSED void rime_blocking_run(void (*fn)(void*), void* arg) { fn(arg); }\n";
+        }
+        out_ << R"RIME(
+typedef struct rime_blocking_args {
+    int op;
+    void* p0;
+    void* p1;
+    void* p2;
+    void* p3;
+    int64_t i0;
+    int64_t i1;
+    int64_t i2;
+    rime_str s0;
+    rime_str s1;
+    rime_str s2;
+    rime_str s3;
+    rime_str out;
+    void* ptr_result;
+    int64_t int_result;
+    bool bool_result;
+} rime_blocking_args;
+static inline RIME_UNUSED void rime_blocking_exec(void* p) {
+    rime_blocking_args* a = (rime_blocking_args*)p;
+    switch (a->op) {
+        case 0: a->bool_result = rime_stdin_read_line_raw((rime_str*)a->p0); break;
+        case 1: a->out = rime_stdin_read_all_raw(); break;
+        case 2: a->ptr_result = rime_file_open_raw(a->s0, a->s1); break;
+        case 3: a->bool_result = rime_file_read_line_raw((rime_file*)a->p0, (rime_str*)a->p1); break;
+        case 4: a->out = rime_file_read_all_raw((rime_file*)a->p0); break;
+        case 5: a->bool_result = rime_file_write_raw((rime_file*)a->p0, a->s1); break;
+)RIME";
+        if (mir_.uses_sockets) {
+            out_ << R"RIME(
+        case 6: a->ptr_result = rime_tcp_connect_raw(a->s0, a->i0); break;
+        case 7: a->int_result = rime_tcp_send_raw((rime_tcp_stream*)a->p0, a->s1); break;
+        case 8: a->bool_result = rime_tcp_recv_raw((rime_tcp_stream*)a->p0, a->i0, (rime_str*)a->p1); break;
+        case 9: a->ptr_result = rime_tcp_listen_raw(a->s0, a->i0); break;
+        case 10: a->ptr_result = rime_tcp_accept_raw((rime_tcp_listener*)a->p0); break;
+        case 11: a->ptr_result = rime_udp_bind_raw(a->s0, a->i0); break;
+        case 12: a->ptr_result = rime_udp_connect_raw(a->s0, a->i0); break;
+        case 13: a->int_result = rime_udp_send_raw((rime_udp_socket*)a->p0, a->s1); break;
+        case 14: a->int_result = rime_udp_send_to_raw((rime_udp_socket*)a->p0, a->s0, a->i0, a->s1); break;
+        case 15: a->bool_result = rime_udp_recv_raw((rime_udp_socket*)a->p0, a->i0, (rime_str*)a->p1); break;
+)RIME";
+        }
+        if (mir_.uses_tls) {
+            out_ << R"RIME(
+        case 16: a->ptr_result = rime_tls_connect_raw(a->s0, a->i0, a->i1 != 0); break;
+        case 17: a->int_result = rime_tls_send_raw((rime_tls*)a->p0, a->s1); break;
+        case 18: a->bool_result = rime_tls_recv_raw((rime_tls*)a->p0, a->i0, (rime_str*)a->p1); break;
+        case 19: a->ptr_result = rime_tls_listen_raw(a->s0, a->i0, a->s1, a->s2); break;
+        case 20: a->ptr_result = rime_tls_listener_accept_raw((rime_tls_listener*)a->p0); break;
+)RIME";
+        }
+        out_ << R"RIME(
+        default: break;
+    }
+}
+static inline RIME_UNUSED bool rime_stdin_read_line(rime_str* out) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 0; a.p0 = out;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+static inline RIME_UNUSED rime_str rime_stdin_read_all(void) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 1;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.out;
+}
+static inline RIME_UNUSED rime_file* rime_file_open(rime_str path, rime_str mode) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 2; a.s0 = path; a.s1 = mode;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_file*)a.ptr_result;
+}
+static inline RIME_UNUSED bool rime_file_read_line(rime_file* f, rime_str* out) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 3; a.p0 = f; a.p1 = out;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+static inline RIME_UNUSED rime_str rime_file_read_all(rime_file* f) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 4; a.p0 = f;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.out;
+}
+static inline RIME_UNUSED bool rime_file_write(rime_file* f, rime_str data) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 5; a.p0 = f; a.s1 = data;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+)RIME";
+        if (mir_.uses_sockets) {
+            out_ << R"RIME(
+static inline RIME_UNUSED rime_tcp_stream* rime_tcp_connect(rime_str host, int64_t port) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 6; a.s0 = host; a.i0 = port;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tcp_stream*)a.ptr_result;
+}
+static inline RIME_UNUSED int64_t rime_tcp_send(rime_tcp_stream* s, rime_str data) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 7; a.p0 = s; a.s1 = data;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.int_result;
+}
+static inline RIME_UNUSED bool rime_tcp_recv(rime_tcp_stream* s, int64_t max, rime_str* out) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 8; a.p0 = s; a.i0 = max; a.p1 = out;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+static inline RIME_UNUSED rime_tcp_listener* rime_tcp_listen(rime_str host, int64_t port) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 9; a.s0 = host; a.i0 = port;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tcp_listener*)a.ptr_result;
+}
+static inline RIME_UNUSED rime_tcp_stream* rime_tcp_accept(rime_tcp_listener* l) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 10; a.p0 = l;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tcp_stream*)a.ptr_result;
+}
+static inline RIME_UNUSED rime_udp_socket* rime_udp_bind(rime_str host, int64_t port) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 11; a.s0 = host; a.i0 = port;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_udp_socket*)a.ptr_result;
+}
+static inline RIME_UNUSED rime_udp_socket* rime_udp_connect(rime_str host, int64_t port) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 12; a.s0 = host; a.i0 = port;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_udp_socket*)a.ptr_result;
+}
+static inline RIME_UNUSED int64_t rime_udp_send(rime_udp_socket* s, rime_str data) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 13; a.p0 = s; a.s1 = data;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.int_result;
+}
+static inline RIME_UNUSED int64_t rime_udp_send_to(rime_udp_socket* s, rime_str host, int64_t port, rime_str data) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 14; a.p0 = s; a.s0 = host; a.i0 = port; a.s1 = data;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.int_result;
+}
+static inline RIME_UNUSED bool rime_udp_recv(rime_udp_socket* s, int64_t max, rime_str* out) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 15; a.p0 = s; a.i0 = max; a.p1 = out;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+)RIME";
+        }
+        if (mir_.uses_tls) {
+            out_ << R"RIME(
+static inline RIME_UNUSED rime_tls* rime_tls_connect(rime_str host, int64_t port, bool insecure) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 16; a.s0 = host; a.i0 = port; a.i1 = insecure ? 1 : 0;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tls*)a.ptr_result;
+}
+static inline RIME_UNUSED int64_t rime_tls_send(rime_tls* t, rime_str data) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 17; a.p0 = t; a.s1 = data;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.int_result;
+}
+static inline RIME_UNUSED bool rime_tls_recv(rime_tls* t, int64_t max, rime_str* out) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 18; a.p0 = t; a.i0 = max; a.p1 = out;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return a.bool_result;
+}
+static inline RIME_UNUSED rime_tls_listener* rime_tls_listen(rime_str host, int64_t port, rime_str cert, rime_str key) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 19; a.s0 = host; a.i0 = port; a.s1 = cert; a.s2 = key;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tls_listener*)a.ptr_result;
+}
+static inline RIME_UNUSED rime_tls* rime_tls_listener_accept(rime_tls_listener* l) {
+    rime_blocking_args a; memset(&a, 0, sizeof(a));
+    a.op = 20; a.p0 = l;
+    rime_blocking_run(rime_blocking_exec, &a);
+    return (rime_tls*)a.ptr_result;
+}
+)RIME";
+        }
         if (mir_.uses_concurrency) {
             emit_concurrency_runtime();
         }
@@ -1325,8 +1536,7 @@ struct rime_task {
     size_t ret_size;
     rime_task* wait_next;
     rime_waitq join_waiters;
-    char* io_buf;
-    size_t io_cap;
+    rime_io_buffers io;
 };
 
 struct rime_scope {
@@ -1431,10 +1641,14 @@ static inline RIME_UNUSED void rime_task_prepare(rime_task* t) {
 }
 
 static inline RIME_UNUSED void rime_task_run(rime_task* t, ucontext_t* worker_ctx) {
+    rime_io_buffers prev_io = rime_tls_io;
+    rime_tls_io = t->io;
     rime_tls_worker_ctx = worker_ctx;
     rime_tls_start = t;
     rime_tls_current = t;
     swapcontext(worker_ctx, &t->uc);
+    t->io = rime_tls_io;
+    rime_tls_io = prev_io;
     rime_tls_current = NULL;
     pthread_mutex_lock(&g_rime_sched.mu);
     t->running = 0;
@@ -1492,7 +1706,11 @@ static void* rime_blocking_worker(void* unused) {
         g_rime_sched.blocking_head = job->next;
         if (!g_rime_sched.blocking_head) g_rime_sched.blocking_tail = NULL;
         pthread_mutex_unlock(&g_rime_sched.blocking_mu);
+        rime_io_buffers prev_io = rime_tls_io;
+        if (job->waiter) rime_tls_io = job->waiter->io;
         job->fn(job->arg);
+        if (job->waiter) job->waiter->io = rime_tls_io;
+        rime_tls_io = prev_io;
         rime_wake_task(job->waiter);
         free(job);
     }
@@ -1516,15 +1734,17 @@ static inline RIME_UNUSED void rime_blocking_run(void (*fn)(void*), void* arg) {
     job->waiter = self;
     pthread_mutex_lock(&g_rime_sched.blocking_mu);
     if (!g_rime_sched.blocking_started) {
-        pthread_t th;
         g_rime_sched.blocking_started = 1;
-        if (pthread_create(&th, NULL, rime_blocking_worker, NULL) != 0) abort();
-        pthread_detach(th);
+        for (int bi = 0; bi < 4; ++bi) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, rime_blocking_worker, NULL) != 0) abort();
+            pthread_detach(th);
+        }
     }
     if (g_rime_sched.blocking_tail) g_rime_sched.blocking_tail->next = job;
     else g_rime_sched.blocking_head = job;
     g_rime_sched.blocking_tail = job;
-    pthread_cond_signal(&g_rime_sched.blocking_cv);
+    pthread_cond_broadcast(&g_rime_sched.blocking_cv);
     pthread_mutex_unlock(&g_rime_sched.blocking_mu);
     pthread_mutex_lock(&g_rime_sched.mu);
     self->state = RIME_TASK_WAIT_BLOCKING;
@@ -1560,11 +1780,13 @@ static inline RIME_UNUSED void* rime_scheduler_run(void* (*root_fn)(void*), void
         for (;;) {
             pthread_mutex_lock(&g_rime_sched.mu);
             rime_task* t = rime_ready_pop_locked();
+            while (!t && !(g_rime_sched.root_done && g_rime_sched.ready_count == 0)) {
+                pthread_cond_wait(&g_rime_sched.ready_cv, &g_rime_sched.mu);
+                t = rime_ready_pop_locked();
+            }
             if (!t) {
-                int done = g_rime_sched.root_done && g_rime_sched.ready_count == 0;
                 pthread_mutex_unlock(&g_rime_sched.mu);
-                if (done) break;
-                abort();
+                break;
             }
             t->running = 1;
             t->state = RIME_TASK_RUNNING;
@@ -1688,7 +1910,7 @@ static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {
         rime_task_join(t);
         free(t->ret_ptr);
         free(t->stack);
-        free(t->io_buf);
+        for (size_t j = 0; j < 7; j++) free(t->io.buf[j]);
         free(t);
     }
     free(s->tasks);
@@ -1841,6 +2063,7 @@ static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
             emit_scheduler_runtime();
             return;
         }
+        out_ << "static inline RIME_UNUSED void rime_blocking_run(void (*fn)(void*), void* arg) { fn(arg); }\n";
         out_ << "/* structured concurrency runtime (-pthread) */\n"
              << "typedef struct rime_task {\n"
              << "    pthread_t thread;\n"

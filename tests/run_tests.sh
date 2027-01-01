@@ -2162,6 +2162,8 @@ run_scheduler() {
 SCOPE_SPAWN_EXPECTED=$'45150\n33\n77\nfalse\ntrue'
 CHANNEL_ATOMIC_EXPECTED=$'210\n4000'
 STRESS_EXPECTED=$'2001000\n20000'
+ASYNC_AWAIT_EXPECTED=$'42\n20\nasync unit\n42\n7\n33'
+BLOCKING_EXPECTED=$'1\n7'
 
 run_scheduler "scope_spawn --scheduler=coop" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "channel_atomic --scheduler=coop" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=coop --scheduler-seed=1
@@ -2169,6 +2171,11 @@ run_scheduler "scope_spawn --scheduler=workers --workers=1" tests/integration/sc
 run_scheduler "channel_atomic --scheduler=workers --workers=1" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=1
 run_scheduler "scope_spawn --scheduler=workers --workers=2" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=workers --workers=2
 run_scheduler "channel_atomic --scheduler=workers --workers=2" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=2
+run_scheduler "async_await --scheduler=coop" tests/integration/async_await.rime "$ASYNC_AWAIT_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "async_await --scheduler=workers --workers=1" tests/integration/async_await.rime "$ASYNC_AWAIT_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "scheduler blocking accept --scheduler=coop" tests/scheduler_blocking.rime "$BLOCKING_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "scheduler blocking accept --scheduler=workers --workers=1" tests/scheduler_blocking.rime "$BLOCKING_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "scheduler blocking accept --scheduler=workers --workers=2" tests/scheduler_blocking.rime "$BLOCKING_EXPECTED" --scheduler=workers --workers=2
 
 run_scheduler "scheduler stress --scheduler=coop --scheduler-seed=1" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "scheduler stress --scheduler=coop --scheduler-seed=42" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=coop --scheduler-seed=42

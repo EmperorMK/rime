@@ -2,6 +2,7 @@ use std.process.{run_shell}
 
 fn serve(l: TlsListener) -> i32 {
     let s = l.accept()
+    l.close()
     if s.is_open() {
         match s.recv(256) {
             Some(x) => {
