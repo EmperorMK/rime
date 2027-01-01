@@ -304,6 +304,7 @@ int windows_ext_int_argc(const std::string& sym) {
         {"socket", 3}, {"setsockopt", 5}, {"bind", 3}, {"listen", 2},
         {"getsockname", 3}, {"connect", 3}, {"accept", 3}, {"recv", 4},
         {"send", 4}, {"sendto", 6}, {"getaddrinfo", 4}, {"freeaddrinfo", 1}, {"close", 1},
+        {"rime_native_io_slot_addr", 1}, {"rime_native_io_reserve", 2},
         {"pthread_mutex_init", 2}, {"pthread_mutex_lock", 1},
         {"pthread_mutex_unlock", 1}, {"pthread_mutex_destroy", 1},
         {"pthread_cond_init", 2}, {"pthread_cond_wait", 2},

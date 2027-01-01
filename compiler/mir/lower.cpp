@@ -36,8 +36,9 @@ int64_t decode_char_literal(const std::string& text) {
 
 class FnLowerer {
 public:
-    FnLowerer(const SourceFile& src, const AstArena& ast, const SemanticInfo& sem, uint32_t fn_idx)
-        : src_(src), ast_(ast), sem_(sem), fn_idx_(fn_idx) {}
+    FnLowerer(const SourceFile& src, const AstArena& ast, const SemanticInfo& sem, uint32_t fn_idx,
+               bool direct_awaits)
+        : src_(src), ast_(ast), sem_(sem), fn_idx_(fn_idx), direct_awaits_(direct_awaits) {}
 
     MirFn run() {
         const auto& sig = sem_.functions[fn_idx_];
@@ -88,6 +89,7 @@ private:
     const AstArena& ast_;
     const SemanticInfo& sem_;
     uint32_t fn_idx_;
+    bool direct_awaits_ = false;
     MirFn fn_;
     BlockId cur_bb_ = 0;
     Span cur_span_; // span of the statement currently being lowered
@@ -1254,6 +1256,12 @@ private:
                 if (target_fn < sem_.functions.size() && sem_.functions[target_fn].is_async)
                     is_async_call = true;
             }
+        }
+
+        if (is_async_call && direct_awaits_) {
+            // With the pthread scheduler an immediately awaited async call does
+            // not need a separate scoped OS thread; run it inline on this stack.
+            return lower_expr(n.a);
         }
 
         if (is_async_call) {
@@ -2752,7 +2760,8 @@ private:
 
 MirProgram lower_to_mir(const SourceFile& src,
                         const AstArena& ast,
-                        const SemanticInfo& sem) {
+                        const SemanticInfo& sem,
+                        bool direct_awaits) {
     MirProgram prog;
     prog.uses_concurrency = sem.uses_concurrency;
     // Protocol runtimes are emitted only when reachable code actually uses them;
@@ -2834,7 +2843,7 @@ MirProgram lower_to_mir(const SourceFile& src,
 
     for (uint32_t fi = 0; fi < static_cast<uint32_t>(sem.functions.size()); ++fi) {
         if (!reachable.count(fi)) continue;
-        FnLowerer fl(src, ast, sem, fi);
+        FnLowerer fl(src, ast, sem, fi, direct_awaits);
         prog.functions.push_back(fl.run());
     }
 

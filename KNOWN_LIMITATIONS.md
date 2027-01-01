@@ -169,16 +169,18 @@ Nothing here is claimed as implemented elsewhere.
   Windows) plus channel/join wait queues. Scheduler modes cannot be combined
   with `--native`, `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`, and
   the native x86-64/AArch64 backends stay on the pthread runtime. `async fn`
-  and prefix `await` are implemented as an eager blocking MVP: `await f(args)`
-  runs `f` as a scoped task and joins it immediately, and `await task` joins
-  an existing `Task`; both work under `--scheduler=coop` and `workers`. Lazy
-  futures, suspension points, and stackless state machines are not
-  implemented. In scheduler mode, C99 file/stdin reads/writes and TCP, UDP,
-  and TLS connect/listen/accept/send/receive operations are dispatched through
-  a four-worker blocking pool, and the C99 receive helpers use per-thread and
+  and prefix `await` are implemented as an eager MVP: under the default pthread
+  scheduler `await f(args)` executes `f` inline on the caller's stack, while
+  under `--scheduler=coop` and `workers` it runs `f` as a scoped task and joins
+  it; `await task` joins an existing `Task` in all modes. Lazy futures,
+  suspension points, and stackless state machines are not implemented. In
+  scheduler mode, C99 file/stdin reads/writes and TCP, UDP, and TLS
+  connect/listen/accept/send/receive operations are dispatched through a
+  four-worker blocking pool, and the C99 receive helpers use per-thread and
   per-task buffers instead of process-global statics. Native x86-64/AArch64
-  receive helpers still use process-global buffers, so concurrent blocking I/O
-  with the default pthread runtime on native backends is not safe yet.
+  receive helpers now use per-thread buffers from the companion C runtime
+  (`rime --emit-native-runtime`) instead of process-global statics; concurrent
+  native blocking I/O is covered by `tests/integration/native_io_threads.rime`.
 - **No LLVM/Cranelift release backend:** codegen is provided by the direct
   native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.
@@ -280,7 +282,7 @@ aggregates:
   Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 62 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 63 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
@@ -293,11 +295,13 @@ aggregates:
   pointer-like handles are supported. All six working examples in `examples/`
   match the C backend through the native path.
 - Driver integration: `rime build`/`rime run --native` emits x86-64 assembly and
-  invokes the C compiler only as assembler/linker (no C compilation step).
-  When the native backend declines a construct in `--native` build/run mode it
-  automatically falls back to the C99 backend with a note on stderr (explicit
-  `--emit-asm` still reports the codegen error). `--native` cannot be combined
-  with `--legacy-c99`, `--lib` or `--shared`.
+  links it with the small companion C runtime (`rime --emit-native-runtime`)
+  that provides per-thread receive buffers. `--emit-asm` prints only the
+  assembly; manual assembly/link commands must also compile that runtime source
+  and link with `-pthread`. When the native backend declines a construct in
+  `--native` build/run mode it automatically falls back to the C99 backend with
+  a note on stderr (explicit `--emit-asm` still reports the codegen error).
+  `--native` cannot be combined with `--legacy-c99`, `--lib` or `--shared`.
 - Shared build cache: ordinary `rime build`/`rime run` (not library builds,
   not `--legacy-c99`) use one content-addressed binary cache shared across all
   projects at `RIME_CACHE_DIR`, else `$XDG_CACHE_HOME/rime`, else
@@ -319,7 +323,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 62 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 63 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -333,7 +337,7 @@ backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
 `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
 and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 62 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 63 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container

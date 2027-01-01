@@ -3,6 +3,7 @@
 #include "compiler/backend/mir_c99_backend.hpp"
 #include "compiler/backend/x86_64_backend.hpp"
 #include "compiler/backend/aarch64_backend.hpp"
+#include "compiler/backend/native_runtime.hpp"
 #include "compiler/diagnostics/diagnostics.hpp"
 #include "compiler/diagnostics/diagnostic_catalog.hpp"
 #include "compiler/lexer/lexer.hpp"
@@ -277,6 +278,7 @@ void print_usage() {
               << "  rime --mir     <file.rime> [--dev|--release]\n"
               << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared] [--scheduler=pthread|coop|workers] [--workers=N] [--scheduler-seed=N]\n"
               << "  rime --emit-asm <file.rime> [--dev|--release] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
+              << "  rime --emit-native-runtime           print the C runtime linked with --emit-asm output\n"
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
               << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
               << "  rime explain <CODE>                    diagnostic code reference\n";
@@ -515,6 +517,10 @@ int main(int argc, char** argv) {
     }
     if (cmd == "--version" || cmd == "version") {
         print_version();
+        return 0;
+    }
+    if (cmd == "--emit-native-runtime") {
+        std::cout << rime::native_runtime_c_source();
         return 0;
     }
     if (cmd == "doctor" || cmd == "--doctor") {
@@ -994,7 +1000,7 @@ int main(int argc, char** argv) {
     }
 
     // Phase 5: AST -> MIR -> Verify -> Optimize
-    rime::MirProgram mir = rime::lower_to_mir(src, ast, sem);
+    rime::MirProgram mir = rime::lower_to_mir(src, ast, sem, scheduler_mode == "pthread");
     mir.debug_info = debug_info;
     if (reproducible) {
         mir.source_path = fs::path(mir.source_path).filename().string();
@@ -1126,6 +1132,7 @@ int main(int argc, char** argv) {
     }
     fs::path work_dir(work_buf.data());
     fs::path c_path = work_dir / (gen_native ? "out.s" : "out.c");
+    fs::path native_rt_path = work_dir / "native_runtime.c";
     fs::path bin_path = (cmd == "run" && !manifest.found) ? (work_dir / "rime_bin") : fs::path(out_path);
     if (bin_path.has_parent_path()) {
         std::error_code ec;
@@ -1134,6 +1141,10 @@ int main(int argc, char** argv) {
 
     if (!write_file(c_path.string(), cg.source)) {
         std::cerr << "error: failed to write intermediate file\n";
+        return 1;
+    }
+    if (gen_native && !write_file(native_rt_path.string(), rime::native_runtime_c_source())) {
+        std::cerr << "error: failed to write native runtime file\n";
         return 1;
     }
 
@@ -1150,7 +1161,7 @@ int main(int argc, char** argv) {
     std::string prof_flag = profile_build ? " -pg " : "";
     opt_flag += prof_flag;
 
-    std::string pthread_flag = (sem.uses_concurrency || custom_scheduler) ? " -pthread" : "";
+    std::string pthread_flag = (sem.uses_concurrency || custom_scheduler || gen_native) ? " -pthread" : "";
     std::string tls_include_flag;
     std::string link_flags;
     for (const auto& lib : link_libs) link_flags += " -l" + shell_quote(lib);
@@ -1247,25 +1258,38 @@ int main(int argc, char** argv) {
             std::cerr << "cache: functions " << hits << " hit, " << misses << " miss\n";
         }
     } else if (gen_native) {
-        // The native backend already emitted assembly; assemble and link.
+        // The native backend already emitted assembly; assemble and link with
+        // the per-thread I/O runtime.
         if (reproducible) {
             fs::path obj_path = work_dir / "out.o";
+            fs::path rt_obj_path = work_dir / "native_runtime.o";
             std::string asm_cmd = shell_quote(cc) + " " + repro_flag + prof_flag +
                                    (debug_info ? "-g " : "") +
                                    "-c " + shell_quote(c_path.string()) + " -o " +
                                    shell_quote(obj_path.string());
             rc = std::system(asm_cmd.c_str());
             if (rc == 0) {
+                std::string rt_cmd = shell_quote(cc) + " " + repro_flag + prof_flag +
+                                      (debug_info ? "-g " : "") +
+                                      "-c " + shell_quote(native_rt_path.string()) + " -o " +
+                                      shell_quote(rt_obj_path.string());
+                rc = std::system(rt_cmd.c_str());
+            }
+            if (rc == 0) {
                 std::string link_cmd = shell_quote(cc) + " " + repro_flag + prof_flag +
                                         (debug_info ? "-g " : "") + "-o " +
                                         shell_quote(bin_path.string()) + " " +
-                                        shell_quote(obj_path.string()) + pthread_flag + link_flags;
+                                        shell_quote(obj_path.string()) + " " +
+                                        shell_quote(rt_obj_path.string()) + pthread_flag + link_flags;
                 rc = std::system(link_cmd.c_str());
             }
             std::error_code oec;
             fs::remove(obj_path, oec);
+            fs::remove(rt_obj_path, oec);
         } else {
-            std::string cc_cmd = shell_quote(cc) + " " + repro_flag + prof_flag + (debug_info ? "-g " : "") + shell_quote(c_path.string()) + " -o " +
+            std::string cc_cmd = shell_quote(cc) + " " + repro_flag + prof_flag + (debug_info ? "-g " : "") +
+                                  shell_quote(c_path.string()) + " " +
+                                  shell_quote(native_rt_path.string()) + " -o " +
                                   shell_quote(bin_path.string()) + pthread_flag + link_flags;
             rc = std::system(cc_cmd.c_str());
         }

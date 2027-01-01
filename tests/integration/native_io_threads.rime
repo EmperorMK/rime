@@ -1,0 +1,91 @@
+// Concurrent native I/O receive buffers: each task has its own scratch buffers.
+use std.fs.{write_file}
+
+fn file_worker(path: str) -> bool {
+    var i = 0
+    while i < 40 {
+        let f = file_open(path, "rb")
+        if !f.is_open() {
+            return false
+        }
+        var ok = true
+        match f.read_line() {
+            Some(line) => {
+                if line != "first" {
+                    ok = false
+                }
+            },
+            None => {
+                ok = false
+            }
+        }
+        if f.read_all() != "second\n" {
+            ok = false
+        }
+        f.close()
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn udp_worker() -> bool {
+    let server = udp_bind("127.0.0.1", 0)
+    if !server.is_open() {
+        return false
+    }
+    let port = server.port()
+    let client = udp_bind("127.0.0.1", 0)
+    var ok = true
+    var i = 0
+    while i < 20 {
+        if client.send_to("127.0.0.1", port, "ping") != 4 {
+            ok = false
+            break
+        }
+        match server.recv(64) {
+            Some(x) => {
+                if x != "ping" {
+                    ok = false
+                    break
+                }
+            },
+            None => {
+                ok = false
+                break
+            }
+        }
+        i += 1
+    }
+    client.close()
+    server.close()
+    return ok
+}
+
+pub fn main() -> i32 {
+    let path = "/tmp/rime_native_io_threads.txt"
+    println(write_file(path, "first\nsecond\n"))
+    scope s1 {
+        let t1 = s1.spawn(file_worker(path))
+        let t2 = s1.spawn(file_worker(path))
+        let t3 = s1.spawn(file_worker(path))
+        let t4 = s1.spawn(file_worker(path))
+        println(t1.join())
+        println(t2.join())
+        println(t3.join())
+        println(t4.join())
+    }
+    scope s2 {
+        let u1 = s2.spawn(udp_worker())
+        let u2 = s2.spawn(udp_worker())
+        let u3 = s2.spawn(udp_worker())
+        let u4 = s2.spawn(udp_worker())
+        println(u1.join())
+        println(u2.join())
+        println(u3.join())
+        println(u4.join())
+    }
+    return 0
+}

@@ -107,6 +107,7 @@ run_integration "handle_alias_ok"      tests/integration/handle_alias_ok.rime   
 run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME"
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
 run_integration "async_await"        tests/integration/async_await.rime        $'42\n20\nasync unit\n42\n7\n33'  "$RIME"
+run_integration "native_io_threads"  tests/integration/native_io_threads.rime  $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "pkg_visibility"      tests/integration/pkg_vis_use.rime        $'10' "$RIME"
 run_integration "mod_private_scope"   tests/integration/mod_priv_scope.rime     $'21\n7' "$RIME"
@@ -1285,8 +1286,10 @@ else
 fi
 
 echo "=== Native x86-64 backend checks ==="
+NATIVE_RT="$TMP_P7/native_runtime.c"
+"$RIME" --emit-native-runtime > "$NATIVE_RT"
 if "$RIME" --emit-asm tests/integration/hello.rime > "$TMP_P7/hello.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/hello.s" -o "$TMP_P7/hello_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/hello.s" "$NATIVE_RT" -pthread -o "$TMP_P7/hello_native" 2>/dev/null \
    && [ "$("$TMP_P7/hello_native")" = "hello from rime" ] \
    && grep -q '\.file 1 "tests/integration/hello.rime"' "$TMP_P7/hello.s" \
    && grep -qE '^[[:space:]]*\.loc 1 2 ' "$TMP_P7/hello.s" \
@@ -1308,11 +1311,12 @@ pub fn main() -> i32 {
 EOF
 if "$RIME" build "$TMP_P7/native_dbg.rime" --native --release --debug-info -o "$TMP_P7/native_dbg" >/dev/null 2>&1 \
    && [ "$("$TMP_P7/native_dbg")" = "42" ] \
-   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_subprogram' \
-   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_variable' \
-   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -q 'DW_TAG_base_type' \
-   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -qE 'DW_AT_name[[:space:]]*: add$' \
-   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null | grep -qE 'DW_AT_name[[:space:]]*: total$'; then
+   && readelf --debug-dump=info "$TMP_P7/native_dbg" 2>/dev/null > "$TMP_P7/native_dbg.info" \
+   && grep -q 'DW_TAG_subprogram' "$TMP_P7/native_dbg.info" \
+   && grep -q 'DW_TAG_variable' "$TMP_P7/native_dbg.info" \
+   && grep -q 'DW_TAG_base_type' "$TMP_P7/native_dbg.info" \
+   && grep -qE 'DW_AT_name[[:space:]]*: add$' "$TMP_P7/native_dbg.info" \
+   && grep -qE 'DW_AT_name[[:space:]]*: total$' "$TMP_P7/native_dbg.info"; then
     pass "native --debug-info emits variables and types"
 else
     fail "native --debug-info emits variables and types"
@@ -1355,7 +1359,7 @@ else
     fail "rime profile got $(cat "$TMP_P7/profile_wrap/out.log" 2>/dev/null)"
 fi
 if "$RIME" --emit-asm tests/integration/arith_control.rime > "$TMP_P7/arith.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/arith.s" -o "$TMP_P7/arith_native" -lm 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/arith.s" "$NATIVE_RT" -pthread -o "$TMP_P7/arith_native" -lm 2>/dev/null \
    && [ "$("$TMP_P7/arith_native")" = "$("$RIME" run tests/integration/arith_control.rime)" ]; then
     pass "native arith_control matches C backend"
 else
@@ -1385,7 +1389,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/floats.rime" > "$TMP_P7/floats.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/floats.s" -o "$TMP_P7/floats_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/floats.s" "$NATIVE_RT" -pthread -o "$TMP_P7/floats_native" 2>/dev/null \
    && [ "$("$TMP_P7/floats_native")" = "$("$RIME" run "$TMP_P7/floats.rime")" ]; then
     pass "native floats match C backend"
 else
@@ -1408,7 +1412,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/strs.rime" > "$TMP_P7/strs.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/strs.s" -o "$TMP_P7/strs_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/strs.s" "$NATIVE_RT" -pthread -o "$TMP_P7/strs_native" 2>/dev/null \
    && [ "$("$TMP_P7/strs_native")" = "$("$RIME" run "$TMP_P7/strs.rime")" ]; then
     pass "native str values, equality and calls match C backend"
 else
@@ -1433,7 +1437,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/stack_args.rime" > "$TMP_P7/stack_args.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/stack_args.s" -o "$TMP_P7/stack_args_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/stack_args.s" "$NATIVE_RT" -pthread -o "$TMP_P7/stack_args_native" 2>/dev/null \
    && [ "$("$TMP_P7/stack_args_native")" = "$("$RIME" run "$TMP_P7/stack_args.rime")" ]; then
     pass "native stack arguments match C backend"
 else
@@ -1467,7 +1471,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/aggregates.rime" > "$TMP_P7/aggregates.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/aggregates.s" -o "$TMP_P7/aggregates_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/aggregates.s" "$NATIVE_RT" -pthread -o "$TMP_P7/aggregates_native" 2>/dev/null \
    && [ "$("$TMP_P7/aggregates_native")" = "$("$RIME" run "$TMP_P7/aggregates.rime")" ]; then
     pass "native aggregate arguments and returns match C backend"
 else
@@ -1571,7 +1575,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/aggregate_payloads.rime" > "$TMP_P7/aggregate_payloads.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/aggregate_payloads.s" -o "$TMP_P7/aggregate_payloads_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/aggregate_payloads.s" "$NATIVE_RT" -pthread -o "$TMP_P7/aggregate_payloads_native" 2>/dev/null \
    && [ "$("$TMP_P7/aggregate_payloads_native")" = "$("$RIME" run "$TMP_P7/aggregate_payloads.rime")" ]; then
     pass "native aggregate spawn, join, channel, vec and map payloads match C backend"
 else
@@ -1683,7 +1687,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/native_robustness.rime" > "$TMP_P7/native_robustness.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/native_robustness.s" -o "$TMP_P7/native_robustness_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/native_robustness.s" "$NATIVE_RT" -pthread -o "$TMP_P7/native_robustness_native" 2>/dev/null \
    && [ "$("$TMP_P7/native_robustness_native")" = "$("$RIME" run "$TMP_P7/native_robustness.rime")" ]; then
     pass "native robustness fixes match C backend"
 else
@@ -1710,7 +1714,7 @@ else
     fail "native function pointer and handle printing run without fallback"
 fi
 if "$RIME" --emit-asm tests/integration/adts_match.rime > "$TMP_P7/adts.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/adts.s" -o "$TMP_P7/adts_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/adts.s" "$NATIVE_RT" -pthread -o "$TMP_P7/adts_native" 2>/dev/null \
    && [ "$("$TMP_P7/adts_native")" = "$("$RIME" run tests/integration/adts_match.rime)" ]; then
     pass "native adts_match matches C backend"
 else
@@ -1747,7 +1751,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/big_aggregates.rime" > "$TMP_P7/big_aggregates.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/big_aggregates.s" -o "$TMP_P7/big_aggregates_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/big_aggregates.s" "$NATIVE_RT" -pthread -o "$TMP_P7/big_aggregates_native" 2>/dev/null \
    && [ "$("$TMP_P7/big_aggregates_native")" = "$("$RIME" run "$TMP_P7/big_aggregates.rime")" ]; then
     pass "native large aggregate arguments and returns match C backend"
 else
@@ -1777,7 +1781,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/inout.s" -o "$TMP_P7/inout_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/inout.s" "$NATIVE_RT" -pthread -o "$TMP_P7/inout_native" 2>/dev/null \
    && [ "$("$TMP_P7/inout_native")" = "$("$RIME" run "$TMP_P7/inout.rime")" ]; then
     pass "native inout parameters match C backend"
 else
@@ -1785,7 +1789,7 @@ else
 fi
 for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn async_await file_io string_dynamic vec_core; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
-       && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
+       && "${CC:-cc}" "$TMP_P7/$t.s" "$NATIVE_RT" -pthread -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
         pass "native $t matches C backend"
     else
@@ -1829,7 +1833,7 @@ pub fn main() -> i32 {
 }
 EOF
 if "$RIME" --emit-asm "$TMP_P7/mixed_fields.rime" > "$TMP_P7/mixed_fields.s" 2>/dev/null \
-   && "${CC:-cc}" "$TMP_P7/mixed_fields.s" -o "$TMP_P7/mixed_fields_native" 2>/dev/null \
+   && "${CC:-cc}" "$TMP_P7/mixed_fields.s" "$NATIVE_RT" -pthread -o "$TMP_P7/mixed_fields_native" 2>/dev/null \
    && [ "$("$TMP_P7/mixed_fields_native")" = "$("$RIME" run "$TMP_P7/mixed_fields.rime")" ]; then
     pass "native aggregate fields of float and str match C backend"
 else
@@ -2114,7 +2118,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello arith_control channel_atomic scope_spawn async_await modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
+for t in hello arith_control channel_atomic scope_spawn async_await native_io_threads modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \
