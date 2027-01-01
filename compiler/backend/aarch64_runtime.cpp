@@ -2335,6 +2335,8 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x20, x4\n";
     text << "    mov x21, x5\n";
     text << "    mov x22, x3\n";
+    text << "    mov x0, x1\n";
+    text << "    mov x1, x2\n";
     text << "    bl .Lrime_str_to_cstr\n";
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
