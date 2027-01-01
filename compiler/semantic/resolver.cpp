@@ -1966,8 +1966,6 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "TlsListener supports '.is_open()', '.port()', '.accept()', and '.close()'", callee.name);
             return 0;
         }
-            return 0;
-        }
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::TlsStream) {
             if (member == "is_open" && raw_args.empty()) {
                 cur_meta().calls[id] = {CallKind::TlsIsOpen, kInvalidId, 0, sem_.bool_type()};
@@ -2385,7 +2383,6 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::TlsListen, kInvalidId, 0, sem_.tls_listener_type()};
         cur_meta().node_types[id] = sem_.tls_listener_type();
         return sem_.tls_listener_type();
-    }
     }
 
     if (fname == "tls_connect" || fname == "tls_connect_insecure") {

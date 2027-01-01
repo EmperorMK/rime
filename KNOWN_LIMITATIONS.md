@@ -275,7 +275,7 @@ aggregates:
   Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 58 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 62 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
@@ -314,7 +314,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 58 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 62 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -328,7 +328,7 @@ backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
 `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
 and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 58 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 62 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container

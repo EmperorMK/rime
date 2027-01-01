@@ -23,11 +23,11 @@ Layout:
 - Examples (`examples/*.rime` must compile, run, and produce the expected output).
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
-Current status: `make test` → 375 passed, 0 failed with clang (343 without optional clang strict-C checks).
-- `aarch64_native.sh` — native AArch64 backend checks for all 58 runnable integration programs (including >8 register arguments on the stack): `bash tests/aarch64_native.sh [build/rime]` (on Linux aarch64 runs `rime run --native`; on Linux x86-64 with `aarch64-linux-gnu-gcc` + `qemu-aarch64` cross-builds and runs under QEMU, skipping TLS cases unless arm64 OpenSSL development libraries are available; skips without the cross toolchain).
+Current status: `make test` → 405 passed, 0 failed with clang (371 without optional clang strict-C checks).
+- `aarch64_native.sh` — native AArch64 backend checks for all 62 runnable integration programs (including >8 register arguments on the stack): `bash tests/aarch64_native.sh [build/rime]` (on Linux aarch64 runs `rime run --native`; on Linux x86-64 with `aarch64-linux-gnu-gcc` + `qemu-aarch64` cross-builds and runs under QEMU, skipping TLS cases unless arm64 OpenSSL development libraries are available; skips without the cross toolchain).
 - `macho_cross.sh` — emits and assembles every runnable integration program as macOS Mach-O for both x86-64 and arm64 with clang (no Apple SDK or execution required): `bash tests/macho_cross.sh [build/rime]`.
-- `macos_native.sh` — native macOS parity checks for all 58 runnable integration programs against the portable C99 backend: `bash tests/macos_native.sh [build/rime]` (skips off Darwin; used by the CI `native-macos` jobs).
+- `macos_native.sh` — native macOS parity checks for all 62 runnable integration programs against the portable C99 backend: `bash tests/macos_native.sh [build/rime]` (skips off Darwin; used by the CI `native-macos` jobs).
 - `windows_cross.sh` — emits and assembles every runnable integration program as Windows x86-64 and AArch64 COFF with clang (no Windows SDK or execution required): `bash tests/windows_cross.sh [build/rime]`.
-- `windows_native.sh` — native Windows x86-64 parity checks for all 58 runnable integration programs against the portable C99 backend: `bash tests/windows_native.sh [build/rime]` (skips off Windows/MSYS2; used by the CI `native-windows` job).
+- `windows_native.sh` — native Windows x86-64 parity checks for all 62 runnable integration programs against the portable C99 backend: `bash tests/windows_native.sh [build/rime]` (skips off Windows/MSYS2; used by the CI `native-windows` job).
 - `cross_matrix.sh` — standalone host/cross compiler matrix: `bash tests/cross_matrix.sh [build/rime]` (detects `gcc`/`cc`, `clang`, `aarch64-linux-gnu-gcc` and optional `qemu-aarch64`; skips absent toolchains).
 - `lsp_smoke.py` — standalone LSP smoke test: `python3 tests/lsp_smoke.py ./build/rime` (framed JSON-RPC; checks initialize capabilities, didOpen diagnostics, documentSymbol, shutdown/exit).

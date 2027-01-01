@@ -79,7 +79,7 @@ PY
 
 CASES=()
 for f in tests/integration/*.rime; do
-    if grep -qE '^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then
+    if grep -qE '^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then
         CASES+=("$(basename "$f" .rime)")
     fi
 done

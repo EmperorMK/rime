@@ -396,7 +396,6 @@ struct SemanticInfo {
     TypeId tcp_listener_type() const { return 22; }
     TypeId tls_stream_type() const { return 23; }
     TypeId cstr_type() const { return 24; }
-    TypeId cstr_type() const { return 24; }
     TypeId udp_socket_type() const { return 25; }
     TypeId tls_listener_type() const { return 26; }
 
