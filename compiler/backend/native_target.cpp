@@ -352,7 +352,8 @@ void emit_windows_thunk(std::vector<std::string>& out, const std::string& sym) {
         return;
     }
     const int n = windows_ext_int_argc(sym);
-    out.push_back("    subq $40, %rsp");
+    const int frame = n >= 6 ? 56 : 40;
+    out.push_back("    subq $" + std::to_string(frame) + ", %rsp");
     if (n >= 6) out.push_back("    movq %r9, 40(%rsp)");
     if (n >= 3) out.push_back("    movq %rdx, %r11");
     if (n >= 4) out.push_back("    movq %rcx, %r10");
@@ -363,7 +364,7 @@ void emit_windows_thunk(std::vector<std::string>& out, const std::string& sym) {
     if (n >= 4) out.push_back("    movq %r10, %r9");
     if (n >= 5) out.push_back("    movq %rax, 32(%rsp)");
     out.push_back("    call " + sym);
-    out.push_back("    addq $40, %rsp");
+    out.push_back("    addq $" + std::to_string(frame) + ", %rsp");
     out.push_back("    ret");
 }
 
