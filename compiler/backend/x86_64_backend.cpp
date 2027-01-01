@@ -3516,6 +3516,8 @@ private:
                     case MirRvalueKind::FileIsOpen:
                     case MirRvalueKind::FileReadAll:
                     case MirRvalueKind::FileWrite:
+                    case MirRvalueKind::FileSeek:
+                    case MirRvalueKind::FileTell:
                     case MirRvalueKind::StringNew:
                     case MirRvalueKind::StringFrom:
                     case MirRvalueKind::StringLen:
@@ -5076,6 +5078,22 @@ private:
                 text_ << "    movq %rax, %rsi\n";
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    call .Lrime_file_write\n";
+                return true;
+            case MirRvalueKind::FileSeek:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 8) << "\n";
+                if (!eval_operand(rv.c)) return false;
+                text_ << "    movq %rax, %rdx\n";
+                text_ << "    movq " << mem(scratch_ + 8) << ", %rsi\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    call .Lrime_file_seek\n";
+                return true;
+            case MirRvalueKind::FileTell:
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_file_tell\n";
                 return true;
             case MirRvalueKind::StringNew:
                 text_ << "    call .Lrime_string_new\n";
@@ -7778,6 +7796,7 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::ArgsIndex ||
            k == MirRvalueKind::FileOpen ||
            k == MirRvalueKind::FileWrite ||
+           k == MirRvalueKind::FileSeek ||
            k == MirRvalueKind::TcpConnect ||
            k == MirRvalueKind::TcpSend ||
            k == MirRvalueKind::TcpRecv ||
@@ -7804,7 +7823,7 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
 
 bool native_rvalue_uses_c(MirRvalueKind k) {
     return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice;
+           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek;
 }
 
 // Applies `fn` to every operand read by a statement, mirroring the shared MIR
@@ -7876,6 +7895,8 @@ bool native_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::FileReadLine:
         case MirRvalueKind::FileReadAll:
         case MirRvalueKind::FileWrite:
+        case MirRvalueKind::FileSeek:
+        case MirRvalueKind::FileTell:
         case MirRvalueKind::StringNew:
         case MirRvalueKind::StringFrom:
         case MirRvalueKind::StringLen:
@@ -9342,6 +9363,47 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << ".Lrime_file_write_done:\n";
     text << "    addq $8, %rsp\n";
     text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_file_seek:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    pushq %rbx\n";
+    text << "    subq $8, %rsp\n";
+    text << "    movq %rdi, %rbx\n";
+    text << "    testq %rbx, %rbx\n";
+    text << "    je .Lrime_file_seek_fail\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_file_seek_fail\n";
+    text << "    call fseek@PLT\n";
+    text << "    testl %eax, %eax\n";
+    text << "    jne .Lrime_file_seek_fail\n";
+    text << "    movq (%rbx), %rdi\n";
+    text << "    call ftell@PLT\n";
+    text << "    jmp .Lrime_file_seek_done\n";
+    text << ".Lrime_file_seek_fail:\n";
+    text << "    movq $-1, %rax\n";
+    text << ".Lrime_file_seek_done:\n";
+    text << "    addq $8, %rsp\n";
+    text << "    popq %rbx\n";
+    text << "    popq %rbp\n";
+    text << "    ret\n";
+    text << "    .p2align 4\n";
+    text << ".Lrime_file_tell:\n";
+    text << "    pushq %rbp\n";
+    text << "    movq %rsp, %rbp\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_file_tell_fail\n";
+    text << "    movq (%rdi), %rdi\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lrime_file_tell_fail\n";
+    text << "    call ftell@PLT\n";
+    text << "    jmp .Lrime_file_tell_done\n";
+    text << ".Lrime_file_tell_fail:\n";
+    text << "    movq $-1, %rax\n";
+    text << ".Lrime_file_tell_done:\n";
     text << "    popq %rbp\n";
     text << "    ret\n";
     text << "    .p2align 4\n";

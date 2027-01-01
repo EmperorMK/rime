@@ -329,6 +329,159 @@ pub fn http_body(raw: str) -> str {
     }
 }
 
+// True when Transfer-Encoding includes the chunked token.
+pub fn http_is_chunked(raw: str) -> bool {
+    match http_header(raw, "transfer-encoding") {
+        Some(v) => {
+            var start: i64 = 0
+            loop {
+                match v.slice(start, HTTP_VIEW_END).find(",") {
+                    Some(offset) => {
+                        let part = v.slice(start, start + offset).trim()
+                        if http_ascii_eq_ci(part, "chunked") {
+                            return true
+                        }
+                        start = start + offset + 1
+                    }
+                    None => {
+                        return http_ascii_eq_ci(v.slice(start, HTTP_VIEW_END).trim(), "chunked")
+                    }
+                }
+            }
+            return false
+        }
+        None => { return false }
+    }
+}
+
+// Value of one hexadecimal digit, or -1 when the character is not hex.
+pub fn http_hex_digit(c: str) -> i64 {
+    if c == "0" { return 0 }
+    if c == "1" { return 1 }
+    if c == "2" { return 2 }
+    if c == "3" { return 3 }
+    if c == "4" { return 4 }
+    if c == "5" { return 5 }
+    if c == "6" { return 6 }
+    if c == "7" { return 7 }
+    if c == "8" { return 8 }
+    if c == "9" { return 9 }
+    if c == "a" || c == "A" { return 10 }
+    if c == "b" || c == "B" { return 11 }
+    if c == "c" || c == "C" { return 12 }
+    if c == "d" || c == "D" { return 13 }
+    if c == "e" || c == "E" { return 14 }
+    if c == "f" || c == "F" { return 15 }
+    return -1
+}
+
+// Parses the hexadecimal chunk size from a chunk-size line (before any chunk extension).
+pub fn http_chunk_size(line: str) -> i64 {
+    var i: i64 = 0
+    var value: i64 = 0
+    var found: bool = false
+    while i < line.len() {
+        let c = line.slice(i, i + 1)
+        if c == ";" || c == " " || c == "\t" {
+            break
+        }
+        let d = http_hex_digit(c)
+        if d < 0 {
+            return -1
+        }
+        value = value * 16 + d
+        found = true
+        i = i + 1
+    }
+    if !found {
+        return -1
+    }
+    return value
+}
+
+// True once a raw chunked message has its terminating zero-size chunk and trailer terminator.
+pub fn http_chunked_body_complete(raw: str) -> bool {
+    match raw.find("\r\n\r\n") {
+        Some(i) => {
+            let body = raw.slice(i + 4, HTTP_VIEW_END)
+            var pos: i64 = 0
+            loop {
+                match body.slice(pos, HTTP_VIEW_END).find("\r\n") {
+                    Some(offset) => {
+                        let line_end = pos + offset
+                        let size = http_chunk_size(body.slice(pos, line_end))
+                        if size < 0 {
+                            return false
+                        }
+                        let data_start = line_end + 2
+                        if size == 0 {
+                            let tail = body.slice(data_start, HTTP_VIEW_END)
+                            if tail.starts_with("\r\n") {
+                                return true
+                            }
+                            match tail.find("\r\n\r\n") {
+                                Some(_) => { return true }
+                                None => { return false }
+                            }
+                        }
+                        let next = data_start + size
+                        if body.len() < next + 2 {
+                            return false
+                        }
+                        if body.slice(next, next + 2) != "\r\n" {
+                            return false
+                        }
+                        pos = next + 2
+                    }
+                    None => { return false }
+                }
+            }
+            return false
+        }
+        None => { return false }
+    }
+}
+
+// Decodes a chunked body into an owned String. Returns the empty string for invalid or partial input.
+pub fn http_chunked_decode_body(raw: str) -> String {
+    let out = string_new()
+    match raw.find("\r\n\r\n") {
+        Some(i) => {
+            let body = raw.slice(i + 4, HTTP_VIEW_END)
+            var pos: i64 = 0
+            loop {
+                match body.slice(pos, HTTP_VIEW_END).find("\r\n") {
+                    Some(offset) => {
+                        let line_end = pos + offset
+                        let size = http_chunk_size(body.slice(pos, line_end))
+                        if size <= 0 {
+                            return out
+                        }
+                        let data_start = line_end + 2
+                        if body.len() < data_start + size {
+                            return out
+                        }
+                        out.push(body.slice(data_start, data_start + size))
+                        pos = data_start + size + 2
+                    }
+                    None => { return out }
+                }
+            }
+        }
+        None => {}
+    }
+    return out
+}
+
+// Decoded body of a raw HTTP message: chunked bodies are reassembled, other
+// bodies are returned as a borrowed copy in an owned String.
+pub fn http_decoded_body(raw: str) -> String {
+    if http_is_chunked(raw) {
+        return http_chunked_decode_body(raw)
+    }
+    return string_from(http_body(raw))
+}
+
 // HTTP request view over a raw request string. Accessors borrow the input.
 pub struct HttpRequest {
     raw: str
@@ -455,11 +608,14 @@ pub fn http_content_length(raw: str) -> i64 {
     }
 }
 
-// True once a raw HTTP request has a complete header block (and body when
-// Content-Length is present).
+// True once a raw HTTP request has a complete header block and body (when
+// Content-Length or Transfer-Encoding: chunked is present).
 pub fn http_request_complete(raw: str) -> bool {
     match raw.find("\r\n\r\n") {
         Some(i) => {
+            if http_is_chunked(raw) {
+                return http_chunked_body_complete(raw)
+            }
             let header_end = i + 4
             let body_len = http_content_length(raw)
             return raw.len() >= header_end + body_len
@@ -507,6 +663,59 @@ pub fn http_reason(status: i64) -> str {
     if status == 502 { return "Bad Gateway" }
     if status == 503 { return "Service Unavailable" }
     return "Unknown"
+}
+
+// Hexadecimal size line for a chunk, e.g. 26 -> "1a".
+pub fn http_hex_size(value: i64) -> String {
+    if value <= 0 {
+        return string_from("0")
+    }
+    let digits = "0123456789abcdef"
+    let reversed = string_new()
+    var v: i64 = value
+    while v > 0 {
+        let d = v % 16
+        reversed.push(digits.slice(d, d + 1))
+        v = v / 16
+    }
+    let out = string_new()
+    var i: i64 = reversed.len() - 1
+    while i >= 0 {
+        out.push(reversed.as_str().slice(i, i + 1))
+        i = i - 1
+    }
+    return out
+}
+
+// Builds a complete HTTP/1.1 chunked response with an explicit Connection mode.
+pub fn http_response_chunked(status: i64, content_type: str, body: str, keep_alive: bool) -> String {
+    let out = string_new()
+    out.push("HTTP/1.1 ")
+    out.push(from_i64(status).as_str())
+    out.push(" ")
+    out.push(http_reason(status))
+    out.push("\r\nContent-Type: ")
+    out.push(content_type)
+    out.push("\r\nTransfer-Encoding: chunked\r\n")
+    if keep_alive {
+        out.push("Connection: keep-alive\r\n\r\n")
+    } else {
+        out.push("Connection: close\r\n\r\n")
+    }
+    if body.len() > 0 {
+        out.push(http_hex_size(body.len()).as_str())
+        out.push("\r\n")
+        out.push(body)
+        out.push("\r\n")
+    }
+    out.push("0\r\n\r\n")
+    return out
+}
+
+// Sends a chunked response on an accepted stream and returns bytes sent.
+pub fn http_send_response_chunked(s: TcpStream, status: i64, content_type: str, body: str, keep_alive: bool) -> i64 {
+    let resp = http_response_chunked(status, content_type, body, keep_alive)
+    return s.send(resp.as_str())
 }
 
 // Builds a complete HTTP/1.1 response with extra raw header lines (each ending
@@ -591,11 +800,14 @@ pub fn http_build_request(host: str, method: str, path: str, headers: str, body:
     return req
 }
 
-// True once a raw response has complete headers and, when Content-Length is
-// present, the complete body.
+// True once a raw response has complete headers and, when Content-Length or
+// Transfer-Encoding: chunked is present, the complete body.
 pub fn http_response_complete(raw: str) -> bool {
     match raw.find("\r\n\r\n") {
         Some(i) => {
+            if http_is_chunked(raw) {
+                return http_chunked_body_complete(raw)
+            }
             let header_end = i + 4
             let body_len = http_content_length(raw)
             if body_len > 0 {

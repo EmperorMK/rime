@@ -333,6 +333,15 @@ public:
         out_ << "    if (data.len == 0) return true;\n";
         out_ << "    return fwrite(data.ptr, 1, data.len, f->fp) == data.len;\n";
         out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_file_seek(rime_file* f, int64_t offset, int64_t whence) {\n";
+        out_ << "    if (!f || !f->fp) return -1;\n";
+        out_ << "    if (fseek(f->fp, (long)offset, (int)whence) != 0) return -1;\n";
+        out_ << "    return (int64_t)ftell(f->fp);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_file_tell(rime_file* f) {\n";
+        out_ << "    if (!f || !f->fp) return -1;\n";
+        out_ << "    return (int64_t)ftell(f->fp);\n";
+        out_ << "}\n";
         out_ << "static inline RIME_UNUSED void rime_file_flush(rime_file* f) {\n";
         out_ << "    if (f && f->fp) fflush(f->fp);\n";
         out_ << "}\n";
@@ -980,6 +989,7 @@ private:
                k == MirRvalueKind::ArgsIndex ||
                k == MirRvalueKind::FileOpen ||
                k == MirRvalueKind::FileWrite ||
+               k == MirRvalueKind::FileSeek ||
                k == MirRvalueKind::TcpConnect ||
                k == MirRvalueKind::TcpSend ||
                k == MirRvalueKind::TcpRecv ||
@@ -1751,6 +1761,13 @@ private:
                     case MirRvalueKind::FileWrite:
                         out_ << "    " << lhs_s << " = rime_file_write(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::FileSeek:
+                        out_ << "    " << lhs_s << " = rime_file_seek(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ");\n";
+                        break;
+                    case MirRvalueKind::FileTell:
+                        out_ << "    " << lhs_s << " = rime_file_tell(" << fmt_op(rv.a) << ");\n";
                         break;
                     case MirRvalueKind::TcpConnect:
                         out_ << "    " << lhs_s << " = rime_tcp_connect(" << fmt_op(rv.a) << ", "

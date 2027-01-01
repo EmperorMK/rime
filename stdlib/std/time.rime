@@ -1,14 +1,24 @@
 // std // time
 //
-// Minimal time helpers backed by libc.
+// Time helpers backed by libc plus UTC calendar conversion.
 //
 // Usage:
 //     use std.time
-//     use std.time.{unix_seconds, sleep_ms}
+//     use std.time.{unix_seconds, sleep_ms, utc_from_unix}
 
 // C `time(NULL)`; the parameter is an unused `time_t*` placeholder.
 extern "C" fn time(tloc: i64) -> i64
 extern "C" fn usleep(usec: u32) -> i32
+
+// Broken-down UTC calendar time.
+pub struct UtcTime {
+    pub year: i64
+    pub month: i64
+    pub day: i64
+    pub hour: i64
+    pub minute: i64
+    pub second: i64
+}
 
 // Seconds since the Unix epoch (UTC).
 pub fn unix_seconds() -> i64 {
@@ -26,4 +36,80 @@ pub fn sleep_ms(ms: i64) -> i32 {
         return -1
     }
     return usleep(usec as u32)
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+    if year % 400 == 0 {
+        return true
+    }
+    if year % 100 == 0 {
+        return false
+    }
+    return year % 4 == 0
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    var q = a / b
+    if a % b != 0 && ((a < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+// Converts Unix seconds to a UTC calendar time. Dates before 1970 use floor
+// division so they round toward the previous day, as calendar dates do.
+pub fn utc_from_unix(seconds: i64) -> UtcTime {
+    let days = floor_div(seconds, 86400)
+    let rem = seconds - days * 86400
+    let hour = rem / 3600
+    let minute = (rem % 3600) / 60
+    let second = rem % 60
+
+    let z = days + 719468
+    var era: i64 = 0
+    if z >= 0 {
+        era = z / 146097
+    } else {
+        era = (z - 146096) / 146097
+    }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (doy * 5 + 2) / 153
+    let day = doy - (mp * 153 + 2) / 5 + 1
+    var month: i64 = mp + 3
+    if mp >= 10 {
+        month = mp - 9
+    }
+    var year: i64 = y
+    if month <= 2 {
+        year = y + 1
+    }
+    return UtcTime {
+        year: year,
+        month: month,
+        day: day,
+        hour: hour,
+        minute: minute,
+        second: second,
+    }
+}
+
+// Converts a UTC calendar time to Unix seconds.
+pub fn unix_from_utc(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+    var y: i64 = year
+    if month <= 2 {
+        y = y - 1
+    }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    var mp: i64 = month - 3
+    if month <= 2 {
+        mp = month + 9
+    }
+    let doy = (mp * 153 + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    return days * 86400 + hour * 3600 + minute * 60 + second
 }

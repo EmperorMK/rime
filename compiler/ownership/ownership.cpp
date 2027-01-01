@@ -1348,7 +1348,8 @@ private:
 
         if (rc.kind == CallKind::FileReadLine || rc.kind == CallKind::FileReadAll ||
             rc.kind == CallKind::FileIsOpen ||
-            rc.kind == CallKind::FileWrite || rc.kind == CallKind::FileFlush ||
+            rc.kind == CallKind::FileWrite || rc.kind == CallKind::FileSeek ||
+            rc.kind == CallKind::FileTell || rc.kind == CallKind::FileFlush ||
             rc.kind == CallKind::FileClose) {
             direct_effects_ |= EFF_IO;
             const auto& fa = ast_.nodes[n.a];

@@ -2286,6 +2286,24 @@ std::string format_rime_source(const std::string& source, const std::string& pat
                 pending_break = true;
             }
         }
+        // Wrap long comma/operator-separated lines at a token boundary. The
+        // formatted text is still validated against the original token stream
+        // below, so a wrap can never change program meaning.
+        if (!pending_break && !comma_break && !in_import_brace &&
+            (tk.kind == TokenKind::Comma || tk.kind == TokenKind::AmpAmp ||
+             tk.kind == TokenKind::PipePipe || tk.kind == TokenKind::Plus)) {
+            bool safe_next = ti + 1 < toks.size() && toks[ti + 1].kind != TokenKind::Eof &&
+                              toks[ti + 1].kind != TokenKind::RParen &&
+                              toks[ti + 1].kind != TokenKind::RBracket &&
+                              toks[ti + 1].kind != TokenKind::RBrace &&
+                              toks[ti + 1].kind != TokenKind::Comma &&
+                              toks[ti + 1].kind != TokenKind::Semicolon;
+            size_t nl = out.rfind('\n');
+            size_t line_len = out.size() - (nl == std::string::npos ? 0 : nl + 1);
+            if (safe_next && line_len >= 100) {
+                pending_break = true;
+            }
+        }
         prev_end = tk.span.end;
         prev_kind = tk.kind;
         prev_was_unary = cur_is_unary;

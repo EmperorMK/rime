@@ -1,0 +1,140 @@
+// Standard library breadth: UTC time conversion, environment mutation,
+// string wrappers, inline output, filesystem directories/copy/fallback reads,
+// and process helpers.
+use std.time.{utc_from_unix, unix_from_utc, is_leap_year}
+use std.env.{env_get, env_or, env_is_set, env_set, env_unset}
+use std.fs.{read_file, write_file, append_file, exists, remove_file, create_dir, remove_dir, read_file_or, read_file_or_empty, copy_file, file_size, SEEK_SET, SEEK_CUR, SEEK_END}
+use std.string.{trim, contains, starts_with, ends_with, find, rfind, slice, parse_i64_or}
+use std.process.{run_shell, process_id}
+use std.io.{print_i64_inline, print_str_inline}
+use std.path.{is_absolute, basename, dirname, extension, stem, join}
+use std.random.{seed_current, next_i64, next_below}
+
+pub fn main() -> i32 {
+    // UTC calendar conversion and reverse.
+    println(is_leap_year(2000))
+    println(is_leap_year(1900))
+    println(is_leap_year(2024))
+    let epoch = utc_from_unix(0)
+    println(epoch.year)
+    println(epoch.month)
+    println(epoch.day)
+    println(epoch.hour)
+    println(epoch.minute)
+    println(epoch.second)
+    let known = utc_from_unix(1700000000)
+    println(known.year)
+    println(known.month)
+    println(known.day)
+    println(known.hour)
+    println(known.minute)
+    println(known.second)
+    let leap = utc_from_unix(951782400)
+    println(leap.year)
+    println(leap.month)
+    println(leap.day)
+    println(unix_from_utc(2000, 2, 29, 0, 0, 0))
+    println(unix_from_utc(2023, 11, 14, 22, 13, 20))
+    println(unix_from_utc(1969, 12, 31, 23, 59, 59))
+
+    // Environment mutation.
+    println(env_set("RIME_BREADTH_ENV", "from-rime"))
+    println(env_get("RIME_BREADTH_ENV"))
+    println(env_or("RIME_BREADTH_ENV", "fallback"))
+    println(env_is_set("RIME_BREADTH_ENV"))
+    println(env_unset("RIME_BREADTH_ENV"))
+    println(env_is_set("RIME_BREADTH_ENV"))
+    println(env_get("RIME_BREADTH_ENV") == "")
+
+    // String helpers.
+    println(trim("  hello  "))
+    println(contains("hello world", "world"))
+    println(starts_with("hello world", "hello"))
+    println(ends_with("hello world", "world"))
+    println(find("hello world", "world"))
+    println(find("hello", "zzz"))
+    println(rfind("ababa", "ba"))
+    println(rfind("hello", "zzz"))
+    println(slice("abcdef", 1, 4))
+    println(parse_i64_or("42", 0))
+    println(parse_i64_or("nope", 77))
+
+    // Path and random helpers.
+    println(is_absolute("/tmp/x"))
+    println(is_absolute("x/y"))
+    println(basename("/a/b/file.txt"))
+    println(dirname("/a/b/file.txt"))
+    println(extension("/a/b/file.txt"))
+    println(stem("/a/b/file.txt"))
+    let joined = join("/a/b", "c.txt")
+    println(joined.as_str())
+    let joined2 = join("/a/b/", "c.txt")
+    println(joined2.as_str())
+    seed_current()
+    let rv = next_below(10)
+    println(rv >= 0 && rv < 10)
+    println(next_i64() >= 0)
+
+    // Inline output helpers.
+    print_str_inline("inline-")
+    print_i64_inline(7)
+    println("")
+
+    // Filesystem directories, copy, and fallback reads.
+    let dir = "/tmp/rime_stdlib_breadth_dir_9f3a"
+    let src = "/tmp/rime_stdlib_breadth_dir_9f3a/src.txt"
+    let dst = "/tmp/rime_stdlib_breadth_dir_9f3a/dst.txt"
+    let missing = "/tmp/rime_stdlib_breadth_missing_9f3a.txt"
+    if exists(src) {
+        remove_file(src)
+    }
+    if exists(dst) {
+        remove_file(dst)
+    }
+    if exists(dir) {
+        remove_dir(dir)
+    }
+    println(create_dir(dir))
+    println(create_dir(dir))
+    println(exists(dir))
+    println(write_file(src, "alpha\nbeta\n"))
+    println(append_file(src, "gamma\n"))
+    let missing_f = file_open(missing, "rb")
+    println(missing_f.seek(0, SEEK_SET))
+    println(missing_f.tell())
+    let probe = file_open(src, "rb")
+    println(probe.tell())
+    println(probe.seek(6, SEEK_SET))
+    match probe.read_line() {
+        Some(line) => println(line)
+        None => println("none")
+    }
+    println(probe.tell())
+    println(probe.seek(-6, SEEK_END))
+    match probe.read_line() {
+        Some(line) => println(line)
+        None => println("none")
+    }
+    println(probe.tell())
+    println(probe.seek(1, SEEK_CUR))
+    probe.close()
+    println(file_size(src))
+    println(file_size(missing))
+    println(copy_file(src, dst))
+    match read_file(dst) {
+        Some(data) => print(data)
+        None => println("none")
+    }
+    println(read_file_or(missing, "fallback"))
+    println(read_file_or_empty(missing).len())
+    println(remove_file(src))
+    println(remove_file(dst))
+    println(remove_dir(dir))
+    println(remove_dir(dir))
+
+    // Process helpers.
+    println(run_shell("true"))
+    println(process_id() > 0)
+
+    return 0
+}

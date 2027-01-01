@@ -271,6 +271,20 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::FileSeek:
+            os << "file_seek(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::FileTell:
+            os << "file_tell(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::TcpConnect:
             os << "tcp_connect(";
             write_op(os, rv.a, fn, sem);

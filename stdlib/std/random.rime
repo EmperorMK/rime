@@ -1,0 +1,34 @@
+// std // random
+//
+// Deterministic pseudo-random helpers backed by libc `rand`/`srand`.
+//
+// Usage:
+//     use std.random
+//     use std.random.{seed_current, next_i64, next_below}
+
+extern "C" fn rand() -> i32
+extern "C" fn srand(seed: u32)
+extern "C" fn time(tloc: i64) -> i64
+
+// Seeds the generator from the current Unix time.
+pub fn seed_current() {
+    srand(time(0) as u32)
+}
+
+// Seeds the generator with a caller-chosen value for repeatable sequences.
+pub fn seed(value: i64) {
+    srand(value as u32)
+}
+
+// Next non-negative pseudo-random value.
+pub fn next_i64() -> i64 {
+    return rand() as i64
+}
+
+// Next value in [0, limit); returns 0 when limit is not positive.
+pub fn next_below(limit: i64) -> i64 {
+    if limit <= 0 {
+        return 0
+    }
+    return next_i64() % limit
+}

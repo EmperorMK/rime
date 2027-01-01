@@ -153,6 +153,8 @@ enum class CallKind : uint8_t {
     FileReadLine,    // f.read_line() -> str?
     FileReadAll,     // f.read_all() -> str
     FileWrite,       // f.write(data) -> bool
+    FileSeek,        // f.seek(offset, whence) -> i64
+    FileTell,        // f.tell() -> i64
     FileFlush,       // f.flush() -> ()
     FileClose,       // f.close() -> ()
     StringNew,       // string_new() -> String

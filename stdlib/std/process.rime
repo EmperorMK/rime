@@ -1,0 +1,20 @@
+// std // process
+//
+// Small process helpers backed by libc.
+//
+// Usage:
+//     use std.process
+//     use std.process.{run_shell, process_id}
+
+extern "C" fn system(command: cstr) -> i32
+extern "C" fn getpid() -> i32
+
+// Runs `command` through the system shell and returns its exit status.
+pub fn run_shell(command: str) -> i32 {
+    return system(to_cstr(command))
+}
+
+// The current process id.
+pub fn process_id() -> i32 {
+    return getpid()
+}

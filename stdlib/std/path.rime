@@ -1,0 +1,87 @@
+// std // path
+//
+// Pure string path helpers for POSIX-style paths.
+//
+// Usage:
+//     use std.path
+//     use std.path.{basename, dirname, extension, join}
+
+// True when `path` starts with `/`.
+pub fn is_absolute(path: str) -> bool {
+    return path.starts_with("/")
+}
+
+// Final path component, ignoring trailing slashes.
+pub fn basename(path: str) -> str {
+    var end: i64 = path.len()
+    while end > 1 && path.slice(end - 1, end) == "/" {
+        end = end - 1
+    }
+    if end == 0 {
+        return ""
+    }
+    match path.slice(0, end).rfind("/") {
+        Some(i) => { return path.slice(i + 1, end) }
+        None => { return path.slice(0, end) }
+    }
+    return ""
+}
+
+// Parent directory of `path`, or `.` when there is no slash.
+pub fn dirname(path: str) -> str {
+    var end: i64 = path.len()
+    while end > 1 && path.slice(end - 1, end) == "/" {
+        end = end - 1
+    }
+    match path.slice(0, end).rfind("/") {
+        Some(i) => {
+            if i == 0 {
+                return "/"
+            }
+            return path.slice(0, i)
+        }
+        None => { return "." }
+    }
+    return "."
+}
+
+// Extension without the dot, or the empty string when absent.
+pub fn extension(path: str) -> str {
+    let base = basename(path)
+    match base.rfind(".") {
+        Some(i) => {
+            if i <= 0 {
+                return ""
+            }
+            return base.slice(i + 1, base.len())
+        }
+        None => { return "" }
+    }
+    return ""
+}
+
+// Basename without its extension.
+pub fn stem(path: str) -> str {
+    let base = basename(path)
+    match base.rfind(".") {
+        Some(i) => {
+            if i <= 0 {
+                return base
+            }
+            return base.slice(0, i)
+        }
+        None => { return base }
+    }
+    return base
+}
+
+// Joins a directory and a name with one slash.
+pub fn join(dir: str, name: str) -> String {
+    let out = string_new()
+    out.push(dir)
+    if dir.len() > 0 && !dir.ends_with("/") {
+        out.push("/")
+    }
+    out.push(name)
+    return out
+}

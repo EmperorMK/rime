@@ -1711,6 +1711,45 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    ldp x29, x30, [sp], #16\n";
     text << "    ret\n";
 
+    // file_seek(f, offset, whence) -> new position or -1
+    text << "    .p2align 2\n";
+    text << ".Lrime_file_seek:\n";
+    text << "    stp x29, x30, [sp, #-16]!\n";
+    text << "    mov x29, sp\n";
+    text << "    stp x19, x20, [sp, #-16]!\n";
+    text << "    mov x19, x0\n";
+    text << "    cbz x19, .Lrime_file_seek_fail\n";
+    text << "    ldr x0, [x19]\n";
+    text << "    cbz x0, .Lrime_file_seek_fail\n";
+    text << "    bl fseek\n";
+    text << "    cbnz x0, .Lrime_file_seek_fail\n";
+    text << "    ldr x0, [x19]\n";
+    text << "    bl ftell\n";
+    text << "    b .Lrime_file_seek_ret\n";
+    text << ".Lrime_file_seek_fail:\n";
+    text << "    mov x0, #-1\n";
+    text << ".Lrime_file_seek_ret:\n";
+    text << "    ldp x19, x20, [sp], #16\n";
+    text << "    mov sp, x29\n";
+    text << "    ldp x29, x30, [sp], #16\n";
+    text << "    ret\n";
+
+    // file_tell(f) -> position or -1
+    text << "    .p2align 2\n";
+    text << ".Lrime_file_tell:\n";
+    text << "    stp x29, x30, [sp, #-16]!\n";
+    text << "    mov x29, sp\n";
+    text << "    cbz x0, .Lrime_file_tell_fail\n";
+    text << "    ldr x0, [x0]\n";
+    text << "    cbz x0, .Lrime_file_tell_fail\n";
+    text << "    bl ftell\n";
+    text << "    b .Lrime_file_tell_ret\n";
+    text << ".Lrime_file_tell_fail:\n";
+    text << "    mov x0, #-1\n";
+    text << ".Lrime_file_tell_ret:\n";
+    text << "    ldp x29, x30, [sp], #16\n";
+    text << "    ret\n";
+
     text << "    .p2align 2\n";
     text << ".Lrime_file_flush:\n";
     text << "    cbz x0, .Lrime_file_flush_ret\n";

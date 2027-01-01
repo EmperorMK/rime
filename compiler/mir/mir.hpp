@@ -139,6 +139,8 @@ enum class MirRvalueKind : uint8_t {
     FileReadLine,
     FileReadAll,
     FileWrite,
+    FileSeek,         // f.seek(offset, whence) -> i64
+    FileTell,         // f.tell() -> i64
     TcpConnect,
     TcpIsOpen,
     TcpSend,

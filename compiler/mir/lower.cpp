@@ -1582,6 +1582,20 @@ private:
             return assign_to_temp(std::move(rv), sem_.bool_type());
         }
 
+        if (rc.kind == CallKind::FileSeek || rc.kind == CallKind::FileTell) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::FileSeek) ? MirRvalueKind::FileSeek
+                                                       : MirRvalueKind::FileTell;
+            rv.a = lower_expr(fa.a);
+            if (rc.kind == CallKind::FileSeek) {
+                rv.b = lower_expr(ast_.node_ids[n.list_start]);
+                rv.c = lower_expr(ast_.node_ids[n.list_start + 1]);
+            }
+            rv.type_id = sem_.i64_type();
+            return assign_to_temp(std::move(rv), sem_.i64_type());
+        }
+
         if (rc.kind == CallKind::FileFlush || rc.kind == CallKind::FileClose) {
             const auto& fa = ast_.nodes[n.a];
             MirStmt st;

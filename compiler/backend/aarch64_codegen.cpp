@@ -828,6 +828,25 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             text_ << "    bl .Lrime_file_write\n";
             return store_handle();
         }
+        case MirRvalueKind::FileSeek: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            if (!eval_operand(rv.b)) return false;
+            store_scratch(1, "x0");
+            if (!eval_operand(rv.c)) return false;
+            text_ << "    mov x2, x0\n";
+            load_scratch(1, "x1");
+            load_scratch(0, "x0");
+            text_ << "    bl .Lrime_file_seek\n";
+            return store_handle();
+        }
+        case MirRvalueKind::FileTell: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            text_ << "    bl .Lrime_file_tell\n";
+            return store_handle();
+        }
         default:
             return true;
     }

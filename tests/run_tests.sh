@@ -129,7 +129,7 @@ run_integration "str_find"           tests/integration/str_find.rime           $
 run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
-run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME"
+run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME"
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
@@ -137,6 +137,7 @@ run_integration "json_build"        tests/integration/json_build.rime         $'
 run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME"
 run_integration "http_keepalive"    tests/integration/http_keepalive.rime    $'true\ntrue\ntrue\nGET\n/one\ntrue\ntrue\ntrue\none\ntrue\ntrue\n/two\ntrue\ntrue\ntwo\ntrue\nfalse\ntrue\n1\nhelper\ntrue\nfalse' "$RIME"
 RIME_OS_TEST_ENV=from-env run_integration "stdlib_os" tests/integration/stdlib_os.rime $'true\n0\n0\n0\nfrom-env\nfrom-env\ntrue\nfallback2\nfalse\ntrue\ntrue\ntrue\nalpha\nbeta\ntrue\nfalse\ntrue\nalpha\nbeta\ntrue\nfalse\nfalse' "$RIME"
+run_integration "stdlib_breadth" tests/integration/stdlib_breadth.rime $'true\nfalse\ntrue\n1970\n1\n1\n0\n0\n0\n2023\n11\n14\n22\n13\n20\n2000\n2\n29\n951782400\n1700000000\n-1\ntrue\nfrom-rime\nfrom-rime\ntrue\ntrue\nfalse\ntrue\nhello\ntrue\ntrue\ntrue\n6\n-1\n3\n-1\nbcd\n42\n77\ntrue\nfalse\nfile.txt\n/a/b\ntxt\nfile\n/a/b/c.txt\n/a/b/c.txt\ntrue\ntrue\ninline-7\ntrue\nfalse\ntrue\ntrue\ntrue\n-1\n-1\n0\n6\nbeta\n11\n11\ngamma\n17\n18\n17\n-1\ntrue\nalpha\nbeta\ngamma\nfallback\n0\ntrue\ntrue\ntrue\nfalse\n0\ntrue' "$RIME"
 STD_IO_OUT="$(printf 'first\nsecond\nthird\nremaining' | "$RIME" run tests/integration/std_io.rime 2>&1)"
 [[ "$STD_IO_OUT" == $'alpha\n\nfirst\nsecond\nthird\nremaining' ]] \
     && pass "std io helpers" || fail "std io helpers got [$STD_IO_OUT]"
@@ -307,7 +308,7 @@ run_integration "str_find"           tests/integration/str_find.rime           $
 run_integration "str_methods"        tests/integration/str_methods.rime        $'true\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "str_prefix"         tests/integration/str_prefix.rime         $'true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse' "$RIME_SAN"
 run_integration "str_trim_parse"     tests/integration/str_trim_parse.rime     $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
-run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue' "$RIME_SAN"
+run_integration "http_parse"         tests/integration/http_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "json_parse"         tests/integration/json_parse.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse' "$RIME_SAN"
 run_integration "json_unescape"      tests/integration/json_unescape.rime      $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
 run_integration "json_array"        tests/integration/json_array.rime         $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME_SAN"
@@ -315,6 +316,7 @@ run_integration "json_build"        tests/integration/json_build.rime         $'
 run_integration "http_server"       tests/integration/http_server.rime        $'true\ntrue\ntrue\ntrue\nGET\n/hello?name=rime\n/hello\nname=rime\nHTTP/1.1\nyes\nnone\nlocalhost\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nhello, rime\ntrue\ntrue\ntrue\ntrue\ntrue\nping\ntrue\ntrue\ntrue\ntrue\nfalse' "$RIME_SAN"
 run_integration "http_keepalive"    tests/integration/http_keepalive.rime    $'true\ntrue\ntrue\nGET\n/one\ntrue\ntrue\ntrue\none\ntrue\ntrue\n/two\ntrue\ntrue\ntwo\ntrue\nfalse\ntrue\n1\nhelper\ntrue\nfalse' "$RIME_SAN"
 RIME_OS_TEST_ENV=from-env run_integration "stdlib_os" tests/integration/stdlib_os.rime $'true\n0\n0\n0\nfrom-env\nfrom-env\ntrue\nfallback2\nfalse\ntrue\ntrue\ntrue\nalpha\nbeta\ntrue\nfalse\ntrue\nalpha\nbeta\ntrue\nfalse\nfalse' "$RIME_SAN"
+run_integration "stdlib_breadth" tests/integration/stdlib_breadth.rime $'true\nfalse\ntrue\n1970\n1\n1\n0\n0\n0\n2023\n11\n14\n22\n13\n20\n2000\n2\n29\n951782400\n1700000000\n-1\ntrue\nfrom-rime\nfrom-rime\ntrue\ntrue\nfalse\ntrue\nhello\ntrue\ntrue\ntrue\n6\n-1\n3\n-1\nbcd\n42\n77\ntrue\nfalse\nfile.txt\n/a/b\ntxt\nfile\n/a/b/c.txt\n/a/b/c.txt\ntrue\ntrue\ninline-7\ntrue\nfalse\ntrue\ntrue\ntrue\n-1\n-1\n0\n6\nbeta\n11\n11\ngamma\n17\n18\n17\n-1\ntrue\nalpha\nbeta\ngamma\nfallback\n0\ntrue\ntrue\ntrue\nfalse\n0\ntrue' "$RIME_SAN"
 run_integration "vec_dynamic"        tests/integration/vec_dynamic.rime         $'0\n2\ntrue\n10\ntrue\nfalse\n2\n0\nnone\ntrue\n100\nfalse\n81\n9\n9\nfalse\n100\n2\n1\n0\ntrue\nnone\n0\ntrue' "$RIME_SAN"
 run_integration "slice_lifetime"     tests/integration/slice_lifetime.rime      $'3\n20\n4\n20\n40\n10\n0' "$RIME_SAN"
 run_integration "vec_stdlib"         tests/integration/vec_stdlib.rime          $'2\ntrue\n2\n8' "$RIME_SAN"
@@ -909,6 +911,19 @@ if [[ "$FMT_COMPACT" == *$'pub struct Pair {\n    x: i64,\n    y: i64\n}'* \
     pass "tooling fmt AST-guided block and declaration layout"
 else
     fail "tooling fmt AST-guided got [$FMT_COMPACT]"
+fi
+
+cat >"$TMP_P7/long.rime" <<'EOF'
+fn main() -> i32 { let value: i64 = very_long_function_name(100000, 200000, 300000, 400000, 500000, 600000, 700000, 800000, 900000, 1000000, 1100000, 1200000); return 0; }
+EOF
+FMT_LONG="$("$RIME" fmt "$TMP_P7/long.rime")"
+printf '%s\n' "$FMT_LONG" > "$TMP_P7/long_fmt.rime"
+FMT_LONG_MAX="$(printf '%s\n' "$FMT_LONG" | awk '{ if (length($0) > m) m = length($0) } END { print m }')"
+if [[ "$FMT_LONG" == *$',\n'* && "$FMT_LONG_MAX" -le 100 ]] \
+   && "$RIME" fmt --check "$TMP_P7/long_fmt.rime" >/dev/null 2>&1; then
+    pass "tooling fmt wraps long lines at token boundaries"
+else
+    fail "tooling fmt long lines (max=$FMT_LONG_MAX) got [$FMT_LONG]"
 fi
 
 cat >"$TMP_P7/lint.rime" <<'EOF'
@@ -2074,7 +2089,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
+for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \

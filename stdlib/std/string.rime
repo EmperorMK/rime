@@ -4,9 +4,10 @@
 //
 // Usage:
 //     use std.string
+//     use std.string.{trim, contains, find_or_negative}
 //
 // Note: C string functions receive a `str` as a NUL-terminated `const char*`,
-// which is valid for string literals (the only str values created so far).
+// which is valid for string literals.
 
 extern "C" fn strlen(s: str) -> usize
 
@@ -20,4 +21,52 @@ pub fn is_empty(s: str) -> bool {
 
 pub fn equals_literal(a: str, b: str) -> bool {
     return a == b
+}
+
+pub fn trim(s: str) -> str {
+    return s.trim()
+}
+
+pub fn contains(s: str, needle: str) -> bool {
+    return s.contains(needle)
+}
+
+pub fn starts_with(s: str, prefix: str) -> bool {
+    return s.starts_with(prefix)
+}
+
+pub fn ends_with(s: str, suffix: str) -> bool {
+    return s.ends_with(suffix)
+}
+
+// Byte offset of the first occurrence of `needle`, or -1 when absent.
+pub fn find(s: str, needle: str) -> i64 {
+    match s.find(needle) {
+        Some(index) => { return index }
+        None => { return -1 }
+    }
+    return -1
+}
+
+// Byte offset of the last occurrence of `needle`, or -1 when absent.
+pub fn rfind(s: str, needle: str) -> i64 {
+    match s.rfind(needle) {
+        Some(index) => { return index }
+        None => { return -1 }
+    }
+    return -1
+}
+
+// Returns `s.slice(start, end)`.
+pub fn slice(s: str, start: i64, end: i64) -> str {
+    return s.slice(start, end)
+}
+
+// Parses a signed 64-bit integer, or returns `fallback` when `s` is not one.
+pub fn parse_i64_or(s: str, fallback: i64) -> i64 {
+    match s.parse_i64() {
+        Some(value) => { return value }
+        None => { return fallback }
+    }
+    return fallback
 }

@@ -43,6 +43,8 @@ bool is_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::FileReadLine:
         case MirRvalueKind::FileReadAll:
         case MirRvalueKind::FileWrite:
+        case MirRvalueKind::FileSeek:
+        case MirRvalueKind::FileTell:
         case MirRvalueKind::StringNew:
         case MirRvalueKind::StringFrom:
         case MirRvalueKind::StringLen:
@@ -87,6 +89,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::ArgsIndex ||
            k == MirRvalueKind::FileOpen ||
            k == MirRvalueKind::FileWrite ||
+           k == MirRvalueKind::FileSeek ||
            k == MirRvalueKind::TcpConnect ||
            k == MirRvalueKind::TcpSend ||
            k == MirRvalueKind::TcpRecv ||
@@ -113,7 +116,7 @@ bool rvalue_uses_b(MirRvalueKind k) {
 
 bool rvalue_uses_c(MirRvalueKind k) {
     return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice;
+           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {

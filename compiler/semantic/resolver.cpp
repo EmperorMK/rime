@@ -1817,6 +1817,18 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.bool_type();
                 return sem_.bool_type();
             }
+            if (member == "seek" && raw_args.size() == 2) {
+                check_expr(raw_args[0], sem_.i64_type());
+                check_expr(raw_args[1], sem_.i64_type());
+                cur_meta().calls[id] = {CallKind::FileSeek, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "tell" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::FileTell, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
             if (member == "flush" && raw_args.empty()) {
                 cur_meta().calls[id] = {CallKind::FileFlush, kInvalidId, 0, sem_.unit_type()};
                 cur_meta().node_types[id] = sem_.unit_type();
@@ -1827,7 +1839,7 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
                 cur_meta().node_types[id] = sem_.unit_type();
                 return sem_.unit_type();
             }
-            diags_.error("E0506", "File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.flush()', and '.close()'", callee.name);
+            diags_.error("E0506", "File supports '.is_open()', '.read_line()', '.read_all()', '.write(data)', '.seek(offset, whence)', '.tell()', '.flush()', and '.close()'", callee.name);
             return 0;
         }
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::TcpStream) {

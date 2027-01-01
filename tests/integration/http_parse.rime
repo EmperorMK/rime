@@ -29,5 +29,19 @@ pub fn main() -> i32 {
         Some(code) => println(code == 404)
         None => println(false)
     }
+
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n"
+    println(http_is_chunked(chunked))
+    println(http_is_chunked(raw))
+    println(http_response_complete(chunked))
+    let partial = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n"
+    println(http_response_complete(partial))
+    println(http_decoded_body(chunked).as_str() == "wikipedia")
+    let built = http_response_chunked(200, "text/plain", "hello", true)
+    println(built.as_str().contains("Transfer-Encoding: chunked\r\n"))
+    println(http_decoded_body(built.as_str()).as_str() == "hello")
+    let trailer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\nX-Trailer: yes\r\n\r\n"
+    println(http_response_complete(trailer))
+    println(http_decoded_body(trailer).as_str() == "a")
     return 0
 }

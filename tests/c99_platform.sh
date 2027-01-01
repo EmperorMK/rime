@@ -114,7 +114,7 @@ HELLO_EXPECTED="hello from rime"
 VEC_EXPECTED=$'10\n30\nworld\n60'
 MODULES_EXPECTED=$'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024'
 JSON_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse'
-HTTP_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue'
+HTTP_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue'
 
 # Default backend selection: native on Linux x86-64 and Linux aarch64, portable C99 elsewhere.
 check_run_default "hello" tests/integration/hello.rime "$HELLO_EXPECTED"

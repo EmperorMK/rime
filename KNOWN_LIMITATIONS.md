@@ -79,17 +79,26 @@ Nothing here is claimed as implemented elsewhere.
   `string_from(str) -> String`; methods `.len() -> i64`, `.is_empty() -> bool`,
   `.push(data: str)`, `.push_char(c: char)`, `.clear()`, `.as_str() -> str`;
   automatically freed at scope exit. `std.alloc.string` adds `concat`, `join3`,
-  and `repeat`. There is no indexing or slicing on `String` itself (use `.as_str()` with `str.slice`), and no conversion from `String` to an owned `str`.
+  and `repeat`; `std.string` wraps the built-in `str` methods as
+  `trim`, `contains`, `starts_with`, `ends_with`, `find`, `rfind`,
+  `slice`, and `parse_i64_or`. There is no indexing or slicing on `String`
+  itself (use `.as_str()` with `str.slice`), and no conversion from `String`
+  to an owned `str`.
 - **File IO is basic:** built-in `file_open(path, mode)` returns a `File` handle
-  with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`, `.flush()`, and
+  with `.is_open()`, `.read_line()`, `.read_all()`, `.write(data)`,
+  `.seek(offset, whence) -> i64`, `.tell() -> i64`, `.flush()`, and
   `.close()` (auto-closed at scope exit), plus `std.fs` helpers `read_file`,
-  `write_file`, `append_file`, `exists`, `remove_file`, and `rename_path`.
-  There is no seek, directory listing, or binary buffer type yet.
-- **Time and environment are minimal:** `std.time` exposes `unix_seconds()` and
-  `sleep_ms(ms)` via libc `time`/`usleep`; `std.env` exposes `env_get`,
-  `env_or`, and `env_is_set` via libc `getenv` (an empty value is
-  indistinguishable from an unset variable). There are no timezone/calendar
-  APIs, environment mutation, or subprocess/OS modules yet.
+  `read_file_or`, `read_file_or_empty`, `write_file`, `append_file`,
+  `copy_file`, `exists`, `create_dir`, `remove_dir`, `remove_file`,
+  `rename_path`, and `file_size`, with `SEEK_SET`/`SEEK_CUR`/`SEEK_END`
+  constants. There is no directory listing or binary buffer type yet.
+- **Time, environment, and process are basic:** `std.time` exposes
+  `unix_seconds()`, `sleep_ms(ms)`, `is_leap_year(year)`, `utc_from_unix(seconds)`
+  returning a `UtcTime` struct, and `unix_from_utc(year, month, day, hour, minute,
+  second)`; `std.env` exposes `env_get`, `env_or`, `env_is_set`, `env_set`, and
+  `env_unset` via libc `getenv`/`setenv`/`unsetenv`; `std.process` exposes
+  `run_shell(command)` and `process_id()` via libc `system`/`getpid`. There are
+  no timezone/local-calendar APIs, monotonic clock, or signal/pipe handling yet.
 - **Networking is basic:** TCP only. `tcp_connect(host, port)` returns a
   `TcpStream` handle with `.is_open()`, `.send(data) -> i64`,
   `.recv(max) -> str?` (runtime buffer, valid until the next receive), and
@@ -98,9 +107,10 @@ Nothing here is claimed as implemented elsewhere.
   and `.close()`. Handles are auto-closed at scope exit. Implemented on both
   the C99 and native x86-64 backends. There is
   no UDP; HTTP/1.1 client and server helpers live in `std.http`, including
-  `Connection: keep-alive` building, `http_read_response`, and
-  `http_serve_keepalive` (Content-Length-delimited responses; no chunked
-  transfer encoding or pipelining).
+  `Connection: keep-alive` building, `http_read_response`, chunked transfer
+  encoding (`http_is_chunked`, `http_chunked_body_complete`,
+  `http_chunked_decode_body`, `http_decoded_body`, `http_response_chunked`,
+  `http_send_response_chunked`), and `http_serve_keepalive` (no pipelining).
 - **TLS client is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
@@ -170,7 +180,9 @@ Nothing here is claimed as implemented elsewhere.
 - **`rime fmt`** uses the parsed AST to lay out block and declaration boundaries
   (one statement/field per line, proper block indentation) while preserving
   comments and literals, and validates the formatted output by parsing it and
-  comparing the token stream before accepting it. It does not re-wrap long lines.
+  comparing the token stream before accepting it. Lines longer than 100 columns
+  wrap at safe comma/operator token boundaries (commas, `&&`, `||`, `+`) and the
+  result is checked to be idempotent.
 - **`rime test`** writes a synthesized runner (`rime_test_<pid>.rime`) into the
   test file's directory (falling back to the temp directory).
 
@@ -231,7 +243,7 @@ aggregates:
   Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 57 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 58 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
@@ -270,7 +282,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 57 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 58 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -284,7 +296,7 @@ backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
 `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
 and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 57 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 58 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container

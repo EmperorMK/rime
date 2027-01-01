@@ -27,6 +27,23 @@ pub fn print_newline() {
     println("")
 }
 
+// Inline (no trailing newline) variants of the print helpers.
+pub fn print_i64_inline(value: i64) {
+    print(value)
+}
+
+pub fn print_bool_inline(value: bool) {
+    print(value)
+}
+
+pub fn print_str_inline(value: str) {
+    print(value)
+}
+
+pub fn print_f64_inline(value: f64) {
+    print(value)
+}
+
 // Reads one line from stdin without the trailing newline, or None at EOF.
 pub fn stdin_read_line() -> str? {
     return read_line()
@@ -39,6 +56,15 @@ pub fn stdin_read_line_or_empty() -> str {
         None => { return "" }
     }
     return ""
+}
+
+// Reads one line from stdin and parses it as i64, or None at EOF or on invalid input.
+pub fn stdin_read_i64() -> i64? {
+    match read_line() {
+        Some(line) => { return line.parse_i64() }
+        None => { return None }
+    }
+    return None
 }
 
 // Reads all remaining stdin into one string.
