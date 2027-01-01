@@ -15,6 +15,18 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
 
     text << "    .section .text\n";
 
+    auto emit_sockaddr_ipv4_head = [&]() {
+        if (target_os == NativeTargetOS::MacOS) {
+            text << "    mov w0, #16\n";
+            text << "    strb w0, [sp]\n";
+            text << "    mov w0, #2\n";
+            text << "    strb w0, [sp, #1]\n";
+        } else {
+            text << "    mov w0, #2\n";
+            text << "    strh w0, [sp]\n";
+        }
+    };
+
     // str_eq(x0 p1, x1 l1, x2 p2, x3 l2) -> x0 0/1
     text << "    .p2align 2\n";
     text << ".Lrime_str_eq:\n";
@@ -1817,8 +1829,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w19\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -1877,8 +1888,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w19\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -2156,8 +2166,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w19\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -2213,8 +2222,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w19\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -2341,8 +2349,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x23, x0\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w22\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -2899,8 +2906,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    strb wzr, [x23, x20]\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w21\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";
@@ -3194,8 +3200,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    b.ne .Lrime_tls_listen_fail_ctx\n";
     text << "    sub sp, sp, #16\n";
     text << "    stp xzr, xzr, [sp]\n";
-    text << "    mov w0, #2\n";
-    text << "    strh w0, [sp]\n";
+    emit_sockaddr_ipv4_head();
     text << "    rev16 w1, w19\n";
     text << "    strh w1, [sp, #2]\n";
     text << "    mov w0, #2\n";

@@ -47,13 +47,6 @@ if command -v timeout >/dev/null 2>&1; then
 elif command -v gtimeout >/dev/null 2>&1; then
     TIMEOUT_BIN=gtimeout
 fi
-to_run() {
-    if [ -n "$TIMEOUT_BIN" ]; then
-        "$TIMEOUT_BIN" 30 "$@"
-    else
-        "$@"
-    fi
-}
 
 # TLS is optional on macOS: use the same Homebrew search paths as the driver.
 HAVE_TLS=0
