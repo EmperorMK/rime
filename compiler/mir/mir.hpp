@@ -149,6 +149,13 @@ enum class MirRvalueKind : uint8_t {
     TcpAccept,
     TcpListenerPort,
     TcpListenerIsOpen,
+    UdpBind,          // udp_bind(host, port)
+    UdpConnect,       // udp_connect(host, port)
+    UdpIsOpen,        // s.is_open()
+    UdpPort,          // s.port()
+    UdpSend,          // s.send(data)
+    UdpSendTo,        // s.send_to(host, port, data)
+    UdpRecv,          // s.recv(max)
     TlsConnect,       // tls_connect(host, port)
     TlsConnectInsecure, // tls_connect_insecure(host, port)
     TlsIsOpen,        // t.is_open()
@@ -237,6 +244,8 @@ enum class MirStmtKind : uint8_t {
     TcpFree,        // rime_tcp_free(local)
     TcpListenerClose, // l.close()
     TcpListenerFree,  // rime_tcp_listener_free(local)
+    UdpClose,         // s.close()
+    UdpFree,          // rime_udp_free(local)
     TlsClose,      // t.close()
     TlsFree,       // rime_tls_free(local)
     StringPush,    // s.push(data)

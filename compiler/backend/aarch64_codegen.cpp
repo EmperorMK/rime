@@ -756,6 +756,83 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             text_ << end_lbl << ":\n";
             return true;
         }
+        case MirRvalueKind::UdpBind:
+        case MirRvalueKind::UdpConnect: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            store_scratch(1, "x1");
+            if (!eval_operand(rv.b)) return false;
+            text_ << "    mov x2, x0\n";
+            load_scratch(0, "x0");
+            load_scratch(1, "x1");
+            text_ << "    bl "
+                  << (rv.kind == MirRvalueKind::UdpBind ? ".Lrime_udp_bind"
+                                                       : ".Lrime_udp_connect")
+                  << "\n";
+            return store_handle();
+        }
+        case MirRvalueKind::UdpIsOpen:
+        case MirRvalueKind::UdpPort: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            text_ << "    bl "
+                  << (rv.kind == MirRvalueKind::UdpIsOpen ? ".Lrime_udp_is_open"
+                                                          : ".Lrime_udp_port")
+                  << "\n";
+            return store_handle();
+        }
+        case MirRvalueKind::UdpSend: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            if (!eval_operand(rv.b)) return false;
+            text_ << "    mov x2, x1\n";
+            text_ << "    mov x1, x0\n";
+            load_scratch(0, "x0");
+            text_ << "    bl .Lrime_udp_send\n";
+            return store_handle();
+        }
+        case MirRvalueKind::UdpSendTo: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            if (!eval_operand(rv.b)) return false;
+            store_scratch(1, "x0");
+            store_scratch(2, "x1");
+            if (!eval_operand(rv.c)) return false;
+            store_scratch(3, "x0");
+            if (!eval_operand(rv.fields.empty() ? rv.a : rv.fields[0].value)) return false;
+            store_scratch(4, "x0");
+            store_scratch(5, "x1");
+            for (int i = 0; i < 6; ++i) load_scratch(i, "x" + std::to_string(i));
+            text_ << "    bl .Lrime_udp_send_to\n";
+            return store_handle();
+        }
+        case MirRvalueKind::UdpRecv: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            if (!eval_operand(rv.b)) return false;
+            store_scratch(1, "x0");
+            TypeId lt = 0;
+            if (!place_type(st.lhs, lt)) return false;
+            if (!emit_place_addr(st.lhs, "x11")) return false;
+            zero_bytes("x11", 0, value_bytes(lt));
+            if (!emit_place_addr(st.lhs, "x11")) return false;
+            emit_add_imm("x11", static_cast<int>(layouts_.option_value_offset(lt)));
+            text_ << "    mov x2, x11\n";
+            load_scratch(0, "x0");
+            load_scratch(1, "x1");
+            text_ << "    bl .Lrime_udp_recv\n";
+            const std::string end_lbl = new_label("udprecv_end");
+            text_ << "    cbz x0, " << end_lbl << "\n";
+            if (!emit_place_addr(st.lhs, "x11")) return false;
+            text_ << "    mov w12, #1\n";
+            text_ << "    strb w12, [x11]\n";
+            text_ << end_lbl << ":\n";
+            return true;
+        }
         case MirRvalueKind::FileOpen: {
             handled = true;
             if (!eval_operand(rv.a)) return false;
@@ -1371,6 +1448,17 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
             emit_addr_dist("x9", slot_[st.local]);
             text_ << "    ldr x0, [x9]\n";
             text_ << "    bl .Lrime_tcp_listener_free\n";
+            return true;
+        }
+        case MirStmtKind::UdpClose: {
+            if (!eval_operand(st.op)) return false;
+            text_ << "    bl .Lrime_udp_close\n";
+            return true;
+        }
+        case MirStmtKind::UdpFree: {
+            emit_addr_dist("x9", slot_[st.local]);
+            text_ << "    ldr x0, [x9]\n";
+            text_ << "    bl .Lrime_udp_free\n";
             return true;
         }
         case MirStmtKind::RegionWrite: {

@@ -157,6 +157,7 @@ run_integration "container_drop"     tests/integration/container_drop.rime      
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME"
 run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME"
+run_integration "udp_self"           tests/integration/udp_self.rime            $'true\ntrue\ntrue\n4\nping\ntrue\n4\npong\ntrue\n5\npong2\n0\n0\nfalse' "$RIME"
 
 # TCP echo test: starts a local echo server on a fixed loopback port.
 if command -v python3 >/dev/null 2>&1; then
@@ -332,6 +333,7 @@ run_integration "container_drop"     tests/integration/container_drop.rime      
 run_integration "map_stdlib"         tests/integration/map_stdlib.rime          $'1\n2\n-1' "$RIME_SAN"
 run_integration "map_keys"           tests/integration/map_keys.rime            $'3\n6\n60\n3\n2\n0\n9\n2' "$RIME_SAN"
 run_integration "tcp_self"           tests/integration/tcp_self.rime            $'true\ntrue\ntrue\ntrue\n4\nping\npong\nfalse' "$RIME_SAN"
+run_integration "udp_self"           tests/integration/udp_self.rime            $'true\ntrue\ntrue\n4\nping\ntrue\n4\npong\ntrue\n5\npong2\n0\n0\nfalse' "$RIME_SAN"
 
 echo "=== Negative & diagnostic tests (build/rime-san ASan+UBSan) ==="
 run_negative "immutable_assign"        tests/negative/immutable_assign.rime        "E0244" "$RIME_SAN"
@@ -368,6 +370,8 @@ run_negative "file_bad_method"      tests/negative/file_bad_method.rime       "E
 run_negative "file_open_bad_args"   tests/negative/file_open_bad_args.rime    "E0231" "$RIME_SAN"
 run_negative "string_bad_method"   tests/negative/string_bad_method.rime    "E0506" "$RIME_SAN"
 run_negative "string_from_bad_args" tests/negative/string_from_bad_args.rime "E0231" "$RIME_SAN"
+run_negative "udp_bad_method"      tests/negative/udp_bad_method.rime       "E0506" "$RIME_SAN"
+run_negative "udp_bad_args"        tests/negative/udp_bad_args.rime         "E0231" "$RIME_SAN"
 
 echo "=== Adversarial memory-safety tests (build/rime-san ASan+UBSan) ==="
 run_negative "use_after_move"          tests/adversarial_memory/use_after_move.rime          "E0401" "$RIME_SAN"

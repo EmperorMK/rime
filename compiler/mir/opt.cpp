@@ -57,6 +57,11 @@ bool is_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::TcpRecv:
         case MirRvalueKind::TcpListen:
         case MirRvalueKind::TcpAccept:
+        case MirRvalueKind::UdpBind:
+        case MirRvalueKind::UdpConnect:
+        case MirRvalueKind::UdpSend:
+        case MirRvalueKind::UdpSendTo:
+        case MirRvalueKind::UdpRecv:
         case MirRvalueKind::TlsConnect:
         case MirRvalueKind::TlsConnectInsecure:
         case MirRvalueKind::TlsSend:
@@ -94,6 +99,11 @@ bool rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::TcpSend ||
            k == MirRvalueKind::TcpRecv ||
            k == MirRvalueKind::TcpListen ||
+           k == MirRvalueKind::UdpBind ||
+           k == MirRvalueKind::UdpConnect ||
+           k == MirRvalueKind::UdpSend ||
+           k == MirRvalueKind::UdpSendTo ||
+           k == MirRvalueKind::UdpRecv ||
            k == MirRvalueKind::TlsConnect ||
            k == MirRvalueKind::TlsConnectInsecure ||
            k == MirRvalueKind::TlsSend ||
@@ -116,7 +126,8 @@ bool rvalue_uses_b(MirRvalueKind k) {
 
 bool rvalue_uses_c(MirRvalueKind k) {
     return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek;
+           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
+           k == MirRvalueKind::UdpSendTo;
 }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {
@@ -317,6 +328,7 @@ void for_each_stmt_read(Stmt& st, Fn&& fn) {
         case MirStmtKind::MapClear:
         case MirStmtKind::TcpClose:
         case MirStmtKind::TcpListenerClose:
+        case MirStmtKind::UdpClose:
         case MirStmtKind::TlsClose:
             fn(st.op);
             return;
@@ -435,7 +447,8 @@ bool propagate_enum_move_alias_once(MirFn& fn, const SemanticInfo& sem, MirOptSt
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                        st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                        st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree ||
+                       st.kind == MirStmtKind::TlsFree) {
                 if (st.local < n) ++other_cnt[st.local];
             } else if (st.kind == MirStmtKind::RegionWrite) {
                 if (st.lhs.local < n) ++other_cnt[st.lhs.local];
@@ -713,13 +726,15 @@ bool eliminate_dead_temps(MirFn& fn, MirOptStats& stats) {
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                        st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                        st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree ||
+                       st.kind == MirStmtKind::TlsFree) {
                 used.insert(st.local);
             } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
                        st.kind == MirStmtKind::FileFlush || st.kind == MirStmtKind::FileClose ||
                        st.kind == MirStmtKind::StringClear || st.kind == MirStmtKind::VecClear ||
                        st.kind == MirStmtKind::MapClear || st.kind == MirStmtKind::TcpClose ||
-                       st.kind == MirStmtKind::TcpListenerClose || st.kind == MirStmtKind::TlsClose) {
+                       st.kind == MirStmtKind::TcpListenerClose || st.kind == MirStmtKind::UdpClose ||
+                       st.kind == MirStmtKind::TlsClose) {
                 mark_operand_reads(st.op, used);
             } else if (st.kind == MirStmtKind::StringPush || st.kind == MirStmtKind::StringPushChar ||
                        st.kind == MirStmtKind::VecPush) {
@@ -806,7 +821,8 @@ bool verify_mir(const MirProgram& prog, const SemanticInfo& sem, std::string& er
                     st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                     st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                     st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                    st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                    st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree ||
+                    st.kind == MirStmtKind::TlsFree) {
                     if (st.local >= fn.locals.size()) {
                         error = "MIR verify failed in '" + fn.name + "': drop/free local out of range";
                         return false;

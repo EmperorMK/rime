@@ -2054,7 +2054,7 @@ bool is_pointer_local_kind(TypeKind k) {
            k == TypeKind::Args || k == TypeKind::File || k == TypeKind::String ||
            k == TypeKind::Vec || k == TypeKind::Slice || k == TypeKind::Map ||
            k == TypeKind::TcpStream || k == TypeKind::TcpListener ||
-           k == TypeKind::TlsStream || k == TypeKind::CStr ||
+           k == TypeKind::TlsStream || k == TypeKind::UdpSocket || k == TypeKind::CStr ||
            k == TypeKind::Function;
 }
 
@@ -2585,6 +2585,7 @@ bool collect_leaf_classes_abi(const SemanticInfo& sem, Layouts& layouts, TypeId 
         case TypeKind::TcpStream:
         case TypeKind::TcpListener:
         case TypeKind::TlsStream:
+        case TypeKind::UdpSocket:
         case TypeKind::Channel:
         case TypeKind::AtomicI64:
         case TypeKind::Task:
@@ -2914,6 +2915,10 @@ void emit_elem_dtor_thunks(std::ostringstream& text, const MirProgram& mir,
                 break;
             case TypeKind::TlsStream:
                 if (mir.uses_tls) text << "    movq (%rdi), %rdi\n    jmp .Lrime_tls_free\n";
+                else text << "    ret\n";
+                break;
+            case TypeKind::UdpSocket:
+                if (mir.uses_sockets) text << "    movq (%rdi), %rdi\n    jmp .Lrime_udp_free\n";
                 else text << "    ret\n";
                 break;
             case TypeKind::Vec:
@@ -3560,6 +3565,13 @@ private:
                     case MirRvalueKind::TcpAccept:
                     case MirRvalueKind::TcpListenerPort:
                     case MirRvalueKind::TcpListenerIsOpen:
+                    case MirRvalueKind::UdpBind:
+                    case MirRvalueKind::UdpConnect:
+                    case MirRvalueKind::UdpIsOpen:
+                    case MirRvalueKind::UdpPort:
+                    case MirRvalueKind::UdpSend:
+                    case MirRvalueKind::UdpSendTo:
+                    case MirRvalueKind::UdpRecv:
                     case MirRvalueKind::TlsConnect:
                     case MirRvalueKind::TlsConnectInsecure:
                     case MirRvalueKind::TlsIsOpen:
@@ -3716,6 +3728,7 @@ private:
                 k == TypeKind::String || k == TypeKind::Vec || k == TypeKind::Slice ||
                 k == TypeKind::Map || k == TypeKind::TcpStream ||
                 k == TypeKind::TcpListener || k == TypeKind::TlsStream ||
+                k == TypeKind::UdpSocket ||
                 (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
                 // Region reference / arena handle / concurrency handle: a pointer
                 // (or a rime_scope value for concurrent scopes).
@@ -4344,7 +4357,8 @@ private:
                     return true;
                 }
                 if (st.rhs.kind == MirRvalueKind::TcpRecv ||
-                    st.rhs.kind == MirRvalueKind::TlsRecv) {
+                    st.rhs.kind == MirRvalueKind::TlsRecv ||
+                    st.rhs.kind == MirRvalueKind::UdpRecv) {
                     int off = 0; TypeId t = 0; bool via_ptr = false;
                     if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
                     const int size = static_cast<int>(layouts_.of(t).size);
@@ -4368,7 +4382,8 @@ private:
                     }
                     text_ << "    call "
                           << (st.rhs.kind == MirRvalueKind::TcpRecv ? ".Lrime_tcp_recv"
-                                                                     : ".Lrime_tls_recv")
+                                                               : (st.rhs.kind == MirRvalueKind::TlsRecv ? ".Lrime_tls_recv"
+                                                                                                         : ".Lrime_udp_recv"))
                           << "\n";
                     if (via_ptr) {
                         text_ << "    movq " << mem(scratch_ + 24) << ", %r11\n";
@@ -4716,6 +4731,15 @@ private:
             case MirStmtKind::TcpListenerFree:
                 text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
                 text_ << "    call .Lrime_tcp_listener_free\n";
+                return true;
+            case MirStmtKind::UdpClose:
+                if (!eval_operand(st.op)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_udp_close\n";
+                return true;
+            case MirStmtKind::UdpFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_udp_free\n";
                 return true;
             case MirStmtKind::TlsClose:
                 if (!eval_operand(st.op)) return false;
@@ -5407,8 +5431,62 @@ private:
                 text_ << "    call .Lrime_tls_connect\n";
                 return true;
             }
+            case MirRvalueKind::UdpBind:
+            case MirRvalueKind::UdpConnect: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                text_ << "    movq %rdx, " << mem(scratch_ + 8) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, %rdx\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    movq " << mem(scratch_ + 8) << ", %rsi\n";
+                text_ << "    call "
+                      << (rv.kind == MirRvalueKind::UdpBind ? ".Lrime_udp_bind"
+                                                              : ".Lrime_udp_connect")
+                      << "\n";
+                return true;
+            }
+            case MirRvalueKind::UdpIsOpen:
+            case MirRvalueKind::UdpPort: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call "
+                      << (rv.kind == MirRvalueKind::UdpIsOpen ? ".Lrime_udp_is_open"
+                                                               : ".Lrime_udp_port")
+                      << "\n";
+                return true;
+            }
+            case MirRvalueKind::UdpSend: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, %rsi\n";
+                text_ << "    movq %rdx, %rdx\n";
+                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                text_ << "    call .Lrime_udp_send\n";
+                return true;
+            }
+            case MirRvalueKind::UdpSendTo: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 40) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 48) << "\n";
+                text_ << "    movq %rdx, " << mem(scratch_ + 56) << "\n";
+                if (!eval_operand(rv.c)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 64) << "\n";
+                if (!eval_operand(rv.fields.empty() ? rv.a : rv.fields[0].value)) return false;
+                text_ << "    movq %rax, %r8\n";
+                text_ << "    movq %rdx, %r9\n";
+                text_ << "    movq " << mem(scratch_ + 40) << ", %rdi\n";
+                text_ << "    movq " << mem(scratch_ + 48) << ", %rsi\n";
+                text_ << "    movq " << mem(scratch_ + 56) << ", %rdx\n";
+                text_ << "    movq " << mem(scratch_ + 64) << ", %rcx\n";
+                text_ << "    call .Lrime_udp_send_to\n";
+                return true;
+            }
             case MirRvalueKind::TcpRecv:
             case MirRvalueKind::TlsRecv:
+            case MirRvalueKind::UdpRecv:
                 return fail("native backend: socket receive must be handled by assignment");
             default:
                 return fail("native backend: unsupported rvalue");
@@ -7801,6 +7879,11 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::TcpSend ||
            k == MirRvalueKind::TcpRecv ||
            k == MirRvalueKind::TcpListen ||
+           k == MirRvalueKind::UdpBind ||
+           k == MirRvalueKind::UdpConnect ||
+           k == MirRvalueKind::UdpSend ||
+           k == MirRvalueKind::UdpSendTo ||
+           k == MirRvalueKind::UdpRecv ||
            k == MirRvalueKind::TlsConnect ||
            k == MirRvalueKind::TlsConnectInsecure ||
            k == MirRvalueKind::TlsSend ||
@@ -7823,7 +7906,8 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
 
 bool native_rvalue_uses_c(MirRvalueKind k) {
     return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek;
+           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
+           k == MirRvalueKind::UdpSendTo;
 }
 
 // Applies `fn` to every operand read by a statement, mirroring the shared MIR
@@ -7851,6 +7935,7 @@ void native_for_each_stmt_read(Stmt& st, Fn&& fn) {
         case MirStmtKind::MapClear:
         case MirStmtKind::TcpClose:
         case MirStmtKind::TcpListenerClose:
+        case MirStmtKind::UdpClose:
         case MirStmtKind::TlsClose:
             fn(st.op);
             return;
@@ -7909,6 +7994,11 @@ bool native_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::TcpRecv:
         case MirRvalueKind::TcpListen:
         case MirRvalueKind::TcpAccept:
+        case MirRvalueKind::UdpBind:
+        case MirRvalueKind::UdpConnect:
+        case MirRvalueKind::UdpSend:
+        case MirRvalueKind::UdpSendTo:
+        case MirRvalueKind::UdpRecv:
         case MirRvalueKind::TlsConnect:
         case MirRvalueKind::TlsConnectInsecure:
         case MirRvalueKind::TlsSend:
@@ -8030,7 +8120,7 @@ bool native_propagate_copy_move_alias_once(MirFn& fn, const SemanticInfo& sem) {
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                        st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                        st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree || st.kind == MirStmtKind::TlsFree) {
                 if (st.local < n) ++other_cnt[st.local];
             } else if (st.kind == MirStmtKind::RegionWrite) {
                 if (st.lhs.local < n) ++other_cnt[st.lhs.local];
@@ -8273,7 +8363,7 @@ bool native_eliminate_dead_assigns(MirFn& fn) {
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                        st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                        st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::TlsFree) {
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree || st.kind == MirStmtKind::TlsFree) {
                 used.insert(st.local);
             } else if (st.kind == MirStmtKind::ScopeSpawn) {
                 used.insert(st.spawn_scope_local);
@@ -8326,7 +8416,7 @@ bool native_forward_single_use_binary_once(MirFn& fn, const SemanticInfo& sem) {
                k == MirStmtKind::FileFree || k == MirStmtKind::StringFree ||
                k == MirStmtKind::VecFree || k == MirStmtKind::SliceFree ||
                k == MirStmtKind::MapFree || k == MirStmtKind::TcpFree ||
-               k == MirStmtKind::TcpListenerFree || k == MirStmtKind::TlsFree;
+               k == MirStmtKind::TcpListenerFree || k == MirStmtKind::UdpFree || k == MirStmtKind::TlsFree;
     };
     struct ReadLoc { size_t bb = 0; size_t stmt = 0; };
     std::vector<int> writes(n, 0), reads(n, 0);
@@ -8669,6 +8759,7 @@ bool optimize_self_tail_recursion(MirProgram& prog, const SemanticInfo& sem) {
                                st.kind == MirStmtKind::MapFree ||
                                st.kind == MirStmtKind::TcpFree ||
                                st.kind == MirStmtKind::TcpListenerFree ||
+                               st.kind == MirStmtKind::UdpFree ||
                                st.kind == MirStmtKind::TlsFree) {
                         if (st.local == r) ++writes;
                     }
@@ -9064,6 +9155,10 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << ".Lrime_tcp_buf:\n";
     text << "    .zero 8\n";
     text << ".Lrime_tcp_cap:\n";
+    text << "    .zero 8\n";
+    text << ".Lrime_udp_buf:\n";
+    text << "    .zero 8\n";
+    text << ".Lrime_udp_cap:\n";
     text << "    .zero 8\n";
     text << ".Lrime_tls_buf:\n";
     text << "    .zero 8\n";
@@ -11810,6 +11905,477 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    popq %rbx\n";
         text << "    popq %rbp\n";
         text << ".Lrime_tcp_free_ret:\n";
+        text << "    ret\n";
+
+        // UDP bind(host, port) -> handle*
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_bind:\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    pushq %r15\n";
+        text << "    subq $88, %rsp\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movq %rsi, %r12\n";
+        text << "    movq %rdx, %r13\n";
+        text << "    leaq 1(%r12), %rdi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_udp_bind_abort\n";
+        text << "    movq %rax, %r14\n";
+        text << "    testq %r12, %r12\n";
+        text << "    je .Lrime_udp_bind_nocopy\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    movq %rbx, %rsi\n";
+        text << "    movq %r12, %rdx\n";
+        text << "    call memcpy@PLT\n";
+        text << ".Lrime_udp_bind_nocopy:\n";
+        text << "    movb $0, (%r14,%r12)\n";
+        text << "    movq %rsp, %rdi\n";
+        text << "    xorl %esi, %esi\n";
+        text << "    movl $48, %edx\n";
+        text << "    call memset@PLT\n";
+        text << "    movl $2, 8(%rsp)\n";
+        text << "    movl $1, 0(%rsp)\n";
+        text << "    leaq 48(%rsp), %rdi\n";
+        text << "    movl $16, %esi\n";
+        text << "    leaq .Lfmt_i64(%rip), %rdx\n";
+        text << "    movq %r13, %rcx\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    call snprintf@PLT\n";
+        text << "    movq $0, 64(%rsp)\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    leaq 48(%rsp), %rsi\n";
+        text << "    movq %rsp, %rdx\n";
+        text << "    leaq 64(%rsp), %rcx\n";
+        text << "    call getaddrinfo@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    je .Lrime_udp_bind_gai_ok\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    jmp .Lrime_udp_bind_ret\n";
+        text << ".Lrime_udp_bind_gai_ok:\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movq 64(%rsp), %r15\n";
+        text << ".Lrime_udp_bind_loop:\n";
+        text << "    testq %r15, %r15\n";
+        text << "    je .Lrime_udp_bind_loop_done\n";
+        text << "    movl 4(%r15), %edi\n";
+        text << "    movl 8(%r15), %esi\n";
+        text << "    movl 12(%r15), %edx\n";
+        text << "    call socket@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    js .Lrime_udp_bind_next\n";
+        text << "    movslq %eax, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
+        text << "    movl 16(%r15), %edx\n";
+        text << "    call bind@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    je .Lrime_udp_bind_loop_done\n";
+        text << "    movq 72(%rsp), %rdi\n";
+        text << "    call close@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << ".Lrime_udp_bind_next:\n";
+        text << "    movq 40(%r15), %r15\n";
+        text << "    jmp .Lrime_udp_bind_loop\n";
+        text << ".Lrime_udp_bind_loop_done:\n";
+        text << "    movq 64(%rsp), %rdi\n";
+        text << "    call freeaddrinfo@PLT\n";
+        text << "    movq 72(%rsp), %rax\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_udp_bind_fail\n";
+        text << "    movl %eax, 72(%rsp)\n";
+        text << "    movl $8, %edi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_udp_bind_malloc_fail\n";
+        text << "    movl 72(%rsp), %ecx\n";
+        text << "    movl %ecx, (%rax)\n";
+        text << "    jmp .Lrime_udp_bind_ret\n";
+        text << ".Lrime_udp_bind_malloc_fail:\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    call close@PLT\n";
+        text << ".Lrime_udp_bind_fail:\n";
+        text << "    xorl %eax, %eax\n";
+        text << ".Lrime_udp_bind_ret:\n";
+        text << "    addq $88, %rsp\n";
+        text << "    popq %r15\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_bind_abort:\n";
+        text << "    call abort@PLT\n";
+
+        // UDP connect(host, port) -> handle*
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_connect:\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    pushq %r15\n";
+        text << "    subq $88, %rsp\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movq %rsi, %r12\n";
+        text << "    movq %rdx, %r13\n";
+        text << "    leaq 1(%r12), %rdi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_udp_connect_abort\n";
+        text << "    movq %rax, %r14\n";
+        text << "    testq %r12, %r12\n";
+        text << "    je .Lrime_udp_connect_nocopy\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    movq %rbx, %rsi\n";
+        text << "    movq %r12, %rdx\n";
+        text << "    call memcpy@PLT\n";
+        text << ".Lrime_udp_connect_nocopy:\n";
+        text << "    movb $0, (%r14,%r12)\n";
+        text << "    movq %rsp, %rdi\n";
+        text << "    xorl %esi, %esi\n";
+        text << "    movl $48, %edx\n";
+        text << "    call memset@PLT\n";
+        text << "    movl $2, 8(%rsp)\n";
+        text << "    leaq 48(%rsp), %rdi\n";
+        text << "    movl $16, %esi\n";
+        text << "    leaq .Lfmt_i64(%rip), %rdx\n";
+        text << "    movq %r13, %rcx\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    call snprintf@PLT\n";
+        text << "    movq $0, 64(%rsp)\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    leaq 48(%rsp), %rsi\n";
+        text << "    movq %rsp, %rdx\n";
+        text << "    leaq 64(%rsp), %rcx\n";
+        text << "    call getaddrinfo@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    je .Lrime_udp_connect_gai_ok\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    jmp .Lrime_udp_connect_ret\n";
+        text << ".Lrime_udp_connect_gai_ok:\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movq 64(%rsp), %r15\n";
+        text << ".Lrime_udp_connect_loop:\n";
+        text << "    testq %r15, %r15\n";
+        text << "    je .Lrime_udp_connect_loop_done\n";
+        text << "    movl 4(%r15), %edi\n";
+        text << "    movl 8(%r15), %esi\n";
+        text << "    movl 12(%r15), %edx\n";
+        text << "    call socket@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    js .Lrime_udp_connect_next\n";
+        text << "    movslq %eax, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movl %eax, %edi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
+        text << "    movl 16(%r15), %edx\n";
+        text << "    call connect@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    je .Lrime_udp_connect_loop_done\n";
+        text << "    movq 72(%rsp), %rdi\n";
+        text << "    call close@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << ".Lrime_udp_connect_next:\n";
+        text << "    movq 40(%r15), %r15\n";
+        text << "    jmp .Lrime_udp_connect_loop\n";
+        text << ".Lrime_udp_connect_loop_done:\n";
+        text << "    movq 64(%rsp), %rdi\n";
+        text << "    call freeaddrinfo@PLT\n";
+        text << "    movq 72(%rsp), %rax\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_udp_connect_fail\n";
+        text << "    movl %eax, 72(%rsp)\n";
+        text << "    movl $8, %edi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_udp_connect_malloc_fail\n";
+        text << "    movl 72(%rsp), %ecx\n";
+        text << "    movl %ecx, (%rax)\n";
+        text << "    jmp .Lrime_udp_connect_ret\n";
+        text << ".Lrime_udp_connect_malloc_fail:\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    call close@PLT\n";
+        text << ".Lrime_udp_connect_fail:\n";
+        text << "    xorl %eax, %eax\n";
+        text << ".Lrime_udp_connect_ret:\n";
+        text << "    addq $88, %rsp\n";
+        text << "    popq %r15\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_connect_abort:\n";
+        text << "    call abort@PLT\n";
+
+        // UDP is_open(handle*) -> bool
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_is_open:\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_is_open_done\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    setge %al\n";
+        text << ".Lrime_udp_is_open_done:\n";
+        text << "    ret\n";
+
+        // UDP port(handle*) -> i64
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_port:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_port_err\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    jl .Lrime_udp_port_err\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    subq $32, %rsp\n";
+        text << "    movl $16, 16(%rsp)\n";
+        text << "    movl (%rdi), %edi\n";
+        text << "    movq %rsp, %rsi\n";
+        text << "    leaq 16(%rsp), %rdx\n";
+        text << "    call getsockname@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    jne .Lrime_udp_port_err_pop\n";
+        text << "    movzwl 2(%rsp), %eax\n";
+        text << "    rolw $8, %ax\n";
+        text << "    movzwl %ax, %eax\n";
+        text << "    addq $32, %rsp\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_port_err_pop:\n";
+        text << "    addq $32, %rsp\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_udp_port_err:\n";
+        text << "    movq $-1, %rax\n";
+        text << "    ret\n";
+
+        // UDP send(handle*, data.ptr, data.len) -> i64 (one datagram)
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_send:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_send_err\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    jl .Lrime_udp_send_err\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    movl (%rdi), %edi\n";
+        text << "    xorl %ecx, %ecx\n";
+        text << "    call send@PLT\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_send_err:\n";
+        text << "    movq $-1, %rax\n";
+        text << "    ret\n";
+
+        // UDP send_to(handle*, host.ptr, host.len, port, data.ptr, data.len) -> i64
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_send_to:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_send_to_err\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    jl .Lrime_udp_send_to_err\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    pushq %r15\n";
+        text << "    subq $104, %rsp\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movq %rsi, %r12\n";
+        text << "    movq %rdx, %r13\n";
+        text << "    movq %rcx, %r14\n";
+        text << "    movq %r8, %r15\n";
+        text << "    movq %r9, 96(%rsp)\n";
+        text << "    leaq 1(%r13), %rdi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_udp_send_to_abort\n";
+        text << "    movq %rax, 88(%rsp)\n";
+        text << "    testq %r13, %r13\n";
+        text << "    je .Lrime_udp_send_to_nocopy\n";
+        text << "    movq %rax, %rdi\n";
+        text << "    movq %r12, %rsi\n";
+        text << "    movq %r13, %rdx\n";
+        text << "    call memcpy@PLT\n";
+        text << ".Lrime_udp_send_to_nocopy:\n";
+        text << "    movq 88(%rsp), %rdi\n";
+        text << "    movb $0, (%rdi,%r13)\n";
+        text << "    movq %rsp, %rdi\n";
+        text << "    xorl %esi, %esi\n";
+        text << "    movl $48, %edx\n";
+        text << "    call memset@PLT\n";
+        text << "    movl $2, 8(%rsp)\n";
+        text << "    leaq 48(%rsp), %rdi\n";
+        text << "    movl $16, %esi\n";
+        text << "    leaq .Lfmt_i64(%rip), %rdx\n";
+        text << "    movq %r14, %rcx\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    call snprintf@PLT\n";
+        text << "    movq $0, 64(%rsp)\n";
+        text << "    movq 88(%rsp), %rdi\n";
+        text << "    leaq 48(%rsp), %rsi\n";
+        text << "    movq %rsp, %rdx\n";
+        text << "    leaq 64(%rsp), %rcx\n";
+        text << "    call getaddrinfo@PLT\n";
+        text << "    movl %eax, %r12d\n";
+        text << "    movq 88(%rsp), %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    testl %r12d, %r12d\n";
+        text << "    je .Lrime_udp_send_to_gai_ok\n";
+        text << "    movq $-1, %rax\n";
+        text << "    jmp .Lrime_udp_send_to_ret\n";
+        text << ".Lrime_udp_send_to_gai_ok:\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movq 64(%rsp), %r12\n";
+        text << ".Lrime_udp_send_to_loop:\n";
+        text << "    testq %r12, %r12\n";
+        text << "    je .Lrime_udp_send_to_loop_done\n";
+        text << "    movl (%rbx), %edi\n";
+        text << "    movq %r15, %rsi\n";
+        text << "    movq 96(%rsp), %rdx\n";
+        text << "    xorl %ecx, %ecx\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r12), %r8\n";
+        text << "    movl 16(%r12), %r9d\n";
+        text << "    call sendto@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_udp_send_to_next\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    jmp .Lrime_udp_send_to_loop_done\n";
+        text << ".Lrime_udp_send_to_next:\n";
+        text << "    movq 40(%r12), %r12\n";
+        text << "    jmp .Lrime_udp_send_to_loop\n";
+        text << ".Lrime_udp_send_to_loop_done:\n";
+        text << "    movq 64(%rsp), %rdi\n";
+        text << "    call freeaddrinfo@PLT\n";
+        text << "    movq 72(%rsp), %rax\n";
+        text << ".Lrime_udp_send_to_ret:\n";
+        text << "    addq $104, %rsp\n";
+        text << "    popq %r15\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_send_to_err:\n";
+        text << "    movq $-1, %rax\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_send_to_abort:\n";
+        text << "    call abort@PLT\n";
+
+        // UDP recv(handle*, max, out) -> bool (empty datagram is valid)
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_recv:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_recv_false\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    jl .Lrime_udp_recv_false\n";
+        text << "    testq %rsi, %rsi\n";
+        text << "    jle .Lrime_udp_recv_false\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movq %rsi, %r12\n";
+        text << "    movq %rdx, %r13\n";
+        text << "    leaq .Lrime_udp_buf(%rip), %rdi\n";
+        text << "    leaq .Lrime_udp_cap(%rip), %rsi\n";
+        text << "    leaq 1(%r12), %rdx\n";
+        text << "    call .Lrime_buf_ensure\n";
+        text << "    movq %rax, %r14\n";
+        text << "    movl (%rbx), %edi\n";
+        text << "    movq %r14, %rsi\n";
+        text << "    movq %r12, %rdx\n";
+        text << "    xorl %ecx, %ecx\n";
+        text << "    call recv@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_udp_recv_false_pop\n";
+        text << "    movb $0, (%r14,%rax)\n";
+        text << "    movq %r14, (%r13)\n";
+        text << "    movq %rax, 8(%r13)\n";
+        text << "    movl $1, %eax\n";
+        text << "    jmp .Lrime_udp_recv_ret\n";
+        text << ".Lrime_udp_recv_false_pop:\n";
+        text << "    xorl %eax, %eax\n";
+        text << ".Lrime_udp_recv_ret:\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_udp_recv_false:\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    ret\n";
+
+        // UDP close/free handle*
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_close:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_close_ret\n";
+        text << "    cmpl $0, (%rdi)\n";
+        text << "    jl .Lrime_udp_close_ret\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movl (%rbx), %edi\n";
+        text << "    call close@PLT\n";
+        text << "    movl $-1, (%rbx)\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_udp_close_ret:\n";
+        text << "    ret\n";
+        text << "    .p2align 4\n";
+        text << ".Lrime_udp_free:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_udp_free_ret\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    cmpl $0, (%rbx)\n";
+        text << "    jl .Lrime_udp_free_skip_close\n";
+        text << "    movl (%rbx), %edi\n";
+        text << "    call close@PLT\n";
+        text << ".Lrime_udp_free_skip_close:\n";
+        text << "    movq %rbx, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_udp_free_ret:\n";
         text << "    ret\n";
     }
 

@@ -2946,7 +2946,7 @@ bool lsp_is_builtin_type_name(const std::string& name) {
     static const std::set<std::string> kTypes = {
         "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
         "f32", "f64", "bool", "char", "str", "cstr", "Args", "String", "Vec",
-        "Slice", "Map", "File", "TcpStream", "TcpListener", "TlsStream", "Channel",
+        "Slice", "Map", "File", "TcpStream", "TcpListener", "TlsStream", "UdpSocket", "Channel",
         "AtomicI64", "Task", "Option", "Result"
     };
     return kTypes.count(name) > 0;

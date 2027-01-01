@@ -1,0 +1,39 @@
+pub fn main() -> i32 {
+    let server = udp_bind("127.0.0.1", 0)
+    println(server.is_open())
+    let port = server.port()
+    println(port > 0)
+    let client = udp_bind("127.0.0.1", 0)
+    println(client.is_open())
+    println(client.send_to("127.0.0.1", port, "ping"))
+    match server.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    let conn = udp_connect("127.0.0.1", port)
+    println(conn.is_open())
+    println(conn.send("pong"))
+    match server.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    let cport = client.port()
+    let server2 = udp_connect("127.0.0.1", cport)
+    println(server2.is_open())
+    println(server2.send("pong2"))
+    match client.recv(64) {
+        Some(x) => println(x)
+        None => println("none")
+    }
+    println(client.send_to("127.0.0.1", port, ""))
+    match server.recv(64) {
+        Some(x) => println(x.len())
+        None => println("none")
+    }
+    client.close()
+    conn.close()
+    server2.close()
+    server.close()
+    println(client.is_open())
+    return 0
+}

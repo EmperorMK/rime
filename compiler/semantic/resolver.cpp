@@ -134,6 +134,7 @@ bool SemanticInfo::has_elem_destructor(TypeId t) const {
         case TypeKind::TcpStream:
         case TypeKind::TcpListener:
         case TypeKind::TlsStream:
+        case TypeKind::UdpSocket:
         case TypeKind::Vec:
         case TypeKind::Map:
         case TypeKind::Channel:
@@ -180,6 +181,7 @@ bool SemanticInfo::is_copy(TypeId t) const {
         case TypeKind::TcpStream:
         case TypeKind::TcpListener:
         case TypeKind::TlsStream:
+        case TypeKind::UdpSocket:
         case TypeKind::Function:
             return true;
         case TypeKind::Task:
@@ -238,6 +240,7 @@ void Resolver::register_builtins() {
     add(TypeKind::TcpListener, "TcpListener", "rime_tcp_listener*"); // 22
     add(TypeKind::TlsStream, "TlsStream", "rime_tls*"); // 23
     add(TypeKind::CStr, "cstr", "const char*"); // 24
+    add(TypeKind::UdpSocket, "UdpSocket", "rime_udp_socket*"); // 25
 
     // Built-in Drop trait so `impl Drop for T { fn drop(inout self) { ... } }` works out of the box
     TraitInfo drop_tr;
@@ -1896,6 +1899,46 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
             diags_.error("E0506", "TcpListener supports '.is_open()', '.port()', '.accept()', and '.close()'", callee.name);
             return 0;
         }
+        if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::UdpSocket) {
+            if (member == "is_open" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::UdpIsOpen, kInvalidId, 0, sem_.bool_type()};
+                cur_meta().node_types[id] = sem_.bool_type();
+                return sem_.bool_type();
+            }
+            if (member == "port" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::UdpPort, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "send" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::UdpSend, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "send_to" && raw_args.size() == 3) {
+                check_expr(raw_args[0], sem_.str_type());
+                check_expr(raw_args[1], sem_.i64_type());
+                check_expr(raw_args[2], sem_.str_type());
+                cur_meta().calls[id] = {CallKind::UdpSendTo, kInvalidId, 0, sem_.i64_type()};
+                cur_meta().node_types[id] = sem_.i64_type();
+                return sem_.i64_type();
+            }
+            if (member == "recv" && raw_args.size() == 1) {
+                check_expr(raw_args[0], sem_.i64_type());
+                TypeId opt_t = get_or_create_option(sem_.str_type());
+                cur_meta().calls[id] = {CallKind::UdpRecv, kInvalidId, 0, opt_t};
+                cur_meta().node_types[id] = opt_t;
+                return opt_t;
+            }
+            if (member == "close" && raw_args.empty()) {
+                cur_meta().calls[id] = {CallKind::UdpClose, kInvalidId, 0, sem_.unit_type()};
+                cur_meta().node_types[id] = sem_.unit_type();
+                return sem_.unit_type();
+            }
+            diags_.error("E0506", "UdpSocket supports '.is_open()', '.port()', '.send(data)', '.send_to(host, port, data)', '.recv(max)', and '.close()'", callee.name);
+            return 0;
+        }
         if (obj_t != 0 && sem_.types[obj_t].kind == TypeKind::TlsStream) {
             if (member == "is_open" && raw_args.empty()) {
                 cur_meta().calls[id] = {CallKind::TlsIsOpen, kInvalidId, 0, sem_.bool_type()};
@@ -2284,6 +2327,20 @@ TypeId Resolver::check_call(NodeId id, TypeId expected) {
         cur_meta().calls[id] = {CallKind::TcpListen, kInvalidId, 0, sem_.tcp_listener_type()};
         cur_meta().node_types[id] = sem_.tcp_listener_type();
         return sem_.tcp_listener_type();
+    }
+
+    if (fname == "udp_bind" || fname == "udp_connect") {
+        if (raw_args.size() != 2) {
+            diags_.error("E0231", "'" + fname + "' expects 2 arguments (host, port)", n.span);
+            return 0;
+        }
+        check_expr(raw_args[0], sem_.str_type());
+        check_expr(raw_args[1], sem_.i64_type());
+        sem_.uses_sockets = true;
+        CallKind kind = (fname == "udp_bind") ? CallKind::UdpBind : CallKind::UdpConnect;
+        cur_meta().calls[id] = {kind, kInvalidId, 0, sem_.udp_socket_type()};
+        cur_meta().node_types[id] = sem_.udp_socket_type();
+        return sem_.udp_socket_type();
     }
 
     if (fname == "tls_connect" || fname == "tls_connect_insecure") {

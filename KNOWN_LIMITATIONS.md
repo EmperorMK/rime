@@ -104,9 +104,15 @@ Nothing here is claimed as implemented elsewhere.
   `.recv(max) -> str?` (runtime buffer, valid until the next receive), and
   `.close()`. `tcp_listen(host, port)` returns a `TcpListener` with
   `.is_open()`, `.port()` (the bound port, useful with port 0), `.accept()`,
-  and `.close()`. Handles are auto-closed at scope exit. Implemented on both
-  the C99 and native x86-64 backends. There is
-  no UDP; HTTP/1.1 client and server helpers live in `std.http`, including
+  and `.close()`. UDP is available through `udp_bind(host, port)` and
+  `udp_connect(host, port)`, which return a `UdpSocket` handle with
+  `.is_open()`, `.port()`, `.send(data) -> i64`,
+  `.send_to(host, port, data) -> i64`, `.recv(max) -> str?` (runtime buffer,
+  valid until the next receive), and `.close()`. UDP `recv` returns
+  `Some("")` for a zero-length datagram; `send_to` resolves the destination
+  each call; handles are auto-closed at scope exit. Implemented on the C99,
+  native x86-64, and native AArch64 backends. HTTP/1.1 client and server
+  helpers live in `std.http`, including
   `Connection: keep-alive` building, `http_read_response`, chunked transfer
   encoding (`http_is_chunked`, `http_chunked_body_complete`,
   `http_chunked_body_end`, `http_chunked_decode_body`, `http_decoded_body`,

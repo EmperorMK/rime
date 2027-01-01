@@ -333,6 +333,56 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.a, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::UdpBind:
+            os << "udp_bind(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::UdpConnect:
+            os << "udp_connect(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::UdpIsOpen:
+            os << "udp_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::UdpPort:
+            os << "udp_port(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::UdpSend:
+            os << "udp_send(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::UdpSendTo:
+            os << "udp_send_to(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ", ";
+            if (!rv.fields.empty()) write_op(os, rv.fields[0].value, fn, sem);
+            else os << "<missing>";
+            os << ")";
+            break;
+        case MirRvalueKind::UdpRecv:
+            os << "udp_recv(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::TlsConnect:
             os << "tls_connect(";
             write_op(os, rv.a, fn, sem);
@@ -710,6 +760,14 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::TcpListenerFree:
                         os << "tcp_listener_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::UdpClose:
+                        os << "udp_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::UdpFree:
+                        os << "udp_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::TlsClose:
                         os << "tls_close(";

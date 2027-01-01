@@ -103,6 +103,10 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
                 text << "    ldr x0, [x0]\n";
                 text << "    b .Lrime_tcp_listener_free\n";
                 break;
+            case TypeKind::UdpSocket:
+                text << "    ldr x0, [x0]\n";
+                text << "    b .Lrime_udp_free\n";
+                break;
             case TypeKind::Channel:
                 text << "    ldr x0, [x0]\n";
                 text << "    b .Lrime_chan_free\n";

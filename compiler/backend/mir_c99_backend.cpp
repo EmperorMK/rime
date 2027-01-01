@@ -462,6 +462,112 @@ public:
         out_ << "}\n";
         out_ << "static inline RIME_UNUSED void rime_tcp_listener_close(rime_tcp_listener* l) { if (l && l->fd >= 0) { close(l->fd); l->fd = -1; } }\n";
         out_ << "static inline RIME_UNUSED void rime_tcp_listener_free(rime_tcp_listener* l) { if (!l) return; if (l->fd >= 0) close(l->fd); free(l); }\n";
+        out_ << "typedef struct rime_udp_socket { int fd; } rime_udp_socket;\n";
+        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_bind(rime_str host, int64_t port) {\n";
+        out_ << "    char* h = (char*)malloc(host.len + 1);\n";
+        out_ << "    if (!h) abort();\n";
+        out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
+        out_ << "    h[host.len] = '\\0';\n";
+        out_ << "    struct addrinfo hints; memset(&hints, 0, sizeof(hints));\n";
+        out_ << "    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_DGRAM; hints.ai_flags = AI_PASSIVE;\n";
+        out_ << "    char portbuf[16];\n";
+        out_ << "    snprintf(portbuf, sizeof(portbuf), \"%lld\", (long long)port);\n";
+        out_ << "    struct addrinfo* res = NULL;\n";
+        out_ << "    if (getaddrinfo(h, portbuf, &hints, &res) != 0) { free(h); return NULL; }\n";
+        out_ << "    free(h);\n";
+        out_ << "    int fd = -1;\n";
+        out_ << "    for (struct addrinfo* it = res; it; it = it->ai_next) {\n";
+        out_ << "        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);\n";
+        out_ << "        if (fd < 0) continue;\n";
+        out_ << "        if (bind(fd, it->ai_addr, it->ai_addrlen) == 0) break;\n";
+        out_ << "        close(fd); fd = -1;\n";
+        out_ << "    }\n";
+        out_ << "    freeaddrinfo(res);\n";
+        out_ << "    if (fd < 0) return NULL;\n";
+        out_ << "    rime_udp_socket* s = (rime_udp_socket*)malloc(sizeof(rime_udp_socket));\n";
+        out_ << "    if (!s) { close(fd); return NULL; }\n";
+        out_ << "    s->fd = fd;\n";
+        out_ << "    return s;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_udp_socket* rime_udp_connect(rime_str host, int64_t port) {\n";
+        out_ << "    char* h = (char*)malloc(host.len + 1);\n";
+        out_ << "    if (!h) abort();\n";
+        out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
+        out_ << "    h[host.len] = '\\0';\n";
+        out_ << "    struct addrinfo hints; memset(&hints, 0, sizeof(hints));\n";
+        out_ << "    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_DGRAM;\n";
+        out_ << "    char portbuf[16];\n";
+        out_ << "    snprintf(portbuf, sizeof(portbuf), \"%lld\", (long long)port);\n";
+        out_ << "    struct addrinfo* res = NULL;\n";
+        out_ << "    if (getaddrinfo(h, portbuf, &hints, &res) != 0) { free(h); return NULL; }\n";
+        out_ << "    free(h);\n";
+        out_ << "    int fd = -1;\n";
+        out_ << "    for (struct addrinfo* it = res; it; it = it->ai_next) {\n";
+        out_ << "        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);\n";
+        out_ << "        if (fd < 0) continue;\n";
+        out_ << "        if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) break;\n";
+        out_ << "        close(fd); fd = -1;\n";
+        out_ << "    }\n";
+        out_ << "    freeaddrinfo(res);\n";
+        out_ << "    if (fd < 0) return NULL;\n";
+        out_ << "    rime_udp_socket* s = (rime_udp_socket*)malloc(sizeof(rime_udp_socket));\n";
+        out_ << "    if (!s) { close(fd); return NULL; }\n";
+        out_ << "    s->fd = fd;\n";
+        out_ << "    return s;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_udp_is_open(rime_udp_socket* s) { return s != NULL && s->fd >= 0; }\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_udp_port(rime_udp_socket* s) {\n";
+        out_ << "    struct sockaddr_storage sa; socklen_t sl = sizeof(sa);\n";
+        out_ << "    if (!s || s->fd < 0) return -1;\n";
+        out_ << "    if (getsockname(s->fd, (struct sockaddr*)&sa, &sl) != 0) return -1;\n";
+        out_ << "    if (sa.ss_family == AF_INET6) return (int64_t)ntohs(((struct sockaddr_in6*)&sa)->sin6_port);\n";
+        out_ << "    return (int64_t)ntohs(((struct sockaddr_in*)&sa)->sin_port);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_udp_send(rime_udp_socket* s, rime_str data) {\n";
+        out_ << "    if (!s || s->fd < 0) return -1;\n";
+        out_ << "    ssize_t n = send(s->fd, data.ptr, (size_t)data.len, 0);\n";
+        out_ << "    return (int64_t)n;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_udp_send_to(rime_udp_socket* s, rime_str host, int64_t port, rime_str data) {\n";
+        out_ << "    if (!s || s->fd < 0) return -1;\n";
+        out_ << "    char* h = (char*)malloc(host.len + 1);\n";
+        out_ << "    if (!h) abort();\n";
+        out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
+        out_ << "    h[host.len] = '\\0';\n";
+        out_ << "    struct addrinfo hints; memset(&hints, 0, sizeof(hints));\n";
+        out_ << "    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_DGRAM;\n";
+        out_ << "    char portbuf[16];\n";
+        out_ << "    snprintf(portbuf, sizeof(portbuf), \"%lld\", (long long)port);\n";
+        out_ << "    struct addrinfo* res = NULL;\n";
+        out_ << "    if (getaddrinfo(h, portbuf, &hints, &res) != 0) { free(h); return -1; }\n";
+        out_ << "    free(h);\n";
+        out_ << "    int64_t ret = -1;\n";
+        out_ << "    for (struct addrinfo* it = res; it; it = it->ai_next) {\n";
+        out_ << "        ssize_t n = sendto(s->fd, data.ptr, (size_t)data.len, 0, it->ai_addr, it->ai_addrlen);\n";
+        out_ << "        if (n >= 0) { ret = (int64_t)n; break; }\n";
+        out_ << "    }\n";
+        out_ << "    freeaddrinfo(res);\n";
+        out_ << "    return ret;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_udp_recv(rime_udp_socket* s, int64_t max, rime_str* out) {\n";
+        out_ << "    static char* buf = NULL;\n";
+        out_ << "    static size_t cap = 0;\n";
+        out_ << "    if (!s || s->fd < 0 || max <= 0) return false;\n";
+        out_ << "    if ((size_t)max + 1 > cap) {\n";
+        out_ << "        size_t ncap = cap ? cap : 256;\n";
+        out_ << "        while (ncap < (size_t)max + 1) ncap *= 2;\n";
+        out_ << "        char* nb = (char*)realloc(buf, ncap);\n";
+        out_ << "        if (!nb) abort();\n";
+        out_ << "        buf = nb; cap = ncap;\n";
+        out_ << "    }\n";
+        out_ << "    ssize_t n = recv(s->fd, buf, (size_t)max, 0);\n";
+        out_ << "    if (n < 0) return false;\n";
+        out_ << "    buf[n] = '\\0';\n";
+        out_ << "    out->ptr = buf; out->len = (size_t)n;\n";
+        out_ << "    return true;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_udp_close(rime_udp_socket* s) { if (s && s->fd >= 0) { close(s->fd); s->fd = -1; } }\n";
+        out_ << "static inline RIME_UNUSED void rime_udp_free(rime_udp_socket* s) { if (!s) return; if (s->fd >= 0) close(s->fd); free(s); }\n";
         }
         if (mir_.uses_tls) {
         out_ << "#include <sys/socket.h>\n";
@@ -993,7 +1099,18 @@ private:
                k == MirRvalueKind::TcpConnect ||
                k == MirRvalueKind::TcpSend ||
                k == MirRvalueKind::TcpRecv ||
-               k == MirRvalueKind::TcpListen;
+               k == MirRvalueKind::TcpListen ||
+               k == MirRvalueKind::UdpBind ||
+               k == MirRvalueKind::UdpConnect ||
+               k == MirRvalueKind::UdpSend ||
+               k == MirRvalueKind::UdpSendTo ||
+               k == MirRvalueKind::UdpRecv;
+    }
+
+    static bool rvalue_uses_c(MirRvalueKind k) {
+        return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
+               k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
+               k == MirRvalueKind::UdpSendTo;
     }
 
     void emit_concurrency_runtime() {
@@ -1185,6 +1302,9 @@ private:
                     break;
                 case TypeKind::TlsStream:
                     out_ << "    rime_tls_free(*(rime_tls**)p);\n";
+                    break;
+                case TypeKind::UdpSocket:
+                    out_ << "    rime_udp_free(*(rime_udp_socket**)p);\n";
                     break;
                 case TypeKind::Vec:
                     out_ << "    rime_vec_free(*(rime_vec**)p);\n";
@@ -1447,6 +1567,9 @@ private:
                     if (rvalue_uses_b(st.rhs.kind)) {
                         mark_op(st.rhs.b);
                     }
+                    if (rvalue_uses_c(st.rhs.kind)) {
+                        mark_op(st.rhs.c);
+                    }
                     if ((st.rhs.kind == MirRvalueKind::RegionAlloc || st.rhs.kind == MirRvalueKind::ScopeIsCancelled) &&
                         st.rhs.arena_local != kInvalidMirId) {
                         used_locals.insert(st.rhs.arena_local);
@@ -1470,6 +1593,7 @@ private:
                            st.kind == MirStmtKind::ChanFree || st.kind == MirStmtKind::AtomicFree ||
                            st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                            st.kind == MirStmtKind::TcpFree || st.kind == MirStmtKind::TcpListenerFree ||
+                           st.kind == MirStmtKind::UdpFree ||
                            st.kind == MirStmtKind::TlsFree) {
                     used_locals.insert(st.local);
                     read_locals.insert(st.local);
@@ -1478,6 +1602,7 @@ private:
                            st.kind == MirStmtKind::TcpClose ||
                            st.kind == MirStmtKind::TlsClose ||
                            st.kind == MirStmtKind::TcpListenerClose ||
+                           st.kind == MirStmtKind::UdpClose ||
                            st.kind == MirStmtKind::StringClear) {
                     mark_op(st.op);
                 }
@@ -1802,6 +1927,37 @@ private:
                     case MirRvalueKind::TcpListenerIsOpen:
                         out_ << "    " << lhs_s << " = rime_tcp_listener_is_open(" << fmt_op(rv.a) << ");\n";
                         break;
+                    case MirRvalueKind::UdpBind:
+                        out_ << "    " << lhs_s << " = rime_udp_bind(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpConnect:
+                        out_ << "    " << lhs_s << " = rime_udp_connect(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpIsOpen:
+                        out_ << "    " << lhs_s << " = rime_udp_is_open(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpPort:
+                        out_ << "    " << lhs_s << " = rime_udp_port(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpSend:
+                        out_ << "    " << lhs_s << " = rime_udp_send(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpSendTo:
+                        out_ << "    " << lhs_s << " = rime_udp_send_to(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ", "
+                             << fmt_op(rv.fields.empty() ? rv.a : rv.fields[0].value) << ");\n";
+                        break;
+                    case MirRvalueKind::UdpRecv: {
+                        const auto& ti = sem_.types[rv.type_id];
+                        out_ << "    { rime_str _rv; if (rime_udp_recv(" << fmt_op(rv.a)
+                             << ", " << fmt_op(rv.b) << ", &_rv)) { " << lhs_s << " = (" << ti.c_name
+                             << "){.is_some = true, .value = _rv}; } else { " << lhs_s << " = ("
+                             << ti.c_name << "){.is_some = false}; } }\n";
+                        break;
+                    }
                     case MirRvalueKind::TlsConnect:
                         out_ << "    " << lhs_s << " = rime_tls_connect(" << fmt_op(rv.a) << ", "
                              << fmt_op(rv.b) << ", false);\n";
@@ -2099,6 +2255,12 @@ private:
                 break;
             case MirStmtKind::TcpListenerFree:
                 out_ << "    rime_tcp_listener_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::UdpClose:
+                out_ << "    rime_udp_close(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::UdpFree:
+                out_ << "    rime_udp_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::TlsClose:
                 out_ << "    rime_tls_close(" << fmt_op(st.op) << ");\n";
