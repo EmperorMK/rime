@@ -2134,5 +2134,55 @@ for t in hello arith_control channel_atomic scope_spawn async_await modules_stdl
     fi
 done
 
+echo "=== Scheduler modes (opt-in) ==="
+run_scheduler() {
+    local name="$1"
+    local file="$2"
+    local expected="$3"
+    shift 3
+    local out
+    if command -v timeout >/dev/null 2>&1; then
+        if ! out="$(timeout 60 "$RIME" run "$file" "$@" 2>&1)"; then
+            fail "$name exited non-zero or timed out: $out"
+            return
+        fi
+    else
+        if ! out="$("$RIME" run "$file" "$@" 2>&1)"; then
+            fail "$name exited non-zero: $out"
+            return
+        fi
+    fi
+    if [[ "$out" == "$expected" ]]; then
+        pass "$name"
+    else
+        fail "$name expected [$expected], got [$out]"
+    fi
+}
+
+SCOPE_SPAWN_EXPECTED=$'45150\n33\n77\nfalse\ntrue'
+CHANNEL_ATOMIC_EXPECTED=$'210\n4000'
+STRESS_EXPECTED=$'2001000\n20000'
+
+run_scheduler "scope_spawn --scheduler=coop" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "channel_atomic --scheduler=coop" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "scope_spawn --scheduler=workers --workers=1" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "channel_atomic --scheduler=workers --workers=1" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "scope_spawn --scheduler=workers --workers=2" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=workers --workers=2
+run_scheduler "channel_atomic --scheduler=workers --workers=2" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=2
+
+run_scheduler "scheduler stress --scheduler=coop --scheduler-seed=1" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "scheduler stress --scheduler=coop --scheduler-seed=42" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=coop --scheduler-seed=42
+run_scheduler "scheduler stress --scheduler=workers --workers=1" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "scheduler stress --scheduler=workers --workers=2" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=workers --workers=2
+run_scheduler "scheduler stress --scheduler=workers --workers=4" tests/scheduler_stress.rime "$STRESS_EXPECTED" --scheduler=workers --workers=4
+
+STRESS_DET_A="$("$RIME" run tests/scheduler_stress.rime --scheduler=coop --scheduler-seed=777 2>&1)"
+STRESS_DET_B="$("$RIME" run tests/scheduler_stress.rime --scheduler=coop --scheduler-seed=777 2>&1)"
+if [[ "$STRESS_DET_A" == "$STRESS_EXPECTED" && "$STRESS_DET_A" == "$STRESS_DET_B" ]]; then
+    pass "scheduler deterministic seed repeats exact output"
+else
+    fail "scheduler deterministic seed repeats exact output (first [$STRESS_DET_A], second [$STRESS_DET_B])"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

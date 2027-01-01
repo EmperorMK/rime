@@ -39,8 +39,11 @@ const char* binop_c(BinOp op) {
 
 class MirC99Emitter {
 public:
-    MirC99Emitter(const MirProgram& mir, const SemanticInfo& sem, bool library_mode)
-        : mir_(mir), sem_(sem), library_(library_mode) {
+    MirC99Emitter(const MirProgram& mir, const SemanticInfo& sem, bool library_mode,
+                  SchedulerMode scheduler_mode = SchedulerMode::Pthread,
+                  unsigned scheduler_workers = 0, uint64_t scheduler_seed = 0)
+        : mir_(mir), sem_(sem), library_(library_mode), scheduler_mode_(scheduler_mode),
+          scheduler_workers_(scheduler_workers), scheduler_seed_(scheduler_seed) {
         for (char c : mir.source_path) {
             if (c == '\\' || c == '"') escaped_source_path_.push_back('\\');
             escaped_source_path_.push_back(c);
@@ -93,6 +96,13 @@ public:
         out_ << "#include <math.h>\n";
         if (mir_.uses_concurrency) {
             out_ << "#include <pthread.h>\n";
+            if (scheduler_mode_ != SchedulerMode::Pthread) {
+                out_ << "#if defined(_WIN32)\n";
+                out_ << "#error \"Rime cooperative/worker scheduler requires POSIX ucontext; use --scheduler=pthread on Windows\"\n";
+                out_ << "#else\n";
+                out_ << "#include <ucontext.h>\n";
+                out_ << "#endif\n";
+            }
         }
         for (const auto& inc : sem_.c_includes) {
             out_ << "#include <" << inc << ">\n";
@@ -1098,6 +1108,44 @@ public:
             const auto& msig = sem_.functions[mir_.entry_fn_idx];
             const bool takes_args = msig.param_types.size() == 1 &&
                                      sem_.types[msig.param_types[0]].kind == TypeKind::Args;
+            if (scheduler_mode_ != SchedulerMode::Pthread) {
+                const char* mode_name = scheduler_mode_ == SchedulerMode::Cooperative
+                                             ? "RIME_SCHED_COOP"
+                                             : "RIME_SCHED_WORKERS";
+                const unsigned workers = scheduler_workers_ == 0 ? 2u : scheduler_workers_;
+                const std::string call = takes_args ? msig.c_name + "(&_rime_args)" : msig.c_name + "()";
+                out_ << "static int _rime_entry_result = 0;\n";
+                out_ << "static void* _rime_entry(void* _raw) {\n";
+                if (takes_args) {
+                    out_ << "    rime_args* _rime_args = (rime_args*)_raw;\n";
+                } else {
+                    out_ << "    (void)_raw;\n";
+                }
+                if (msig.ret_type == sem_.unit_type()) {
+                    out_ << "    " << call << ";\n";
+                } else {
+                    out_ << "    _rime_entry_result = (int)" << call << ";\n";
+                }
+                out_ << "    return NULL;\n";
+                out_ << "}\n";
+                if (takes_args) {
+                    out_ << "int main(int argc, char** argv) {\n";
+                    out_ << "    rime_args _rime_args = {(int64_t)argc, argv};\n";
+                } else {
+                    out_ << "int main(void) {\n";
+                }
+                out_ << "    rime_scheduler_init(" << mode_name << ", " << workers << "u, "
+                     << scheduler_seed_ << "ULL);\n";
+                if (takes_args) {
+                    out_ << "    rime_scheduler_run(_rime_entry, &_rime_args);\n";
+                } else {
+                    out_ << "    rime_scheduler_run(_rime_entry, NULL);\n";
+                }
+                out_ << "    rime_scheduler_shutdown();\n";
+                out_ << "    return _rime_entry_result;\n";
+                out_ << "}\n";
+                return out_.str();
+            }
             if (takes_args) {
                 out_ << "int main(int argc, char** argv) {\n";
                 out_ << "    rime_args _rime_args = {(int64_t)argc, argv};\n";
@@ -1123,6 +1171,9 @@ private:
     const MirProgram& mir_;
     const SemanticInfo& sem_;
     bool library_ = false;
+    SchedulerMode scheduler_mode_ = SchedulerMode::Pthread;
+    unsigned scheduler_workers_ = 0;
+    uint64_t scheduler_seed_ = 0;
     std::string escaped_source_path_;
     std::ostringstream out_;
     std::unordered_set<TypeId> emitted_types_;
@@ -1193,7 +1244,603 @@ private:
                k == MirRvalueKind::TlsListen;
     }
 
+    void emit_scheduler_runtime() {
+        out_ << R"RIME(/* structured concurrency runtime: opt-in cooperative/worker scheduler */
+#define RIME_SCHED_PTHREAD 0
+#define RIME_SCHED_COOP 1
+#define RIME_SCHED_WORKERS 2
+#define RIME_TASK_STACK_SIZE (128u * 1024u)
+#define RIME_DEFAULT_WORKERS 2u
+
+typedef struct rime_task rime_task;
+typedef struct rime_scope rime_scope;
+typedef struct rime_scheduler rime_scheduler;
+typedef struct rime_blocking_job rime_blocking_job;
+typedef struct rime_waitq { rime_task* head; rime_task* tail; } rime_waitq;
+typedef enum {
+    RIME_TASK_READY = 0,
+    RIME_TASK_RUNNING,
+    RIME_TASK_WAIT_SEND,
+    RIME_TASK_WAIT_RECV,
+    RIME_TASK_WAIT_JOIN,
+    RIME_TASK_WAIT_BLOCKING,
+    RIME_TASK_DONE
+} rime_task_state;
+
+struct rime_blocking_job {
+    rime_blocking_job* next;
+    void (*fn)(void*);
+    void* arg;
+    rime_task* waiter;
+};
+
+struct rime_scheduler {
+    int mode;
+    size_t workers;
+    uint64_t seed;
+    uint64_t rng;
+    pthread_mutex_t mu;
+    pthread_cond_t ready_cv;
+    pthread_cond_t done_cv;
+    pthread_mutex_t blocking_mu;
+    pthread_cond_t blocking_cv;
+    rime_blocking_job* blocking_head;
+    rime_blocking_job* blocking_tail;
+    int blocking_started;
+    rime_task* ready_head;
+    rime_task* ready_tail;
+    size_t ready_count;
+    size_t active_workers;
+    rime_task* root;
+    int root_done;
+    int shutdown;
+};
+
+static rime_scheduler g_rime_sched = {
+    RIME_SCHED_COOP, 1u, 0ULL, 0ULL,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
+    NULL, NULL, 0,
+    NULL, NULL, 0, 0, NULL, 0, 0
+};
+
+static __thread rime_task* rime_tls_current = NULL;
+static __thread rime_task* rime_tls_start = NULL;
+static __thread ucontext_t* rime_tls_worker_ctx = NULL;
+
+struct rime_task {
+    rime_task_state state;
+    int running;
+    int wake_pending;
+    int started;
+    int joined;
+    void* ctx; /* reserved for replacing ucontext with a stackless context */
+    ucontext_t uc;
+    char* stack;
+    size_t stack_size;
+    rime_scope* scope;
+    void* (*fn)(void*);
+    void* arg;
+    void* ret_ptr;
+    size_t ret_size;
+    rime_task* wait_next;
+    rime_waitq join_waiters;
+    char* io_buf;
+    size_t io_cap;
+};
+
+struct rime_scope {
+    rime_task** tasks;
+    size_t len;
+    size_t cap;
+    int cancelled;
+    rime_scheduler* sched;
+};
+
+static inline RIME_UNUSED void rime_waitq_push(rime_waitq* q, rime_task* t) {
+    t->wait_next = NULL;
+    if (q->tail) q->tail->wait_next = t;
+    else q->head = t;
+    q->tail = t;
+}
+
+static inline RIME_UNUSED rime_task* rime_waitq_pop(rime_waitq* q) {
+    rime_task* t = q->head;
+    if (!t) return NULL;
+    q->head = t->wait_next;
+    if (!q->head) q->tail = NULL;
+    t->wait_next = NULL;
+    return t;
+}
+
+static inline RIME_UNUSED void rime_ready_push_locked(rime_task* t) {
+    uint64_t x = g_rime_sched.rng;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    g_rime_sched.rng = x;
+    int push_front = g_rime_sched.seed != 0ULL && (x & 1ULL) != 0ULL && g_rime_sched.ready_head != NULL;
+    t->wait_next = NULL;
+    if (push_front) {
+        t->wait_next = g_rime_sched.ready_head;
+        g_rime_sched.ready_head = t;
+        if (!g_rime_sched.ready_tail) g_rime_sched.ready_tail = t;
+    } else {
+        if (g_rime_sched.ready_tail) g_rime_sched.ready_tail->wait_next = t;
+        else g_rime_sched.ready_head = t;
+        g_rime_sched.ready_tail = t;
+    }
+    g_rime_sched.ready_count++;
+    pthread_cond_signal(&g_rime_sched.ready_cv);
+}
+
+static inline RIME_UNUSED rime_task* rime_ready_pop_locked(void) {
+    rime_task* t = g_rime_sched.ready_head;
+    if (!t) return NULL;
+    g_rime_sched.ready_head = t->wait_next;
+    if (!g_rime_sched.ready_head) g_rime_sched.ready_tail = NULL;
+    t->wait_next = NULL;
+    g_rime_sched.ready_count--;
+    return t;
+}
+
+static inline RIME_UNUSED void rime_wake_task_locked(rime_task* t) {
+    if (!t || t->state == RIME_TASK_DONE) return;
+    if (t->running) {
+        t->wake_pending = 1;
+    } else {
+        t->state = RIME_TASK_READY;
+        rime_ready_push_locked(t);
+    }
+}
+
+static inline RIME_UNUSED void rime_wake_task(rime_task* t) {
+    if (!t) return;
+    pthread_mutex_lock(&g_rime_sched.mu);
+    rime_wake_task_locked(t);
+    pthread_mutex_unlock(&g_rime_sched.mu);
+}
+
+static inline RIME_UNUSED void rime_task_suspend(void) {
+    rime_task* t = rime_tls_current;
+    if (!t || !rime_tls_worker_ctx) abort();
+    swapcontext(&t->uc, rime_tls_worker_ctx);
+}
+
+static void rime_task_entry(void) {
+    rime_task* t = rime_tls_start;
+    rime_tls_start = NULL;
+    if (!t || !t->fn) abort();
+    t->fn(t->arg);
+    pthread_mutex_lock(&g_rime_sched.mu);
+    t->state = RIME_TASK_DONE;
+    pthread_mutex_unlock(&g_rime_sched.mu);
+    swapcontext(&t->uc, rime_tls_worker_ctx);
+    abort();
+}
+
+static inline RIME_UNUSED void rime_task_prepare(rime_task* t) {
+    t->stack_size = RIME_TASK_STACK_SIZE;
+    t->stack = (char*)malloc(t->stack_size);
+    if (!t->stack) abort();
+    if (getcontext(&t->uc) != 0) abort();
+    t->uc.uc_stack.ss_sp = t->stack;
+    t->uc.uc_stack.ss_size = t->stack_size;
+    t->uc.uc_link = NULL;
+    makecontext(&t->uc, rime_task_entry, 0);
+}
+
+static inline RIME_UNUSED void rime_task_run(rime_task* t, ucontext_t* worker_ctx) {
+    rime_tls_worker_ctx = worker_ctx;
+    rime_tls_start = t;
+    rime_tls_current = t;
+    swapcontext(worker_ctx, &t->uc);
+    rime_tls_current = NULL;
+    pthread_mutex_lock(&g_rime_sched.mu);
+    t->running = 0;
+    if (t->state == RIME_TASK_DONE) {
+        rime_task* w;
+        while ((w = rime_waitq_pop(&t->join_waiters)) != NULL) {
+            rime_wake_task_locked(w);
+        }
+        if (t == g_rime_sched.root) {
+            g_rime_sched.root_done = 1;
+            pthread_cond_broadcast(&g_rime_sched.done_cv);
+        }
+    } else if (t->wake_pending) {
+        t->wake_pending = 0;
+        t->state = RIME_TASK_READY;
+        rime_ready_push_locked(t);
+    }
+    pthread_mutex_unlock(&g_rime_sched.mu);
+}
+
+static void* rime_worker_main(void* unused) {
+    ucontext_t worker_ctx;
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&g_rime_sched.mu);
+        while (g_rime_sched.ready_count == 0 && !g_rime_sched.shutdown) {
+            pthread_cond_wait(&g_rime_sched.ready_cv, &g_rime_sched.mu);
+        }
+        if (g_rime_sched.ready_count == 0 && g_rime_sched.shutdown) {
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            break;
+        }
+        rime_task* t = rime_ready_pop_locked();
+        t->running = 1;
+        t->state = RIME_TASK_RUNNING;
+        g_rime_sched.active_workers++;
+        pthread_mutex_unlock(&g_rime_sched.mu);
+        rime_task_run(t, &worker_ctx);
+        pthread_mutex_lock(&g_rime_sched.mu);
+        g_rime_sched.active_workers--;
+        pthread_cond_broadcast(&g_rime_sched.done_cv);
+        pthread_mutex_unlock(&g_rime_sched.mu);
+    }
+    return NULL;
+}
+
+static void* rime_blocking_worker(void* unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&g_rime_sched.blocking_mu);
+        while (!g_rime_sched.blocking_head) {
+            pthread_cond_wait(&g_rime_sched.blocking_cv, &g_rime_sched.blocking_mu);
+        }
+        rime_blocking_job* job = g_rime_sched.blocking_head;
+        g_rime_sched.blocking_head = job->next;
+        if (!g_rime_sched.blocking_head) g_rime_sched.blocking_tail = NULL;
+        pthread_mutex_unlock(&g_rime_sched.blocking_mu);
+        job->fn(job->arg);
+        rime_wake_task(job->waiter);
+        free(job);
+    }
+    return NULL;
+}
+
+static inline RIME_UNUSED void rime_blocking_run(void (*fn)(void*), void* arg) {
+    if (g_rime_sched.mode == RIME_SCHED_PTHREAD) {
+        fn(arg);
+        return;
+    }
+    rime_task* self = rime_tls_current;
+    if (!self) {
+        fn(arg);
+        return;
+    }
+    rime_blocking_job* job = (rime_blocking_job*)calloc(1, sizeof(rime_blocking_job));
+    if (!job) abort();
+    job->fn = fn;
+    job->arg = arg;
+    job->waiter = self;
+    pthread_mutex_lock(&g_rime_sched.blocking_mu);
+    if (!g_rime_sched.blocking_started) {
+        pthread_t th;
+        g_rime_sched.blocking_started = 1;
+        if (pthread_create(&th, NULL, rime_blocking_worker, NULL) != 0) abort();
+        pthread_detach(th);
+    }
+    if (g_rime_sched.blocking_tail) g_rime_sched.blocking_tail->next = job;
+    else g_rime_sched.blocking_head = job;
+    g_rime_sched.blocking_tail = job;
+    pthread_cond_signal(&g_rime_sched.blocking_cv);
+    pthread_mutex_unlock(&g_rime_sched.blocking_mu);
+    pthread_mutex_lock(&g_rime_sched.mu);
+    self->state = RIME_TASK_WAIT_BLOCKING;
+    pthread_mutex_unlock(&g_rime_sched.mu);
+    rime_task_suspend();
+}
+
+static inline RIME_UNUSED void rime_scheduler_init(int mode, size_t workers, uint64_t seed) {
+    g_rime_sched.mode = mode;
+    g_rime_sched.workers = mode == RIME_SCHED_COOP ? 1u : (workers == 0 ? RIME_DEFAULT_WORKERS : workers);
+    g_rime_sched.seed = seed;
+    g_rime_sched.rng = seed == 0ULL ? 1ULL : seed;
+    g_rime_sched.root_done = 0;
+    g_rime_sched.shutdown = 0;
+}
+
+static inline RIME_UNUSED void* rime_scheduler_run(void* (*root_fn)(void*), void* root_arg) {
+    rime_task* root = (rime_task*)calloc(1, sizeof(rime_task));
+    if (!root) abort();
+    root->fn = root_fn;
+    root->arg = root_arg;
+    rime_task_prepare(root);
+    g_rime_sched.root = root;
+    g_rime_sched.root_done = 0;
+    pthread_mutex_lock(&g_rime_sched.mu);
+    root->started = 1;
+    root->state = RIME_TASK_READY;
+    rime_ready_push_locked(root);
+    pthread_mutex_unlock(&g_rime_sched.mu);
+
+    if (g_rime_sched.mode == RIME_SCHED_COOP) {
+        ucontext_t worker_ctx;
+        for (;;) {
+            pthread_mutex_lock(&g_rime_sched.mu);
+            rime_task* t = rime_ready_pop_locked();
+            if (!t) {
+                int done = g_rime_sched.root_done && g_rime_sched.ready_count == 0;
+                pthread_mutex_unlock(&g_rime_sched.mu);
+                if (done) break;
+                abort();
+            }
+            t->running = 1;
+            t->state = RIME_TASK_RUNNING;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            rime_task_run(t, &worker_ctx);
+            pthread_mutex_lock(&g_rime_sched.mu);
+            int done = g_rime_sched.root_done && g_rime_sched.ready_count == 0;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            if (done) break;
+        }
+    } else {
+        size_t n = g_rime_sched.workers;
+        pthread_t* threads = (pthread_t*)calloc(n, sizeof(pthread_t));
+        if (!threads) abort();
+        for (size_t i = 0; i < n; i++) {
+            if (pthread_create(&threads[i], NULL, rime_worker_main, NULL) != 0) abort();
+        }
+        pthread_mutex_lock(&g_rime_sched.mu);
+        while (!g_rime_sched.root_done) {
+            pthread_cond_wait(&g_rime_sched.done_cv, &g_rime_sched.mu);
+        }
+        while (g_rime_sched.ready_count != 0 || g_rime_sched.active_workers != 0) {
+            pthread_cond_wait(&g_rime_sched.done_cv, &g_rime_sched.mu);
+        }
+        g_rime_sched.shutdown = 1;
+        pthread_cond_broadcast(&g_rime_sched.ready_cv);
+        pthread_mutex_unlock(&g_rime_sched.mu);
+        for (size_t i = 0; i < n; i++) pthread_join(threads[i], NULL);
+        free(threads);
+    }
+    free(root->stack);
+    free(root);
+    g_rime_sched.root = NULL;
+    return NULL;
+}
+
+static inline RIME_UNUSED void rime_scheduler_shutdown(void) {
+    pthread_mutex_lock(&g_rime_sched.mu);
+    pthread_cond_broadcast(&g_rime_sched.ready_cv);
+    pthread_mutex_unlock(&g_rime_sched.mu);
+}
+
+static inline RIME_UNUSED rime_scope rime_scope_new(void) {
+    rime_scope s = {NULL, 0, 0, 0, NULL};
+    return s;
+}
+
+static inline RIME_UNUSED void rime_scope_cancel(rime_scope* s) {
+    __atomic_store_n(&s->cancelled, 1, __ATOMIC_RELEASE);
+}
+
+static inline RIME_UNUSED bool rime_scope_is_cancelled(const rime_scope* s) {
+    return __atomic_load_n(&s->cancelled, __ATOMIC_ACQUIRE) != 0;
+}
+
+static inline RIME_UNUSED rime_task* rime_scope_register(rime_scope* s, size_t ret_size) {
+    rime_task* t = (rime_task*)calloc(1, sizeof(rime_task));
+    if (!t) abort();
+    t->scope = s;
+    t->ret_size = ret_size;
+    if (ret_size > 0) {
+        t->ret_ptr = calloc(1, ret_size);
+        if (!t->ret_ptr) abort();
+    }
+    if (s->len == s->cap) {
+        size_t ncap = s->cap ? s->cap * 2u : 4u;
+        rime_task** nt = (rime_task**)realloc(s->tasks, ncap * sizeof(rime_task*));
+        if (!nt) abort();
+        s->tasks = nt;
+        s->cap = ncap;
+    }
+    s->tasks[s->len++] = t;
+    return t;
+}
+
+static inline RIME_UNUSED void rime_scope_spawn(rime_scope* s, rime_task* t, void* (*fn)(void*), void* arg) {
+    (void)s;
+    t->fn = fn;
+    t->arg = arg;
+    rime_task_prepare(t);
+    pthread_mutex_lock(&g_rime_sched.mu);
+    t->started = 1;
+    t->state = RIME_TASK_READY;
+    rime_ready_push_locked(t);
+    pthread_mutex_unlock(&g_rime_sched.mu);
+}
+
+static inline RIME_UNUSED void* rime_task_join(rime_task* t) {
+    if (!t) return NULL;
+    for (;;) {
+        pthread_mutex_lock(&g_rime_sched.mu);
+        if (t->state == RIME_TASK_DONE && !t->running) {
+            t->joined = 1;
+            void* ret = t->ret_ptr;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            return ret;
+        }
+        if (!t->started) {
+            void* ret = t->ret_ptr;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            return ret;
+        }
+        rime_task* self = rime_tls_current;
+        if (!self) {
+            void* ret = t->ret_ptr;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            return ret;
+        }
+        self->state = RIME_TASK_WAIT_JOIN;
+        rime_waitq_push(&t->join_waiters, self);
+        pthread_mutex_unlock(&g_rime_sched.mu);
+        rime_task_suspend();
+    }
+}
+
+static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {
+    if (!s) return;
+    for (size_t i = 0; i < s->len; i++) {
+        rime_task* t = s->tasks[i];
+        if (!t) continue;
+        rime_task_join(t);
+        free(t->ret_ptr);
+        free(t->stack);
+        free(t->io_buf);
+        free(t);
+    }
+    free(s->tasks);
+    s->tasks = NULL;
+    s->len = 0;
+    s->cap = 0;
+}
+
+typedef struct {
+    unsigned char* buf;
+    size_t elem_size;
+    size_t cap;
+    size_t head;
+    size_t tail;
+    size_t count;
+    int closed;
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+    rime_waitq send_waiters;
+    rime_waitq recv_waiters;
+} rime_chan;
+
+static inline RIME_UNUSED rime_chan* rime_chan_new(size_t elem_size, size_t cap) {
+    if (cap == 0) cap = 1;
+    if (elem_size == 0) elem_size = 1;
+    rime_chan* c = (rime_chan*)calloc(1, sizeof(rime_chan));
+    if (!c) abort();
+    c->buf = (unsigned char*)calloc(cap, elem_size);
+    if (!c->buf) abort();
+    c->elem_size = elem_size;
+    c->cap = cap;
+    pthread_mutex_init(&c->mu, NULL);
+    pthread_cond_init(&c->not_empty, NULL);
+    pthread_cond_init(&c->not_full, NULL);
+    return c;
+}
+
+static inline RIME_UNUSED void rime_chan_set_wait_state(rime_task_state st) {
+    rime_task* self = rime_tls_current;
+    if (!self) return;
+    pthread_mutex_lock(&g_rime_sched.mu);
+    self->state = st;
+    pthread_mutex_unlock(&g_rime_sched.mu);
+}
+
+static inline RIME_UNUSED bool rime_chan_send(rime_chan* c, const void* val) {
+    pthread_mutex_lock(&c->mu);
+    for (;;) {
+        if (c->closed) {
+            pthread_mutex_unlock(&c->mu);
+            return false;
+        }
+        if (c->count < c->cap) {
+            memcpy(c->buf + c->tail * c->elem_size, val, c->elem_size);
+            c->tail = (c->tail + 1u) % c->cap;
+            c->count++;
+            rime_task* w = rime_waitq_pop(&c->recv_waiters);
+            if (w) rime_wake_task(w);
+            pthread_mutex_unlock(&c->mu);
+            return true;
+        }
+        rime_task* self = rime_tls_current;
+        if (!self) {
+            pthread_mutex_unlock(&c->mu);
+            return false;
+        }
+        rime_waitq_push(&c->send_waiters, self);
+        rime_chan_set_wait_state(RIME_TASK_WAIT_SEND);
+        pthread_mutex_unlock(&c->mu);
+        rime_task_suspend();
+        pthread_mutex_lock(&c->mu);
+    }
+}
+
+static inline RIME_UNUSED bool rime_chan_recv(rime_chan* c, void* out) {
+    pthread_mutex_lock(&c->mu);
+    for (;;) {
+        if (c->count > 0) {
+            memcpy(out, c->buf + c->head * c->elem_size, c->elem_size);
+            c->head = (c->head + 1u) % c->cap;
+            c->count--;
+            rime_task* w = rime_waitq_pop(&c->send_waiters);
+            if (w) rime_wake_task(w);
+            pthread_mutex_unlock(&c->mu);
+            return true;
+        }
+        if (c->closed) {
+            pthread_mutex_unlock(&c->mu);
+            return false;
+        }
+        rime_task* self = rime_tls_current;
+        if (!self) {
+            pthread_mutex_unlock(&c->mu);
+            return false;
+        }
+        rime_waitq_push(&c->recv_waiters, self);
+        rime_chan_set_wait_state(RIME_TASK_WAIT_RECV);
+        pthread_mutex_unlock(&c->mu);
+        rime_task_suspend();
+        pthread_mutex_lock(&c->mu);
+    }
+}
+
+static inline RIME_UNUSED void rime_chan_close(rime_chan* c) {
+    pthread_mutex_lock(&c->mu);
+    c->closed = 1;
+    rime_task* t;
+    while ((t = rime_waitq_pop(&c->recv_waiters)) != NULL) rime_wake_task(t);
+    while ((t = rime_waitq_pop(&c->send_waiters)) != NULL) rime_wake_task(t);
+    pthread_cond_broadcast(&c->not_empty);
+    pthread_cond_broadcast(&c->not_full);
+    pthread_mutex_unlock(&c->mu);
+}
+
+static inline RIME_UNUSED void rime_chan_free(rime_chan* c) {
+    if (!c) return;
+    pthread_cond_destroy(&c->not_full);
+    pthread_cond_destroy(&c->not_empty);
+    pthread_mutex_destroy(&c->mu);
+    free(c->buf);
+    free(c);
+}
+
+typedef struct { int64_t val; } rime_atomic_i64;
+static inline RIME_UNUSED rime_atomic_i64* rime_atomic_i64_new(int64_t init) {
+    rime_atomic_i64* a = (rime_atomic_i64*)malloc(sizeof(rime_atomic_i64));
+    if (!a) abort();
+    a->val = init;
+    return a;
+}
+static inline RIME_UNUSED int64_t rime_atomic_i64_load(const rime_atomic_i64* a) {
+    return __atomic_load_n(&a->val, __ATOMIC_SEQ_CST);
+}
+static inline RIME_UNUSED void rime_atomic_i64_store(rime_atomic_i64* a, int64_t v) {
+    __atomic_store_n(&a->val, v, __ATOMIC_SEQ_CST);
+}
+static inline RIME_UNUSED int64_t rime_atomic_i64_add(rime_atomic_i64* a, int64_t d) {
+    return __atomic_add_fetch(&a->val, d, __ATOMIC_SEQ_CST);
+}
+static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
+    free(a);
+}
+
+)RIME";
+    }
+
     void emit_concurrency_runtime() {
+        if (scheduler_mode_ != SchedulerMode::Pthread) {
+            emit_scheduler_runtime();
+            return;
+        }
         out_ << "/* structured concurrency runtime (-pthread) */\n"
              << "typedef struct rime_task {\n"
              << "    pthread_t thread;\n"
@@ -2309,8 +2956,13 @@ private:
                 for (size_t i = 0; i < st.spawn_args.size(); ++i) {
                     out_ << "      _sa->a" << i << " = " << fmt_op(st.spawn_args[i]) << ";\n";
                 }
-                out_ << "      if (pthread_create(&_t->thread, NULL, _rm_spawn_fn_" << sid << ", _sa) != 0) abort();\n"
-                     << "      _t->started = 1;\n";
+                if (scheduler_mode_ == SchedulerMode::Pthread) {
+                    out_ << "      if (pthread_create(&_t->thread, NULL, _rm_spawn_fn_" << sid << ", _sa) != 0) abort();\n"
+                         << "      _t->started = 1;\n";
+                } else {
+                    out_ << "      rime_scope_spawn(&" << local_name(st.spawn_scope_local)
+                         << ", _t, _rm_spawn_fn_" << sid << ", _sa);\n";
+                }
                 if (read_locals.count(st.spawn_dest)) {
                     out_ << "      " << local_name(st.spawn_dest) << " = _t;\n";
                 }
@@ -2465,13 +3117,13 @@ private:
 CodegenOutput MirC99Backend::emit_mir(const MirProgram& mir,
                                       const SemanticInfo& sem,
                                       OptProfile /*profile*/) {
-    MirC99Emitter em(mir, sem, library_mode);
+    MirC99Emitter em(mir, sem, library_mode, scheduler_mode, scheduler_workers, scheduler_seed);
     return {true, em.run(), ""};
 }
 
 MirC99Split MirC99Backend::emit_split(const MirProgram& mir,
                                       const SemanticInfo& sem) {
-    MirC99Emitter em(mir, sem, library_mode);
+    MirC99Emitter em(mir, sem, library_mode, scheduler_mode, scheduler_workers, scheduler_seed);
     em.split_units = true;
     return em.run_split();
 }

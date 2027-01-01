@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/EmperorMK/rime/actions/workflows/ci.yml/badge.svg)](https://github.com/EmperorMK/rime/actions/workflows/ci.yml)
 
-> A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and an ISO C99 fallback. No GC, no LLVM, no runtime scheduler: memory safety and data-race freedom are decided at compile time.
+> A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and an ISO C99 fallback. No GC, no LLVM; concurrency defaults to pthread tasks with an experimental opt-in cooperative/worker scheduler in the C99 runtime: memory safety and data-race freedom are decided at compile time.
 
 **Rime** is a ground-up, GC-free, native, compile-time memory-safe and data-race-free general-purpose systems programming language. It combines Mutable Value Semantics (second-class projections), affine ownership, scoped regions, runtime-optional structured concurrency, and a dual-tier backend architecture (ISO C99 bootstrap backend plus direct native x86-64 and AArch64 backends) in which every integration program is verified byte-identical on both backends.
 
-> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,582,048 bytes, zero warnings; **375/375 tests passing** locally with gcc 14.2 and clang (343/343 when clang is absent). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `debug`, `profile`, `publish`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--os linux|macos|windows`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`).
+> **Status:** `rime 0.1.0-stable`, in active development (see [`ROADMAP.md`](./ROADMAP.md)). `build/rime` 2,582,048 bytes, zero warnings; **387/387 tests passing** locally with gcc 14.2 and clang (355/355 when clang is absent). Extension `.rime`, CLI `rime`, zero-dependency C++20 host (`g++ 14.2.0` bootstrap), unified CLI (`init`, `build`/`run`/`check`, `debug`, `profile`, `publish`, `fmt`, `lint`, `doc`, `test`, `lsp`, `doctor`, `--version`, MIR, optimizer, `--native`/`--arch x86_64|aarch64`/`--os linux|macos|windows`/`--emit-c`/`--emit-h`/`--emit-asm`/`--lib`/`--shared`/`--scheduler=pthread|coop|workers`).
 >
 > **Docs:** [`DOCS.md`](./DOCS.md) reading path • [`DIAGNOSTICS.md`](./DIAGNOSTICS.md) code reference • prebuilt binaries with SHA-256 checksums and GitHub build provenance attestations on [`releases`](https://github.com/EmperorMK/rime/releases).
 
@@ -79,7 +79,7 @@ Rime targets the intersection of **Rust-class compile-time memory and data-race 
 - **Direct C interop:** `extern "C"`, `@c_include`, `cstr`, function pointers and layout-pinned structs without bindgen-style glue.
 
 **Compared to Go:**
-- **No GC and no runtime scheduler:** affine ownership, scoped regions and deterministic drop give predictable latency and peak memory.
+- **No GC; pthread concurrency by default with an experimental opt-in cooperative/worker scheduler:** affine ownership, scoped regions and deterministic drop give predictable latency and peak memory. Native backends stay on pthread; the C99 scheduler modes are opt-in and POSIX-only.
 - **Static data-race freedom at compile time,** where Go detects races at runtime with `-race`.
 - **Value types, ADTs with exhaustive `match`, generics, `T?`/`Result` + `?`**, and direct C ABI interop without cgo call overhead.
 - **Tiny native binaries** (15.6 KB, dynamically linked against libc) and a small compiler footprint.

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -256,8 +257,9 @@ void print_usage() {
               << "Usage:\n"
               << "  rime init  [dir]\n"
               << "  rime build [file.rime|dir] [-o <output>] [--dev|--release] [--debug-info] [--reproducible] [--profile] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
-              << "             [--lib|--shared] [--cc <compiler>] [--link <lib>]\n"
+              << "             [--lib|--shared] [--cc <compiler>] [--link <lib>] [--scheduler=pthread|coop|workers] [--workers=N] [--scheduler-seed=N]\n"
               << "  rime run   [file.rime|dir] [--dev|--release] [--debug-info] [--reproducible] [--profile] [--stats] [--legacy-c99] [--native] [--arch x86_64|aarch64] [--os linux|macos|windows] [--link <lib>]\n"
+              << "             [--scheduler=pthread|coop|workers] [--workers=N] [--scheduler-seed=N]\n"
               << "  rime check [file.rime|dir] [--stats]\n"
               << "  rime fmt   <file.rime|dir>... [--check|--write]\n"
               << "  rime lint  <file.rime|dir>...\n"
@@ -273,7 +275,7 @@ void print_usage() {
               << "  rime --ast     <file.rime>\n"
               << "  rime --mir-raw <file.rime>\n"
               << "  rime --mir     <file.rime> [--dev|--release]\n"
-              << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared]\n"
+              << "  rime --emit-c  <file.rime> [--dev|--release] [--legacy-c99] [--lib|--shared] [--scheduler=pthread|coop|workers] [--workers=N] [--scheduler-seed=N]\n"
               << "  rime --emit-asm <file.rime> [--dev|--release] [--arch x86_64|aarch64] [--os linux|macos|windows]\n"
               << "  rime --emit-h  <file.rime> [-o <header.h>]\n"
               << "  rime emit c|h|asm [file.rime] [flags]  alias for --emit-c/--emit-h/--emit-asm\n"
@@ -603,6 +605,9 @@ int main(int argc, char** argv) {
     std::string native_os;
     bool library_static = false;
     bool library_shared = false;
+    std::string scheduler_mode = "pthread";
+    unsigned scheduler_workers = 0;
+    uint64_t scheduler_seed = 0;
     const char* env_cc = std::getenv("CC");
     std::string cc = (env_cc && *env_cc) ? env_cc : default_c_compiler();
     bool cc_explicit = (env_cc && *env_cc);
@@ -622,6 +627,18 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> program_args;
     bool args_separator = false;
+    auto parse_u64 = [](const std::string& s, uint64_t& out) -> bool {
+        if (s.empty()) return false;
+        uint64_t v = 0;
+        for (char ch : s) {
+            if (ch < '0' || ch > '9') return false;
+            uint64_t d = (uint64_t)(ch - '0');
+            if (v > (UINT64_MAX - d) / 10) return false;
+            v = v * 10 + d;
+        }
+        out = v;
+        return true;
+    };
     for (int i = arg_start; i < argc; ++i) {
         std::string a = argv[i];
         if (args_separator) {
@@ -666,6 +683,20 @@ int main(int argc, char** argv) {
             cc_explicit = true;
         } else if (a == "--link" && i + 1 < argc) {
             link_libs.push_back(argv[++i]);
+        } else if (a.rfind("--scheduler=", 0) == 0) {
+            scheduler_mode = a.substr(std::string("--scheduler=").size());
+        } else if (a.rfind("--workers=", 0) == 0) {
+            uint64_t v = 0;
+            if (!parse_u64(a.substr(std::string("--workers=").size()), v) || v == 0 || v > 256) {
+                std::cerr << "error: --workers must be an integer between 1 and 256\n";
+                return 1;
+            }
+            scheduler_workers = (unsigned)v;
+        } else if (a.rfind("--scheduler-seed=", 0) == 0) {
+            if (!parse_u64(a.substr(std::string("--scheduler-seed=").size()), scheduler_seed)) {
+                std::cerr << "error: --scheduler-seed must be an unsigned 64-bit integer\n";
+                return 1;
+            }
         } else {
             std::cerr << "error: unknown option '" << a << "'\n";
             return 1;
@@ -692,6 +723,27 @@ int main(int argc, char** argv) {
     if (!native_os.empty() && !rime::parse_native_target_os(native_os, target_os)) {
         std::cerr << "error: unknown --os '" << native_os
                   << "' (supported: linux, macos, windows)\n";
+        return 1;
+    }
+    if (scheduler_mode != "pthread" && scheduler_mode != "coop" && scheduler_mode != "workers") {
+        std::cerr << "error: unknown --scheduler '" << scheduler_mode
+                  << "' (supported: pthread, coop, workers)\n";
+        return 1;
+    }
+    const bool custom_scheduler = scheduler_mode != "pthread";
+    if (scheduler_workers != 0 && scheduler_mode != "workers") {
+        std::cerr << "error: --workers requires --scheduler=workers\n";
+        return 1;
+    }
+    if (custom_scheduler &&
+        (native_backend || legacy_c99 || library_static || library_shared || cmd == "--emit-asm")) {
+        std::cerr << "error: --scheduler=" << scheduler_mode
+                  << " is only supported by the C99 backend and cannot be combined with --native, --emit-asm, --legacy-c99, --lib or --shared\n";
+        return 1;
+    }
+    if (custom_scheduler && host_os == rime::NativeTargetOS::Windows) {
+        std::cerr << "error: --scheduler=" << scheduler_mode
+                  << " requires POSIX ucontext and is not supported on Windows; use --scheduler=pthread\n";
         return 1;
     }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
@@ -771,7 +823,7 @@ int main(int argc, char** argv) {
     // --cc/CC selects the portable C99 path, --legacy-c99 forces C99, and
     // release builds keep C99 unless --native.
     if ((kNativeX86_64Supported || kNativeAArch64Supported) &&
-        !native_backend && !no_native && !legacy_c99 &&
+        !native_backend && !no_native && !legacy_c99 && !custom_scheduler &&
         !library_static && !library_shared && !cc_explicit &&
         profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
         native_backend = true;
@@ -997,7 +1049,7 @@ int main(int argc, char** argv) {
     const bool fn_cache_on = fn_cache_env && std::string(fn_cache_env) == "1";
     const bool use_split = manifest.found && !legacy_c99 && !native_backend && !library_static &&
                              !library_shared && (cmd == "build" || cmd == "run") && !emit_asm &&
-                             fn_cache_on;
+                             !custom_scheduler && fn_cache_on;
     rime::CodegenOutput cg;
     rime::MirC99Split split;
     bool gen_native = native_backend;
@@ -1025,6 +1077,10 @@ int main(int argc, char** argv) {
                           << "); falling back to C99 backend\n";
             }
             rime::MirC99Backend fallback;
+            if (scheduler_mode == "coop") fallback.scheduler_mode = rime::SchedulerMode::Cooperative;
+            else if (scheduler_mode == "workers") fallback.scheduler_mode = rime::SchedulerMode::Workers;
+            fallback.scheduler_workers = scheduler_workers;
+            fallback.scheduler_seed = scheduler_seed;
             cg = fallback.emit_mir(mir, sem, profile);
             gen_native = false;
         }
@@ -1035,6 +1091,10 @@ int main(int argc, char** argv) {
     } else {
         rime::MirC99Backend backend;
         backend.library_mode = library_static || library_shared;
+        if (scheduler_mode == "coop") backend.scheduler_mode = rime::SchedulerMode::Cooperative;
+        else if (scheduler_mode == "workers") backend.scheduler_mode = rime::SchedulerMode::Workers;
+        backend.scheduler_workers = scheduler_workers;
+        backend.scheduler_seed = scheduler_seed;
         if (use_split) {
             split = backend.emit_split(mir, sem);
             cg.ok = true;
@@ -1095,7 +1155,7 @@ int main(int argc, char** argv) {
     std::string prof_flag = profile_build ? " -pg " : "";
     opt_flag += prof_flag;
 
-    std::string pthread_flag = sem.uses_concurrency ? " -pthread" : "";
+    std::string pthread_flag = (sem.uses_concurrency || custom_scheduler) ? " -pthread" : "";
     std::string tls_include_flag;
     std::string link_flags;
     for (const auto& lib : link_libs) link_flags += " -l" + shell_quote(lib);

@@ -158,12 +158,22 @@ Nothing here is claimed as implemented elsewhere.
   development libraries in the cross sysroot; when they are present,
   `tests/aarch64_native.sh` runs the TLS cases under QEMU too, and otherwise
   skips just those TLS cases.
-- **Concurrency** is OS threads (`pthread`) with structured `scope`/`spawn`
-  tasks. `async fn` and prefix `await` are implemented as an eager blocking
-  MVP: `await f(args)` runs `f` as a scoped task and joins it immediately, and
-  `await task` joins an existing `Task`. Lazy futures, suspension points,
-  stackless state machines, and the M:N work-stealing scheduler are not
-  implemented.
+- **Concurrency** defaults to one OS thread (`pthread`) per spawned task, not the
+  planned M:N scheduler. The C99 backend has an experimental, opt-in scheduler:
+  `--scheduler=coop` (single-threaded cooperative executor with
+  `--scheduler-seed=N` ready-queue ordering) and `--scheduler=workers`
+  (`--workers=N`, default 2, range 1..256). Both use stackful `ucontext` task
+  contexts plus channel/join wait queues. Scheduler modes are POSIX-only
+  (rejected on Windows), cannot be combined with `--native`, `--emit-asm`,
+  `--legacy-c99`, `--lib` or `--shared`, and the native x86-64/AArch64
+  backends stay on the pthread runtime. `async fn` and prefix `await` are
+  implemented as an eager blocking MVP: `await f(args)` runs `f` as a scoped
+  task and joins it immediately, and `await task` joins an existing `Task`.
+  Lazy futures, suspension points, and stackless state machines are not
+  implemented. Blocking file, socket, TLS and stdin calls are not yet isolated
+  onto a blocking pool, and the six C99 receive helpers still use
+  process-global static buffers, so concurrent blocking I/O between scheduler
+  tasks is not safe yet.
 - **No LLVM/Cranelift release backend:** codegen is provided by the direct
   native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.
