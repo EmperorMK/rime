@@ -98,7 +98,7 @@ public:
             out_ << "#include <pthread.h>\n";
             if (scheduler_mode_ != SchedulerMode::Pthread) {
                 out_ << "#if defined(_WIN32)\n";
-                out_ << "#error \"Rime cooperative/worker scheduler requires POSIX ucontext; use --scheduler=pthread on Windows\"\n";
+                out_ << "#include <windows.h>\n";
                 out_ << "#else\n";
                 out_ << "#include <ucontext.h>\n";
                 out_ << "#endif\n";
@@ -1517,7 +1517,7 @@ static rime_scheduler g_rime_sched = {
 
 static __thread rime_task* rime_tls_current = NULL;
 static __thread rime_task* rime_tls_start = NULL;
-static __thread ucontext_t* rime_tls_worker_ctx = NULL;
+static __thread void* rime_tls_worker_ctx = NULL;
 
 struct rime_task {
     rime_task_state state;
@@ -1526,7 +1526,11 @@ struct rime_task {
     int started;
     int joined;
     void* ctx; /* reserved for replacing ucontext with a stackless context */
+#if defined(_WIN32)
+    LPVOID fiber;
+#else
     ucontext_t uc;
+#endif
     char* stack;
     size_t stack_size;
     rime_scope* scope;
@@ -1614,7 +1618,11 @@ static inline RIME_UNUSED void rime_wake_task(rime_task* t) {
 static inline RIME_UNUSED void rime_task_suspend(void) {
     rime_task* t = rime_tls_current;
     if (!t || !rime_tls_worker_ctx) abort();
-    swapcontext(&t->uc, rime_tls_worker_ctx);
+#if defined(_WIN32)
+    SwitchToFiber(rime_tls_worker_ctx);
+#else
+    swapcontext(&t->uc, (ucontext_t*)rime_tls_worker_ctx);
+#endif
 }
 
 static void rime_task_entry(void) {
@@ -1625,12 +1633,27 @@ static void rime_task_entry(void) {
     pthread_mutex_lock(&g_rime_sched.mu);
     t->state = RIME_TASK_DONE;
     pthread_mutex_unlock(&g_rime_sched.mu);
-    swapcontext(&t->uc, rime_tls_worker_ctx);
+#if defined(_WIN32)
+    SwitchToFiber(rime_tls_worker_ctx);
+#else
+    swapcontext(&t->uc, (ucontext_t*)rime_tls_worker_ctx);
+#endif
     abort();
 }
 
+#if defined(_WIN32)
+static VOID WINAPI rime_task_fiber_proc(LPVOID param) {
+    rime_tls_start = (rime_task*)param;
+    rime_task_entry();
+}
+#endif
+
 static inline RIME_UNUSED void rime_task_prepare(rime_task* t) {
     t->stack_size = RIME_TASK_STACK_SIZE;
+#if defined(_WIN32)
+    t->fiber = CreateFiber(t->stack_size, rime_task_fiber_proc, t);
+    if (!t->fiber) abort();
+#else
     t->stack = (char*)malloc(t->stack_size);
     if (!t->stack) abort();
     if (getcontext(&t->uc) != 0) abort();
@@ -1638,15 +1661,20 @@ static inline RIME_UNUSED void rime_task_prepare(rime_task* t) {
     t->uc.uc_stack.ss_size = t->stack_size;
     t->uc.uc_link = NULL;
     makecontext(&t->uc, rime_task_entry, 0);
+#endif
 }
 
-static inline RIME_UNUSED void rime_task_run(rime_task* t, ucontext_t* worker_ctx) {
+static inline RIME_UNUSED void rime_task_run(rime_task* t, void* worker_ctx) {
     rime_io_buffers prev_io = rime_tls_io;
     rime_tls_io = t->io;
     rime_tls_worker_ctx = worker_ctx;
     rime_tls_start = t;
     rime_tls_current = t;
-    swapcontext(worker_ctx, &t->uc);
+#if defined(_WIN32)
+    SwitchToFiber(t->fiber);
+#else
+    swapcontext((ucontext_t*)worker_ctx, &t->uc);
+#endif
     t->io = rime_tls_io;
     rime_tls_io = prev_io;
     rime_tls_current = NULL;
@@ -1670,7 +1698,13 @@ static inline RIME_UNUSED void rime_task_run(rime_task* t, ucontext_t* worker_ct
 }
 
 static void* rime_worker_main(void* unused) {
-    ucontext_t worker_ctx;
+#if defined(_WIN32)
+    void* worker_ctx = ConvertThreadToFiber(NULL);
+    if (!worker_ctx) abort();
+#else
+    ucontext_t worker_uc;
+    void* worker_ctx = &worker_uc;
+#endif
     (void)unused;
     for (;;) {
         pthread_mutex_lock(&g_rime_sched.mu);
@@ -1686,12 +1720,15 @@ static void* rime_worker_main(void* unused) {
         t->state = RIME_TASK_RUNNING;
         g_rime_sched.active_workers++;
         pthread_mutex_unlock(&g_rime_sched.mu);
-        rime_task_run(t, &worker_ctx);
+        rime_task_run(t, worker_ctx);
         pthread_mutex_lock(&g_rime_sched.mu);
         g_rime_sched.active_workers--;
         pthread_cond_broadcast(&g_rime_sched.done_cv);
         pthread_mutex_unlock(&g_rime_sched.mu);
     }
+#if defined(_WIN32)
+    ConvertFiberToThread();
+#endif
     return NULL;
 }
 
@@ -1776,7 +1813,13 @@ static inline RIME_UNUSED void* rime_scheduler_run(void* (*root_fn)(void*), void
     pthread_mutex_unlock(&g_rime_sched.mu);
 
     if (g_rime_sched.mode == RIME_SCHED_COOP) {
-        ucontext_t worker_ctx;
+#if defined(_WIN32)
+        void* worker_ctx = ConvertThreadToFiber(NULL);
+        if (!worker_ctx) abort();
+#else
+        ucontext_t worker_uc;
+        void* worker_ctx = &worker_uc;
+#endif
         for (;;) {
             pthread_mutex_lock(&g_rime_sched.mu);
             rime_task* t = rime_ready_pop_locked();
@@ -1791,12 +1834,15 @@ static inline RIME_UNUSED void* rime_scheduler_run(void* (*root_fn)(void*), void
             t->running = 1;
             t->state = RIME_TASK_RUNNING;
             pthread_mutex_unlock(&g_rime_sched.mu);
-            rime_task_run(t, &worker_ctx);
+            rime_task_run(t, worker_ctx);
             pthread_mutex_lock(&g_rime_sched.mu);
             int done = g_rime_sched.root_done && g_rime_sched.ready_count == 0;
             pthread_mutex_unlock(&g_rime_sched.mu);
             if (done) break;
         }
+#if defined(_WIN32)
+        ConvertFiberToThread();
+#endif
     } else {
         size_t n = g_rime_sched.workers;
         pthread_t* threads = (pthread_t*)calloc(n, sizeof(pthread_t));
@@ -1818,6 +1864,9 @@ static inline RIME_UNUSED void* rime_scheduler_run(void* (*root_fn)(void*), void
         free(threads);
     }
     free(root->stack);
+#if defined(_WIN32)
+    if (root->fiber) DeleteFiber(root->fiber);
+#endif
     free(root);
     g_rime_sched.root = NULL;
     return NULL;
@@ -1909,7 +1958,11 @@ static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {
         if (!t) continue;
         rime_task_join(t);
         free(t->ret_ptr);
+#if defined(_WIN32)
+        if (t->fiber) DeleteFiber(t->fiber);
+#else
         free(t->stack);
+#endif
         for (size_t j = 0; j < 7; j++) free(t->io.buf[j]);
         free(t);
     }

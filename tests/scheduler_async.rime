@@ -1,0 +1,26 @@
+async fn wait_on(ch: Channel<i32>) -> i32 {
+    match ch.recv() {
+        Some(v) => {
+            return v
+        },
+        None => {
+            return 0
+        }
+    }
+}
+
+fn send_later(ch: Channel<i32>) -> i32 {
+    ch.send(42)
+    return 1
+}
+
+pub async fn main() -> i32 {
+    let ch = channel<i32>(1)
+    var result = 0
+    scope sc {
+        sc.spawn(send_later(ch))
+        result = await wait_on(ch)
+    }
+    println(result)
+    return 0
+}

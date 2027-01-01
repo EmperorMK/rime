@@ -741,11 +741,6 @@ int main(int argc, char** argv) {
                   << " is only supported by the C99 backend and cannot be combined with --native, --emit-asm, --legacy-c99, --lib or --shared\n";
         return 1;
     }
-    if (custom_scheduler && host_os == rime::NativeTargetOS::Windows) {
-        std::cerr << "error: --scheduler=" << scheduler_mode
-                  << " requires POSIX ucontext and is not supported on Windows; use --scheduler=pthread\n";
-        return 1;
-    }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";
         return 1;

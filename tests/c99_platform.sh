@@ -68,6 +68,23 @@ check_run_default() {
     fi
 }
 
+check_run_scheduler() {
+    local name="$1"
+    local file="$2"
+    local expected="$3"
+    shift 3
+    local got rc
+    set +e
+    got="$("$RIME" run "$file" "$@" 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] && [ "$got" = "$expected" ]; then
+        pass "scheduler run: $name"
+    else
+        fail "scheduler run: $name (rc=$rc, got [$got])"
+    fi
+}
+
 check_strict() {
     local name="$1"
     local file="$2"
@@ -116,6 +133,8 @@ MODULES_EXPECTED=$'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024'
 JSON_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse'
 HTTP_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue'
 HTTP_PIPELINE_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3\ntrue\n/one\n/two\n/three\ntrue\ntrue\ntrue\n2\nok\nok\ntrue\nfalse'
+SCOPE_SPAWN_EXPECTED=$'45150\n33\n77\nfalse\ntrue'
+CHANNEL_ATOMIC_EXPECTED=$'210\n4000'
 
 # Default backend selection: native on Linux x86-64 and Linux aarch64, portable C99 elsewhere.
 check_run_default "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
@@ -132,6 +151,10 @@ check_strict "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
 check_strict "vec_index" tests/integration/vec_index.rime "$VEC_EXPECTED"
 check_strict "modules_stdlib" tests/integration/modules_stdlib.rime "$MODULES_EXPECTED"
 check_strict "http_pipeline" tests/integration/http_pipeline.rime "$HTTP_PIPELINE_EXPECTED"
+
+# Scheduler modes use ucontext on POSIX and fibers on Windows.
+check_run_scheduler "scope_spawn coop" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=coop --scheduler-seed=1
+check_run_scheduler "channel_atomic workers" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=2
 
 # Manifest path dependency on the host platform.
 mkdir -p "$TMP/dep/src" "$TMP/app/src"

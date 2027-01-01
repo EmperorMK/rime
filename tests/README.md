@@ -23,7 +23,7 @@ Layout:
 - Examples (`examples/*.rime` must compile, run, and produce the expected output).
 - Phase 8 interop checks: `--emit-h` header generation, `--lib` static library, `--shared` shared library (linked and called from a C consumer), legacy C99 library build, and `--emit-c --lib` external linkage.
 
-Current status: `make test` → 410 passed, 0 failed with clang (376 without optional clang strict-C checks).
+Current status: `make test` → 412 passed, 0 failed with clang (378 without optional clang strict-C checks).
 - `aarch64_native.sh` — native AArch64 backend checks for all 62 runnable integration programs (including >8 register arguments on the stack): `bash tests/aarch64_native.sh [build/rime]` (on Linux aarch64 runs `rime run --native`; on Linux x86-64 with `aarch64-linux-gnu-gcc` + `qemu-aarch64` cross-builds and runs under QEMU, skipping TLS cases unless arm64 OpenSSL development libraries are available; skips without the cross toolchain).
 - `macho_cross.sh` — emits and assembles every runnable integration program as macOS Mach-O for both x86-64 and arm64 with clang (no Apple SDK or execution required): `bash tests/macho_cross.sh [build/rime]`.
 - `macos_native.sh` — native macOS parity checks for all 62 runnable integration programs against the portable C99 backend: `bash tests/macos_native.sh [build/rime]` (skips off Darwin; used by the CI `native-macos` jobs).

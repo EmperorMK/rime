@@ -7,14 +7,16 @@
 > in the C99 backend. An experimental opt-in scheduler slice is available in
 > `compiler/backend/mir_c99_backend.cpp`: `--scheduler=coop` (single-threaded,
 > deterministic with `--scheduler-seed=N`) and `--scheduler=workers`
-> (`--workers=N`, default 2, range 1..256) using stackful `ucontext` contexts
-> and channel/join wait queues. Native x86-64 and AArch64 backends remain on
-> pthread. `async fn` and prefix `await` are implemented as an eager blocking
-> MVP over the existing pthread `scope`/`spawn` runtime: `await f(args)` runs
-> `f` as a scoped task and joins it, and `await task` joins an existing
-> `Task`. Lazy futures, suspension points, stackless state machines, and the
-> M:N work-stealing scheduler remain future work. Blocking-call isolation is
-> not yet implemented; see `KNOWN_LIMITATIONS.md`.
+> (`--workers=N`, default 2, range 1..256) using stackful contexts (`ucontext`
+> on POSIX, fibers on Windows) and channel/join wait queues. Native x86-64 and
+> AArch64 backends remain on pthread. `async fn` and prefix `await` are
+> implemented as an eager blocking MVP over the scoped `scope`/`spawn` runtime:
+> `await f(args)` runs `f` as a scoped task and joins it, and `await task` joins
+> an existing `Task`; both work under the cooperative and worker schedulers.
+> Lazy futures, suspension points, stackless state machines, and the M:N
+> work-stealing scheduler remain future work. In scheduler mode, blocking C99
+> file/stdin/socket/TLS operations are isolated through a worker pool; see
+> `KNOWN_LIMITATIONS.md`.
 
 ---
 

@@ -164,14 +164,15 @@ Nothing here is claimed as implemented elsewhere.
   planned M:N scheduler. The C99 backend has an experimental, opt-in scheduler:
   `--scheduler=coop` (single-threaded cooperative executor with
   `--scheduler-seed=N` ready-queue ordering) and `--scheduler=workers`
-  (`--workers=N`, default 2, range 1..256). Both use stackful `ucontext` task
-  contexts plus channel/join wait queues. Scheduler modes are POSIX-only
-  (rejected on Windows), cannot be combined with `--native`, `--emit-asm`,
-  `--legacy-c99`, `--lib` or `--shared`, and the native x86-64/AArch64
-  backends stay on the pthread runtime. `async fn` and prefix `await` are
-  implemented as an eager blocking MVP: `await f(args)` runs `f` as a scoped
-  task and joins it immediately, and `await task` joins an existing `Task`.
-  Lazy futures, suspension points, and stackless state machines are not
+  (`--workers=N`, default 2, range 1..256). Both use stackful contexts
+  (`ucontext` on POSIX, Windows fibers via `CreateFiber`/`SwitchToFiber` on
+  Windows) plus channel/join wait queues. Scheduler modes cannot be combined
+  with `--native`, `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`, and
+  the native x86-64/AArch64 backends stay on the pthread runtime. `async fn`
+  and prefix `await` are implemented as an eager blocking MVP: `await f(args)`
+  runs `f` as a scoped task and joins it immediately, and `await task` joins
+  an existing `Task`; both work under `--scheduler=coop` and `workers`. Lazy
+  futures, suspension points, and stackless state machines are not
   implemented. In scheduler mode, C99 file/stdin reads/writes and TCP, UDP,
   and TLS connect/listen/accept/send/receive operations are dispatched through
   a four-worker blocking pool, and the C99 receive helpers use per-thread and
