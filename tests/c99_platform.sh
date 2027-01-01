@@ -153,6 +153,7 @@ check_strict "modules_stdlib" tests/integration/modules_stdlib.rime "$MODULES_EX
 check_strict "http_pipeline" tests/integration/http_pipeline.rime "$HTTP_PIPELINE_EXPECTED"
 
 # Scheduler modes use ucontext on POSIX and fibers on Windows.
+check_run_scheduler "hello coop" tests/integration/hello.rime "$HELLO_EXPECTED" --scheduler=coop --scheduler-seed=1
 check_run_scheduler "scope_spawn coop" tests/integration/scope_spawn.rime "$SCOPE_SPAWN_EXPECTED" --scheduler=coop --scheduler-seed=1
 check_run_scheduler "channel_atomic workers" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=2
 
