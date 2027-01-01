@@ -84,6 +84,7 @@ public:
         auto& sig = sem_.functions[fn_idx_];
         direct_effects_ = EFF_NONE;
         if (sig.is_unsafe) direct_effects_ |= EFF_UNSAFE;
+        if (sig.is_async) direct_effects_ |= EFF_ASYNC;
 
         const auto& n = ast_.nodes[sig.decl_node];
         if (n.b == kInvalidId) {
@@ -1108,6 +1109,11 @@ private:
             case NodeKind::Cast:
             case NodeKind::TryExpr:
                 analyze_expr(n.a, false);
+                break;
+
+            case NodeKind::AwaitExpr:
+                direct_effects_ |= EFF_ASYNC;
+                analyze_expr(n.a, true);
                 break;
 
             case NodeKind::Call:

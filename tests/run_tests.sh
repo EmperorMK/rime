@@ -106,6 +106,7 @@ run_integration "mir_opt"            tests/integration/mir_opt.rime            $
 run_integration "handle_alias_ok"      tests/integration/handle_alias_ok.rime      $'1\n1'                         "$RIME"
 run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME"
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
+run_integration "async_await"        tests/integration/async_await.rime        $'42\n20\nasync unit\n42\n7\n33'  "$RIME"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "pkg_visibility"      tests/integration/pkg_vis_use.rime        $'10' "$RIME"
 run_integration "mod_private_scope"   tests/integration/mod_priv_scope.rime     $'21\n7' "$RIME"
@@ -294,6 +295,7 @@ run_integration "ownership_disjoint" tests/integration/ownership_disjoint.rime $
 run_integration "mir_opt"            tests/integration/mir_opt.rime            $'42\n2\n1'                    "$RIME_SAN"
 run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME_SAN"
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME_SAN"
+run_integration "async_await"        tests/integration/async_await.rime        $'42\n20\nasync unit\n42\n7\n33'  "$RIME_SAN"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME_SAN"
 run_integration "extern_c"           tests/integration/extern_c.rime           $'7\n4\n5'                     "$RIME_SAN"
 RIME_CSTR_TEST=hello run_integration "extern_cstr"      tests/integration/extern_cstr.rime      $'4\n5\nhello\nhello'            "$RIME_SAN"
@@ -408,6 +410,10 @@ run_negative "task_escape_return"      tests/adversarial_concurrency/task_escape
 run_negative "task_escape_tail"        tests/adversarial_concurrency/task_escape_tail.rime        "E0502" "$RIME_SAN"
 run_negative "spawn_inner_region_ref"  tests/adversarial_concurrency/spawn_inner_region_ref.rime  "E0503" "$RIME_SAN"
 run_negative "pure_async_violation"    tests/adversarial_concurrency/pure_async_violation.rime    "E0433" "$RIME_SAN"
+run_negative "await_outside_async"     tests/negative/await_outside_async.rime                     "E0509" "$RIME_SAN"
+run_negative "await_non_async"         tests/negative/await_non_async.rime                         "E0510" "$RIME_SAN"
+run_negative "unawaited_async"         tests/negative/unawaited_async.rime                         "E0511" "$RIME_SAN"
+run_negative "async_in_pure"           tests/negative/async_in_pure.rime                           "E0433" "$RIME_SAN"
 run_negative "spawn_bad_expr"          tests/adversarial_concurrency/spawn_bad_expr.rime          "E0505" "$RIME_SAN"
 
 echo "=== CLI mode smoke checks (--tokens / --ast / --mir / --stats / --release / --legacy-c99) ==="
@@ -1760,7 +1766,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn file_io string_dynamic vec_core; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn async_await file_io string_dynamic vec_core; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -2091,7 +2097,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello arith_control channel_atomic scope_spawn modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
+for t in hello arith_control channel_atomic scope_spawn async_await modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \

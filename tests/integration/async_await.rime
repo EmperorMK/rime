@@ -1,0 +1,45 @@
+async fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+async fn mul_add(a: i32, b: i32, c: i32) -> i32 {
+    let sum = await add(a, b)
+    return sum * c
+}
+
+async fn signal() {
+    println("async unit")
+}
+
+fn double(x: i32) -> i32 {
+    return x * 2
+}
+
+async fn join_task(x: i32) -> i32 {
+    var out = 0
+    scope s {
+        let t = s.spawn(double(x))
+        out = await t
+    }
+    return out
+}
+
+async fn identity<T>(x: T) -> T {
+    return x
+}
+
+pub async fn main() -> i32 {
+    println(await add(20, 22))
+    println(await mul_add(2, 3, 4))
+    await signal()
+    println(await join_task(21))
+    println(await identity<i32>(7))
+    var total = 0
+    var i = 0
+    while i < 3 {
+        total += await add(i, 10)
+        i += 1
+    }
+    println(total)
+    return 0
+}

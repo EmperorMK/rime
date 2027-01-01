@@ -2,6 +2,8 @@
 
 > **Language:** Rime (`0.1.0-stable`)  
 > **Status:** Phase 1 Specification — Draft (Implementation begins Phase 6)
+>
+> **Current implementation note:** `async fn` and prefix `await` are implemented as an eager blocking MVP over the existing pthread `scope`/`spawn` runtime: `await f(args)` runs `f` as a scoped task and joins it, and `await task` joins an existing `Task`. Lazy futures, suspension points, stackless state machines, and the M:N scheduler remain future work; see `KNOWN_LIMITATIONS.md`.
 
 ---
 

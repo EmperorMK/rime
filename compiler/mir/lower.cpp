@@ -1089,6 +1089,9 @@ private:
                 return read_place(okp, ti.elem_type);
             }
 
+            case NodeKind::AwaitExpr:
+                return lower_await(id);
+
             case NodeKind::Call:
                 return lower_call(id);
 
@@ -1231,6 +1234,99 @@ private:
             default:
                 return make_unit_const();
         }
+    }
+
+    MirOperand lower_await(NodeId id) {
+        const auto& n = ast_.nodes[id];
+        TypeId result_t = node_type(id);
+        if (result_t == 0) return make_unit_const();
+
+        bool is_async_call = false;
+        uint32_t target_fn = kInvalidId;
+        if (n.a != kInvalidId && ast_.nodes[n.a].kind == NodeKind::Call) {
+            auto cit = meta().calls.find(n.a);
+            if (cit != meta().calls.end() && cit->second.kind == CallKind::NormalFn) {
+                target_fn = cit->second.target_id;
+                if (target_fn < sem_.functions.size() && sem_.functions[target_fn].is_async)
+                    is_async_call = true;
+            }
+        }
+
+        if (is_async_call) {
+            const auto& call_n = ast_.nodes[n.a];
+            const auto& csig = sem_.functions[target_fn];
+            TypeId task_t = 0;
+            auto tit = meta().await_task_types.find(id);
+            if (tit != meta().await_task_types.end()) task_t = tit->second;
+
+            LocalId scope_lid = fn_.add_local("", 0, false, false, false, true, true);
+            MirStmt nst;
+            nst.kind = MirStmtKind::Assign;
+            nst.lhs = {scope_lid, {}};
+            nst.rhs.kind = MirRvalueKind::ScopeNew;
+            emit_stmt(std::move(nst));
+
+            std::vector<MirOperand> sargs;
+            for (uint32_t i = 0; i < call_n.list_len; ++i) {
+                NodeId raw = ast_.node_ids[call_n.list_start + i];
+                const auto& an = ast_.nodes[raw];
+                NodeId arg_expr = (an.kind == NodeKind::ModeArg) ? an.a : raw;
+                bool is_inout = (an.kind == NodeKind::ModeArg && an.mode == ParamMode::Inout) ||
+                                 (i < csig.param_modes.size() && csig.param_modes[i] == ParamMode::Inout);
+                if (is_inout) sargs.push_back(addr_of_expr(arg_expr));
+                else sargs.push_back(lower_expr(arg_expr));
+            }
+
+            LocalId dest = new_temp(task_t);
+            MirStmt spawn;
+            spawn.kind = MirStmtKind::ScopeSpawn;
+            spawn.spawn_fn_idx = target_fn;
+            spawn.spawn_scope_local = scope_lid;
+            spawn.spawn_dest = dest;
+            spawn.spawn_args = std::move(sargs);
+            spawn.spawn_ret_type = csig.ret_type;
+            emit_stmt(std::move(spawn));
+
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TaskJoin;
+            rv.a = MirOperand::move_op({dest, {}}, task_t);
+            rv.type_id = result_t;
+            rv.elem_type = result_t;
+            MirOperand result_op = make_unit_const();
+            if (result_t == sem_.unit_type()) {
+                LocalId tmp = new_temp(sem_.unit_type());
+                MirStmt jst;
+                jst.kind = MirStmtKind::Assign;
+                jst.lhs = {tmp, {}};
+                jst.rhs = std::move(rv);
+                emit_stmt(std::move(jst));
+            } else {
+                result_op = assign_to_temp(std::move(rv), result_t);
+            }
+
+            MirStmt fst;
+            fst.kind = MirStmtKind::ScopeFree;
+            fst.local = scope_lid;
+            emit_stmt(std::move(fst));
+            return result_op;
+        }
+
+        MirOperand task_op = lower_expr(n.a);
+        MirRvalue rv;
+        rv.kind = MirRvalueKind::TaskJoin;
+        rv.a = std::move(task_op);
+        rv.type_id = result_t;
+        rv.elem_type = result_t;
+        if (result_t == sem_.unit_type()) {
+            LocalId tmp = new_temp(sem_.unit_type());
+            MirStmt jst;
+            jst.kind = MirStmtKind::Assign;
+            jst.lhs = {tmp, {}};
+            jst.rhs = std::move(rv);
+            emit_stmt(std::move(jst));
+            return make_unit_const();
+        }
+        return assign_to_temp(std::move(rv), result_t);
     }
 
     MirOperand lower_call(NodeId id) {

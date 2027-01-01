@@ -1,0 +1,8 @@
+@pure
+async fn bad() -> i32 {
+    return 1
+}
+
+pub fn main() -> i32 {
+    return 0
+}

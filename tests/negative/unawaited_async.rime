@@ -1,0 +1,8 @@
+async fn compute() -> i32 {
+    return 7
+}
+
+async fn main() -> i32 {
+    let x = compute()
+    return x
+}

@@ -148,6 +148,7 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             break;
         case NodeKind::FnDecl:
             out << vis_prefix(n) << (n.is_extern ? "extern \"C\" " : "")
+                << (n.is_async ? "async " : "")
                 << (n.is_comptime ? "comptime " : "") << "fn " << src.slice(n.name);
             dump_generics(ast, src, n.gen_start, n.gen_len, out);
             out << "(";
@@ -335,6 +336,10 @@ void dump_node(const AstArena& ast, const SourceFile& src, NodeId id, int indent
             break;
         case NodeKind::TryExpr:
             out << "Try(?)\n";
+            dump_node(ast, src, n.a, indent + 1, out);
+            break;
+        case NodeKind::AwaitExpr:
+            out << "Await\n";
             dump_node(ast, src, n.a, indent + 1, out);
             break;
         case NodeKind::ComptimeExpr:

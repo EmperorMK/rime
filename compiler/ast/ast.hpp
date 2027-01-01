@@ -151,6 +151,7 @@ enum class NodeKind : uint8_t {
     ModeArg,
     MatchExpr,
     TryExpr,      // expr?
+    AwaitExpr,    // await expr
     ComptimeExpr, // comptime { ... }
     RegionExpr,   // region r { ... }
     UnsafeExpr,   // unsafe { ... }
@@ -190,6 +191,7 @@ struct Node {
     bool is_pub() const { return visibility == Visibility::Public; }
     bool is_comptime = false;
     bool is_unsafe = false;
+    bool is_async = false;
     bool is_extern = false;
     bool bool_val = false;
     uint8_t contracts = CONTRACT_NONE;

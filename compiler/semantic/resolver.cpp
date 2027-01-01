@@ -629,6 +629,7 @@ uint32_t Resolver::instantiate_fn(uint32_t gen_idx, const std::vector<TypeId>& a
     sig.decl_node = gt.decl_node;
     sig.is_pub = gt.is_pub;
     sig.is_comptime = gt.is_comptime;
+    sig.is_async = gt.is_async;
     sig.type_subst = subst;
     sig.ret_type = resolve_type_ref(n.type_ref);
     for (uint32_t p = 0; p < n.aux_len; ++p) {
@@ -810,7 +811,7 @@ void Resolver::collect_declarations() {
                 continue;
             }
             if (n.gen_len > 0) {
-                GenericFnTemplate gt{name, id, n.visibility, n.is_pub(), n.is_comptime, {}, {}};
+                GenericFnTemplate gt{name, id, n.visibility, n.is_pub(), n.is_comptime, n.is_async, {}, {}};
                 for (uint32_t g = 0; g < n.gen_len; ++g) {
                     const auto& gp = ast_.gen_params[n.gen_start + g];
                     gt.type_params.emplace_back(src_.slice(gp.name));
@@ -842,6 +843,7 @@ void Resolver::collect_declarations() {
             sig.is_pub = n.is_pub();
             sig.is_comptime = n.is_comptime;
             sig.is_unsafe = n.is_unsafe;
+            sig.is_async = n.is_async;
             sig.is_extern = n.is_extern;
             sig.contracts = n.contracts;
             sig.ret_type = resolve_type_ref(n.type_ref);
@@ -1288,6 +1290,7 @@ SemanticInfo Resolver::analyze() {
 
 void Resolver::check_fn_body(uint32_t fn_idx) {
     current_fn_idx_ = fn_idx;
+    awaited_call_ = kInvalidId;
     const auto& sig = sem_.functions[fn_idx];
     current_ret_type_ = sig.ret_type;
     active_subst_ = sig.type_subst.empty() ? nullptr : &sig.type_subst;
@@ -3207,6 +3210,47 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
         case NodeKind::TryExpr:
             result = check_try(id);
             break;
+        case NodeKind::AwaitExpr: {
+            if (current_fn_idx_ == kInvalidId || !sem_.functions[current_fn_idx_].is_async) {
+                diags_.error("E0509", "'await' is only allowed inside an 'async fn'", n.span,
+                             "add 'async' to the enclosing function declaration");
+            }
+            sem_.uses_concurrency = true;
+            NodeId prev_awaited = awaited_call_;
+            if (n.a != kInvalidId && ast_.nodes[n.a].kind == NodeKind::Call) {
+                awaited_call_ = n.a;
+            }
+            TypeId inner_t = check_expr(n.a, expected);
+            awaited_call_ = prev_awaited;
+            if (inner_t == 0) {
+                result = 0;
+                break;
+            }
+            bool is_async_call = false;
+            if (n.a != kInvalidId) {
+                auto cit = cur_meta().calls.find(n.a);
+                if (cit != cur_meta().calls.end() && cit->second.kind == CallKind::NormalFn &&
+                    cit->second.target_id < sem_.functions.size() &&
+                    sem_.functions[cit->second.target_id].is_async) {
+                    is_async_call = true;
+                }
+            }
+            if (is_async_call) {
+                TypeId task_t = get_or_create_task(id, inner_t);
+                if (task_t != 0) cur_meta().await_task_types[id] = task_t;
+                result = inner_t;
+            } else if (sem_.types[inner_t].kind == TypeKind::Task) {
+                cur_meta().await_task_types[id] = inner_t;
+                result = sem_.types[inner_t].elem_type;
+            } else {
+                diags_.error("E0510",
+                             "'await' expects a call to an 'async fn' or a value of type 'Task', found '" +
+                                 sem_.type_name(inner_t) + "'",
+                             n.span);
+                result = 0;
+            }
+            break;
+        }
         case NodeKind::ComptimeExpr:
             result = check_comptime_expr(id);
             break;
@@ -3279,6 +3323,24 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             break;
         default:
             break;
+    }
+
+    if (n.kind == NodeKind::Call && id != awaited_call_) {
+        auto cit = cur_meta().calls.find(id);
+        if (cit != cur_meta().calls.end() && cit->second.kind == CallKind::NormalFn &&
+            cit->second.target_id < sem_.functions.size() &&
+            sem_.functions[cit->second.target_id].is_async) {
+            if (std::find(async_unawaited_reported_.begin(), async_unawaited_reported_.end(), id) ==
+                async_unawaited_reported_.end()) {
+                async_unawaited_reported_.push_back(id);
+                diags_.error("E0511",
+                             "call to async function '" +
+                                 sem_.functions[cit->second.target_id].name +
+                                 "' must be awaited",
+                             n.span,
+                             "write 'await <expr>'");
+            }
+        }
     }
 
     cur_meta().node_types[id] = result;

@@ -97,6 +97,8 @@ void Parser::synchronize_top() {
             case TokenKind::KwFn:
             case TokenKind::KwComptime:
             case TokenKind::KwUnsafe:
+            case TokenKind::KwAsync:
+            case TokenKind::KwAwait:
             case TokenKind::At:
             case TokenKind::KwStruct:
             case TokenKind::KwEnum:
@@ -393,6 +395,7 @@ NodeId Parser::parse_top_decl() {
     Visibility vis = Visibility::Private;
     bool is_comptime = false;
     bool is_unsafe = false;
+    bool is_async = false;
     if (match(TokenKind::KwPub)) {
         vis = Visibility::Public;
         // `pub(pkg)` restricts the export to modules of the same package.
@@ -415,9 +418,11 @@ NodeId Parser::parse_top_decl() {
     }
     if (match(TokenKind::KwComptime)) is_comptime = true;
     if (match(TokenKind::KwUnsafe)) is_unsafe = true;
+    if (match(TokenKind::KwAsync)) is_async = true;
 
     if (check(TokenKind::KwUse)) {
-        if (vis != Visibility::Private || is_comptime || is_unsafe || contracts != CONTRACT_NONE || has_c_name) {
+        if (vis != Visibility::Private || is_comptime || is_unsafe || is_async ||
+            contracts != CONTRACT_NONE || has_c_name) {
             diags_.error("E0122", "'use' cannot take modifiers or attributes", peek().span);
             return kInvalidId;
         }
@@ -427,14 +432,16 @@ NodeId Parser::parse_top_decl() {
         diags_.error("E0135", "'@c_name' can only be applied to a struct declaration", start);
     }
     if (check(TokenKind::KwExtern)) {
-        if (is_comptime || is_unsafe) {
-            diags_.error("E0122", "extern functions cannot be 'comptime' or 'unsafe'", peek().span);
+        if (is_comptime || is_unsafe || is_async) {
+            diags_.error("E0122", "extern functions cannot be 'comptime', 'unsafe', or 'async'",
+                         peek().span);
             return kInvalidId;
         }
         return parse_extern_fn(vis, is_comptime, is_unsafe, contracts, start);
     }
-    if (check(TokenKind::KwFn)) return parse_fn_decl(vis, is_comptime, is_unsafe, contracts, false, start);
-    if (is_comptime || is_unsafe || contracts != CONTRACT_NONE) {
+    if (check(TokenKind::KwFn))
+        return parse_fn_decl(vis, is_comptime, is_unsafe, is_async, contracts, false, start);
+    if (is_comptime || is_unsafe || is_async || contracts != CONTRACT_NONE) {
         diags_.error("E0122", "expected 'fn' after modifier/attribute", peek().span);
         return kInvalidId;
     }
@@ -518,7 +525,7 @@ NodeId Parser::parse_extern_fn(Visibility vis, bool is_comptime, bool is_unsafe,
         diags_.error("E0142", "expected 'fn' after extern \"C\"", peek().span);
         return kInvalidId;
     }
-    NodeId id = parse_fn_decl(vis, is_comptime, is_unsafe, contracts, true, start_span);
+    NodeId id = parse_fn_decl(vis, is_comptime, is_unsafe, false, contracts, true, start_span);
     if (id == kInvalidId) return kInvalidId;
     const auto& n = ast_->nodes[id];
     if (n.b != kInvalidId) {
@@ -530,8 +537,8 @@ NodeId Parser::parse_extern_fn(Visibility vis, bool is_comptime, bool is_unsafe,
     return id;
 }
 
-NodeId Parser::parse_fn_decl(Visibility vis, bool is_comptime, bool is_unsafe, uint8_t contracts,
-                              bool allow_no_body, Span start_span) {
+NodeId Parser::parse_fn_decl(Visibility vis, bool is_comptime, bool is_unsafe, bool is_async,
+                              uint8_t contracts, bool allow_no_body, Span start_span) {
     advance(); // fn
     if (!check(TokenKind::Ident)) {
         diags_.error("E0104", "expected function name", peek().span);
@@ -590,6 +597,7 @@ NodeId Parser::parse_fn_decl(Visibility vis, bool is_comptime, bool is_unsafe, u
     n.visibility = vis;
     n.is_comptime = is_comptime;
     n.is_unsafe = is_unsafe;
+    n.is_async = is_async;
     n.contracts = contracts;
     n.name = name_tok.span;
     n.type_ref = ret_type;
@@ -709,7 +717,7 @@ NodeId Parser::parse_trait_decl(Visibility vis, Span start_span) {
             advance();
             continue;
         }
-        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, CONTRACT_NONE, true, mstart);
+        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, false, CONTRACT_NONE, true, mstart);
         if (m != kInvalidId) methods.push_back(m);
         consume_stmt_sep();
     }
@@ -756,7 +764,7 @@ NodeId Parser::parse_impl_block(Span start_span) {
             advance();
             continue;
         }
-        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, CONTRACT_NONE, false, mstart);
+        NodeId m = parse_fn_decl(mpub ? Visibility::Public : Visibility::Private, false, false, false, CONTRACT_NONE, false, mstart);
         if (m != kInvalidId) methods.push_back(m);
         consume_stmt_sep();
     }
@@ -1591,6 +1599,15 @@ NodeId Parser::parse_prefix() {
         case TokenKind::KwSelf: {
             Token tok = advance();
             Node n; n.kind = NodeKind::Ident; n.name = tok.span; n.span = tok.span;
+            return ast_->add_node(n);
+        }
+        case TokenKind::KwAwait: {
+            Token kw = advance();
+            NodeId rhs = parse_expr(24);
+            Node n;
+            n.kind = NodeKind::AwaitExpr;
+            n.a = rhs;
+            n.span = (rhs != kInvalidId) ? join(kw.span, ast_->nodes[rhs].span) : kw.span;
             return ast_->add_node(n);
         }
         case TokenKind::KwMatch:

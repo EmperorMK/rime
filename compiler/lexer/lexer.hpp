@@ -51,6 +51,8 @@ enum class TokenKind : uint8_t {
     KwRegion,
     KwScope,
     KwExtern,
+    KwAsync,
+    KwAwait,
     KwUse,
 
     // Punctuation

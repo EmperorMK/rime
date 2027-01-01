@@ -19,7 +19,7 @@ mkdir -p "$cache"
 
 declare -i total=0 declines=0 mismatches=0
 for f in tests/integration/*.rime; do
-    if ! grep -qE '^[[:space:]]*(pub[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then
+    if ! grep -qE '^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+main[[:space:]]*\(' "$f"; then
         echo "SKIP $f (helper module: no pub fn main)"
         continue
     fi

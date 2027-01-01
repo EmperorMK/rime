@@ -44,6 +44,8 @@ const char* token_kind_name(TokenKind k) {
         case TokenKind::KwRegion: return "region";
         case TokenKind::KwScope: return "scope";
         case TokenKind::KwExtern: return "extern";
+        case TokenKind::KwAsync: return "async";
+        case TokenKind::KwAwait: return "await";
         case TokenKind::KwUse: return "use";
         case TokenKind::LParen: return "(";
         case TokenKind::RParen: return ")";
@@ -129,6 +131,8 @@ TokenKind lookup_keyword(std::string_view s) {
     if (s == "region") return TokenKind::KwRegion;
     if (s == "scope") return TokenKind::KwScope;
     if (s == "extern") return TokenKind::KwExtern;
+    if (s == "async") return TokenKind::KwAsync;
+    if (s == "await") return TokenKind::KwAwait;
     if (s == "use") return TokenKind::KwUse;
     return TokenKind::Ident;
 }

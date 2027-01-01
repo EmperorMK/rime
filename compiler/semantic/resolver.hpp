@@ -97,6 +97,7 @@ struct GenericFnTemplate {
     Visibility visibility = Visibility::Private;
     bool is_pub = false;
     bool is_comptime = false;
+    bool is_async = false;
     std::vector<std::string> type_params;
     std::vector<std::string> type_bounds; // empty string if unbounded
 };
@@ -240,6 +241,7 @@ struct ComptimeValue {
 // Per-concrete-function resolved metadata so monomorphized instances never collide.
 struct BodyMeta {
     std::unordered_map<NodeId, TypeId> node_types;
+    std::unordered_map<NodeId, TypeId> await_task_types;
     // Ident NodeId -> declaration span start of the variable it resolves to.
     std::unordered_map<NodeId, uint32_t> ident_bindings;
     std::unordered_map<NodeId, ResolvedCall> calls;
@@ -267,6 +269,7 @@ struct FnSig {
     bool is_pub = false;
     bool is_comptime = false;
     bool is_unsafe = false;
+    bool is_async = false;
     bool is_extern = false;
     bool is_method = false;
     uint8_t contracts = CONTRACT_NONE;
@@ -418,6 +421,8 @@ private:
     std::vector<std::pair<std::string, NodeId>> conc_scopes_;
     std::vector<uint32_t> pending_fn_checks_;
     uint32_t current_fn_idx_ = kInvalidId;
+    NodeId awaited_call_ = kInvalidId;
+    std::vector<NodeId> async_unawaited_reported_;
     mutable bool fn_lookup_ambiguous_ = false;
     // Module scope for const initializer pre-evaluation (check_const);
     // kInvalidId means use the calling function's module as usual.

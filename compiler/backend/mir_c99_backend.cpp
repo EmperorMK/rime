@@ -1518,9 +1518,10 @@ private:
         // the generated C compiles cleanly under -Wall -Wextra.
         for (const auto& l : fn.locals) {
             if (l.is_param) continue;
-            if (used_locals.count(l.id) && !read_locals.count(l.id)) {
-                out_ << "    (void)" << local_name(l.id) << ";\n";
-            }
+            if (!used_locals.count(l.id) || read_locals.count(l.id)) continue;
+            if (l.type_id == sem_.unit_type() || l.type_id == 0) continue;
+            if (sem_.types[l.type_id].kind == TypeKind::Task) continue;
+            out_ << "    (void)" << local_name(l.id) << ";\n";
         }
 
         // Actually emit entry block first, then remaining live blocks in order

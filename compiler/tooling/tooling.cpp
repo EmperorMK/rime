@@ -515,6 +515,7 @@ private:
             case NodeKind::Unary:
             case NodeKind::Cast:
             case NodeKind::TryExpr:
+            case NodeKind::AwaitExpr:
             case NodeKind::ModeArg:
                 if (n.kind == NodeKind::ModeArg && n.mode == ParamMode::Inout) {
                     mark_mutated_root(n.a);
@@ -2547,6 +2548,7 @@ std::string generate_docs_markdown(const std::vector<std::string>& files, bool& 
                     out << "### `fn " << name << "`\n\n";
                     if (!doc.empty()) out << doc << "\n\n";
                     out << "```rime\n" << contracts_str(n.contracts)
+                        << (n.is_async ? "async " : "")
                         << (n.is_comptime ? "comptime " : "")
                         << (n.is_unsafe ? "unsafe " : "")
                         << "pub fn " << name << "(";
@@ -2774,6 +2776,7 @@ LspLocalAnalysis analyze_lsp_locals(const SourceFile& src) {
             case NodeKind::FieldAccess:
             case NodeKind::Cast:
             case NodeKind::TryExpr:
+            case NodeKind::AwaitExpr:
             case NodeKind::ModeArg:
                 walk_expr(n.a, depth, scope_end);
                 break;

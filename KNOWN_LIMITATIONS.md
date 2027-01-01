@@ -146,8 +146,12 @@ Nothing here is claimed as implemented elsewhere.
   development libraries in the cross sysroot; when they are present,
   `tests/aarch64_native.sh` runs the TLS cases under QEMU too, and otherwise
   skips just those two cases.
-- **Concurrency** is OS threads (`pthread`), not the planned M:N scheduler;
-  `async`/`await` are specified but not implemented.
+- **Concurrency** is OS threads (`pthread`) with structured `scope`/`spawn`
+  tasks. `async fn` and prefix `await` are implemented as an eager blocking
+  MVP: `await f(args)` runs `f` as a scoped task and joins it immediately, and
+  `await task` joins an existing `Task`. Lazy futures, suspension points,
+  stackless state machines, and the M:N work-stealing scheduler are not
+  implemented.
 - **No LLVM/Cranelift release backend:** codegen is provided by the direct
   native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.
