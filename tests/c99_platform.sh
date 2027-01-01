@@ -115,6 +115,7 @@ VEC_EXPECTED=$'10\n30\nworld\n60'
 MODULES_EXPECTED=$'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024'
 JSON_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse'
 HTTP_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue'
+HTTP_PIPELINE_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3\ntrue\n/one\n/two\n/three\ntrue\ntrue\ntrue\n2\nok\nok\ntrue\nfalse'
 
 # Default backend selection: native on Linux x86-64 and Linux aarch64, portable C99 elsewhere.
 check_run_default "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
@@ -125,10 +126,12 @@ check_run "vec_index" tests/integration/vec_index.rime "$VEC_EXPECTED"
 check_run "modules_stdlib" tests/integration/modules_stdlib.rime "$MODULES_EXPECTED"
 check_run "json_parse" tests/integration/json_parse.rime "$JSON_EXPECTED"
 check_run "http_parse" tests/integration/http_parse.rime "$HTTP_EXPECTED"
+check_run "http_pipeline" tests/integration/http_pipeline.rime "$HTTP_PIPELINE_EXPECTED"
 
 check_strict "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
 check_strict "vec_index" tests/integration/vec_index.rime "$VEC_EXPECTED"
 check_strict "modules_stdlib" tests/integration/modules_stdlib.rime "$MODULES_EXPECTED"
+check_strict "http_pipeline" tests/integration/http_pipeline.rime "$HTTP_PIPELINE_EXPECTED"
 
 # Manifest path dependency on the host platform.
 mkdir -p "$TMP/dep/src" "$TMP/app/src"

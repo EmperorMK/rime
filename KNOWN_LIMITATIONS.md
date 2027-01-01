@@ -109,8 +109,14 @@ Nothing here is claimed as implemented elsewhere.
   no UDP; HTTP/1.1 client and server helpers live in `std.http`, including
   `Connection: keep-alive` building, `http_read_response`, chunked transfer
   encoding (`http_is_chunked`, `http_chunked_body_complete`,
-  `http_chunked_decode_body`, `http_decoded_body`, `http_response_chunked`,
-  `http_send_response_chunked`), and `http_serve_keepalive` (no pipelining).
+  `http_chunked_body_end`, `http_chunked_decode_body`, `http_decoded_body`,
+  `http_response_chunked`, `http_send_response_chunked`), `http_serve_keepalive`,
+  and HTTP/1.1 pipelining (`http_message_end`, `http_has_framing`,
+  `http_take_message`, `http_read_request_buffered`,
+  `http_read_response_buffered`, `http_serve_pipelined`). Pipelined reads keep
+  leftover bytes in a caller-owned `String` and require Content-Length or
+  chunked framing; close-delimited responses drain until EOF and cannot be
+  followed by another response.
 - **TLS client is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,

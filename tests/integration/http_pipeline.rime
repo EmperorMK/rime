@@ -1,0 +1,78 @@
+// HTTP/1.1 pipelining: multiple requests in one send, ordered responses.
+use std.http
+
+pub fn main() -> i32 {
+    // Framing and leftover handling on a pipelined byte stream.
+    let first = "GET /one HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let second = "GET /two HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let stream_buf = string_new()
+    stream_buf.push(first)
+    stream_buf.push(second)
+    let end = http_message_end(stream_buf.as_str())
+    println(end == first.len())
+    println(http_message_end(first) == first.len())
+    println(http_message_end("GET /one HTTP/1.1\r\nHost: localhost\r\n") == -1)
+    println(http_take_message(stream_buf, end).as_str() == first)
+    println(stream_buf.as_str() == second)
+
+    let listener = tcp_listen("127.0.0.1", 0)
+    let port = listener.port()
+    let client = tcp_connect("127.0.0.1", port)
+    let server = listener.accept()
+    println(client.is_open() && server.is_open())
+
+    // One send with three complete requests before any response is read.
+    let reqs = string_new()
+    reqs.push("GET /one HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    reqs.push("GET /two HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    reqs.push("GET /three HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    println(client.send(reqs.as_str()) == reqs.len())
+
+    // Server: read three requests from one connection and answer in order.
+    let buf = string_new()
+    var served: i64 = 0
+    while served < 3 {
+        let req = http_read_request_buffered(server, buf)
+        let path = http_request_path(req.as_str())
+        let keep: bool = served < 2
+        http_send_response_keepalive(server, 200, "text/plain", path, keep)
+        served = served + 1
+    }
+    println(served)
+    println(buf.len() == 0)
+    server.close()
+
+    // Client: three ordered responses from the same connection.
+    let cbuf = string_new()
+    let resp1 = http_read_response_buffered(client, cbuf)
+    let resp2 = http_read_response_buffered(client, cbuf)
+    let resp3 = http_read_response_buffered(client, cbuf)
+    println(http_parse(resp1.as_str()).body())
+    println(http_parse(resp2.as_str()).body())
+    println(http_parse(resp3.as_str()).body())
+    println(resp3.as_str().contains("Connection: close\r\n"))
+    println(cbuf.len() == 0)
+    client.close()
+
+    // Server helper over a second connection.
+    let listener2 = tcp_listen("127.0.0.1", 0)
+    let port2 = listener2.port()
+    let client2 = tcp_connect("127.0.0.1", port2)
+    let batch2 = string_new()
+    batch2.push("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    batch2.push("GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    println(client2.send(batch2.as_str()) == batch2.len())
+    println(http_serve_pipelined(listener2, 2, 200, "text/plain", "ok"))
+    let rbuf = string_new()
+    let ra = http_read_response_buffered(client2, rbuf)
+    let rb = http_read_response_buffered(client2, rbuf)
+    println(http_parse(ra.as_str()).body())
+    println(http_parse(rb.as_str()).body())
+    println(rb.as_str().contains("Connection: close\r\n"))
+    client2.close()
+    listener2.close()
+
+    listener.close()
+    println(listener.is_open())
+    return 0
+}

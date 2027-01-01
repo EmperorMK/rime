@@ -399,11 +399,13 @@ pub fn http_chunk_size(line: str) -> i64 {
     return value
 }
 
-// True once a raw chunked message has its terminating zero-size chunk and trailer terminator.
-pub fn http_chunked_body_complete(raw: str) -> bool {
+// End offset of a complete chunked message (past the terminator or trailers),
+// or -1 when the input is malformed or incomplete.
+pub fn http_chunked_body_end(raw: str) -> i64 {
     match raw.find("\r\n\r\n") {
         Some(i) => {
-            let body = raw.slice(i + 4, HTTP_VIEW_END)
+            let header_end = i + 4
+            let body = raw.slice(header_end, HTTP_VIEW_END)
             var pos: i64 = 0
             loop {
                 match body.slice(pos, HTTP_VIEW_END).find("\r\n") {
@@ -411,35 +413,40 @@ pub fn http_chunked_body_complete(raw: str) -> bool {
                         let line_end = pos + offset
                         let size = http_chunk_size(body.slice(pos, line_end))
                         if size < 0 {
-                            return false
+                            return -1
                         }
                         let data_start = line_end + 2
                         if size == 0 {
                             let tail = body.slice(data_start, HTTP_VIEW_END)
                             if tail.starts_with("\r\n") {
-                                return true
+                                return header_end + data_start + 2
                             }
                             match tail.find("\r\n\r\n") {
-                                Some(_) => { return true }
-                                None => { return false }
+                                Some(trailer) => { return header_end + data_start + trailer + 4 }
+                                None => { return -1 }
                             }
                         }
                         let next = data_start + size
                         if body.len() < next + 2 {
-                            return false
+                            return -1
                         }
                         if body.slice(next, next + 2) != "\r\n" {
-                            return false
+                            return -1
                         }
                         pos = next + 2
                     }
-                    None => { return false }
+                    None => { return -1 }
                 }
             }
-            return false
+            return -1
         }
-        None => { return false }
+        None => { return -1 }
     }
+}
+
+// True once a raw chunked message has its terminating zero-size chunk and trailer terminator.
+pub fn http_chunked_body_complete(raw: str) -> bool {
+    return http_chunked_body_end(raw) >= 0
 }
 
 // Decodes a chunked body into an owned String. Returns the empty string for invalid or partial input.
@@ -608,20 +615,40 @@ pub fn http_content_length(raw: str) -> i64 {
     }
 }
 
+// End offset of the first complete HTTP message in `raw` (headers plus body
+// when Content-Length or chunked coding is present), or -1 when incomplete.
+pub fn http_message_end(raw: str) -> i64 {
+    match raw.find("\r\n\r\n") {
+        Some(i) => {
+            let header_end = i + 4
+            if http_is_chunked(raw) {
+                return http_chunked_body_end(raw)
+            }
+            let body_len = http_content_length(raw)
+            if raw.len() < header_end + body_len {
+                return -1
+            }
+            return header_end + body_len
+        }
+        None => { return -1 }
+    }
+}
+
+// True when the message headers carry Content-Length or chunked framing.
+pub fn http_has_framing(raw: str) -> bool {
+    if http_is_chunked(raw) {
+        return true
+    }
+    match http_header(raw, "content-length") {
+        Some(v) => { return true }
+        None => { return false }
+    }
+}
+
 // True once a raw HTTP request has a complete header block and body (when
 // Content-Length or Transfer-Encoding: chunked is present).
 pub fn http_request_complete(raw: str) -> bool {
-    match raw.find("\r\n\r\n") {
-        Some(i) => {
-            if http_is_chunked(raw) {
-                return http_chunked_body_complete(raw)
-            }
-            let header_end = i + 4
-            let body_len = http_content_length(raw)
-            return raw.len() >= header_end + body_len
-        }
-        None => { return false }
-    }
+    return http_message_end(raw) >= 0
 }
 
 // Reads one HTTP request from a stream: headers plus the Content-Length body
@@ -639,6 +666,42 @@ pub fn http_read_request(s: TcpStream) -> String {
         }
     }
     return out
+}
+
+// Removes the first `end` bytes from `buf` and returns them as an owned String.
+// Any remaining bytes stay in `buf` for the next message.
+pub fn http_take_message(buf: String, end: i64) -> String {
+    let raw = buf.as_str()
+    let out = string_from(raw.slice(0, end))
+    if end >= raw.len() {
+        buf.clear()
+        return out
+    }
+    let rest = string_from(raw.slice(end, HTTP_VIEW_END))
+    buf.clear()
+    buf.push(rest.as_str())
+    return out
+}
+
+// Reads one HTTP request into the caller-owned buffer, returning only the
+// first complete request. Leftover bytes stay in `buf` for the next call.
+// Partial data is returned if the peer closes early.
+pub fn http_read_request_buffered(s: TcpStream, buf: String) -> String {
+    loop {
+        let end = http_message_end(buf.as_str())
+        if end >= 0 {
+            return http_take_message(buf, end)
+        }
+        match s.recv(4096) {
+            Some(chunk) => buf.push(chunk)
+            None => {
+                let out = string_from(buf.as_str())
+                buf.clear()
+                return out
+            }
+        }
+    }
+    return string_new()
 }
 
 // Reason phrase for a status code; unknown codes use "Unknown".
@@ -803,20 +866,7 @@ pub fn http_build_request(host: str, method: str, path: str, headers: str, body:
 // True once a raw response has complete headers and, when Content-Length or
 // Transfer-Encoding: chunked is present, the complete body.
 pub fn http_response_complete(raw: str) -> bool {
-    match raw.find("\r\n\r\n") {
-        Some(i) => {
-            if http_is_chunked(raw) {
-                return http_chunked_body_complete(raw)
-            }
-            let header_end = i + 4
-            let body_len = http_content_length(raw)
-            if body_len > 0 {
-                return raw.len() >= header_end + body_len
-            }
-            return true
-        }
-        None => { return false }
-    }
+    return http_message_end(raw) >= 0
 }
 
 // Reads one HTTP response from a stream using Content-Length to delimit the
@@ -833,6 +883,41 @@ pub fn http_read_response(s: TcpStream) -> String {
         }
     }
     return out
+}
+
+// Reads one framed HTTP response into the caller-owned buffer, returning only
+// the first complete response and keeping any leftover bytes in `buf`.
+// Close-delimited responses (no Content-Length and not chunked) are drained
+// until the peer closes, since they end the connection. Partial data is
+// returned if the peer closes early.
+pub fn http_read_response_buffered(s: TcpStream, buf: String) -> String {
+    loop {
+        let end = http_message_end(buf.as_str())
+        if end >= 0 {
+            if !http_has_framing(buf.as_str()) {
+                loop {
+                    match s.recv(4096) {
+                        Some(chunk) => buf.push(chunk)
+                        None => {
+                            let out = string_from(buf.as_str())
+                            buf.clear()
+                            return out
+                        }
+                    }
+                }
+            }
+            return http_take_message(buf, end)
+        }
+        match s.recv(4096) {
+            Some(chunk) => buf.push(chunk)
+            None => {
+                let out = string_from(buf.as_str())
+                buf.clear()
+                return out
+            }
+        }
+    }
+    return string_new()
 }
 
 // Sends one request on an existing keep-alive stream and reads its response.
@@ -864,6 +949,44 @@ pub fn http_serve_keepalive(listener: TcpListener, max_requests: i64, status: i6
     var served: i64 = 0
     while served < max_requests {
         let req = http_read_request(stream)
+        if req.is_empty() {
+            break
+        }
+        var keep: bool = served + 1 < max_requests
+        match http_header(req.as_str(), "connection") {
+            Some(v) => {
+                if http_ascii_eq_ci(v, "close") {
+                    keep = false
+                }
+            }
+            None => {}
+        }
+        let sent = http_send_response_keepalive(stream, status, content_type, body, keep)
+        if sent <= 0 {
+            break
+        }
+        served = served + 1
+        if !keep {
+            break
+        }
+    }
+    stream.close()
+    return served
+}
+
+// Accepts one connection and serves up to `max_requests` pipelined requests on
+// it, keeping leftover bytes between reads. Stops early on disconnect, on
+// send failure, or when the peer sends `Connection: close`; closes the
+// connection before returning.
+pub fn http_serve_pipelined(listener: TcpListener, max_requests: i64, status: i64, content_type: str, body: str) -> i64 {
+    let stream = listener.accept()
+    if !stream.is_open() {
+        return 0
+    }
+    let buf = string_new()
+    var served: i64 = 0
+    while served < max_requests {
+        let req = http_read_request_buffered(stream, buf)
         if req.is_empty() {
             break
         }
