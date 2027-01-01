@@ -144,11 +144,17 @@ run_cmd() {
     if [ -n "$envkv" ]; then
         if [ -n "$TIMEOUT_BIN" ]; then
             env "$envkv" "$TIMEOUT_BIN" 30 "$@"
+        elif command -v perl >/dev/null 2>&1; then
+            env "$envkv" perl -e 'alarm shift; exec @ARGV' 30 "$@"
         else
             env "$envkv" "$@"
         fi
+    elif [ -n "$TIMEOUT_BIN" ]; then
+        "$TIMEOUT_BIN" 30 "$@"
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'alarm shift; exec @ARGV' 30 "$@"
     else
-        to_run "$@"
+        "$@"
     fi
 }
 
@@ -166,7 +172,7 @@ run_native() {
     local bin="$TMP/nat_bin"
     rm -f "$bin"
     set +e
-    "$RIME" build "$f" --native -o "$bin" >"$out" 2>"$err"
+    run_cmd "" "$RIME" build "$f" --native -o "$bin" >"$out" 2>"$err"
     local build_rc=$?
     if [ "$build_rc" -eq 0 ]; then
         printf "%b" "$input" | run_cmd "$envkv" "$bin" >>"$out" 2>>"$err"
