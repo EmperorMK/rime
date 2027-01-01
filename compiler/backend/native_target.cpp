@@ -310,12 +310,15 @@ int windows_ext_int_argc(const std::string& sym) {
         {"pthread_cond_signal", 1}, {"pthread_cond_broadcast", 1},
         {"pthread_cond_destroy", 1}, {"pthread_create", 4}, {"pthread_join", 2},
         {"OPENSSL_init_ssl", 2}, {"OPENSSL_init_crypto", 2},
-        {"TLS_client_method", 0}, {"SSL_CTX_new", 1},
+        {"TLS_client_method", 0}, {"TLS_server_method", 0},
+        {"SSL_CTX_new", 1},
         {"SSL_CTX_set_default_verify_paths", 1}, {"SSL_CTX_set_verify", 3},
+        {"SSL_CTX_use_certificate_file", 3}, {"SSL_CTX_use_PrivateKey_file", 3},
+        {"SSL_CTX_free", 1},
         {"SSL_new", 1}, {"SSL_set_fd", 2}, {"SSL_ctrl", 4},
         {"SSL_set1_host", 2}, {"SSL_set_verify", 2}, {"SSL_connect", 1},
-        {"SSL_write", 3}, {"SSL_read", 3}, {"SSL_shutdown", 1},
-        {"SSL_free", 1},
+        {"SSL_accept", 1}, {"SSL_write", 3}, {"SSL_read", 3},
+        {"SSL_shutdown", 1}, {"SSL_free", 1},
     };
     auto it = kArgs.find(sym);
     return it == kArgs.end() ? 4 : it->second;

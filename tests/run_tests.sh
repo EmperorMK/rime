@@ -254,6 +254,19 @@ else
     echo "  SKIP: https self (openssl not available)"
 fi
 
+# TLS server test: self-contained listener using tls_listen and a TLS client.
+if command -v openssl >/dev/null 2>&1; then
+    TLS_SERVER_EXPECTED=$'0\ntrue\ntrue\nserver recv:\nping\ntrue\ntrue\nclient recv:\npong\ntrue\nfalse'
+    TLS_SERVER_OUT=$("$RIME" run tests/integration/tls_server.rime 2>&1) || true
+    if [ "$TLS_SERVER_OUT" = "$TLS_SERVER_EXPECTED" ]; then
+        pass "tls server"
+    else
+        fail "tls server got [$TLS_SERVER_OUT]"
+    fi
+else
+    echo "  SKIP: tls server (openssl not available)"
+fi
+
 # HTTP GET test: starts a one-shot server with a fixed response.
 if command -v python3 >/dev/null 2>&1; then
     python3 -u -c '

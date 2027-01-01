@@ -243,8 +243,14 @@ for t in "${CASES[@]}"; do
             fi
             server="tls 43124"
             ;;
+        tls_server)
+            if [ "$HAVE_TLS" != 1 ]; then
+                skip "$t (TLS development libraries not available)"
+                continue
+            fi
+            ;;
     esac
-    if [[ "$t" == tls_self || "$t" == https_self ]] && [ "$HAVE_TLS" != 1 ]; then
+    if [[ "$t" == tls_self || "$t" == https_self || "$t" == tls_server ]] && [ "$HAVE_TLS" != 1 ]; then
         continue
     fi
 

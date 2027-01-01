@@ -416,6 +416,33 @@ void write_rvalue(std::ostringstream& os, const MirRvalue& rv, const MirFn& fn, 
             write_op(os, rv.b, fn, sem);
             os << ")";
             break;
+        case MirRvalueKind::TlsListen:
+            os << "tls_listen(";
+            write_op(os, rv.a, fn, sem);
+            os << ", ";
+            write_op(os, rv.b, fn, sem);
+            os << ", ";
+            write_op(os, rv.c, fn, sem);
+            os << ", ";
+            if (!rv.fields.empty()) write_op(os, rv.fields[0].value, fn, sem);
+            else os << "<none>";
+            os << ")";
+            break;
+        case MirRvalueKind::TlsListenerAccept:
+            os << "tls_listener_accept(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsListenerPort:
+            os << "tls_listener_port(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
+        case MirRvalueKind::TlsListenerIsOpen:
+            os << "tls_listener_is_open(";
+            write_op(os, rv.a, fn, sem);
+            os << ")";
+            break;
         case MirRvalueKind::StringNew:
             os << "string_new()";
             break;
@@ -776,6 +803,14 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         break;
                     case MirStmtKind::TlsFree:
                         os << "tls_free(_" << st.local << ")";
+                        break;
+                    case MirStmtKind::TlsListenerClose:
+                        os << "tls_listener_close(";
+                        write_op(os, st.op, fn, sem);
+                        os << ")";
+                        break;
+                    case MirStmtKind::TlsListenerFree:
+                        os << "tls_listener_free(_" << st.local << ")";
                         break;
                     case MirStmtKind::StringPush:
                         os << "string_push(";

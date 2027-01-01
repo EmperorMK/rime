@@ -667,6 +667,80 @@ public:
         out_ << "    if (t->fd >= 0) close(t->fd);\n";
         out_ << "    free(t);\n";
         out_ << "}\n";
+        out_ << "typedef struct rime_tls_listener { SSL_CTX* ctx; int fd; } rime_tls_listener;\n";
+        out_ << "static inline RIME_UNUSED rime_tls_listener* rime_tls_listen(rime_str host, int64_t port, rime_str cert, rime_str key) {\n";
+        out_ << "    char* h = (char*)malloc(host.len + 1);\n";
+        out_ << "    if (!h) abort();\n";
+        out_ << "    if (host.len > 0) memcpy(h, host.ptr, host.len);\n";
+        out_ << "    h[host.len] = '\\0';\n";
+        out_ << "    char* c = (char*)malloc(cert.len + 1);\n";
+        out_ << "    if (!c) { free(h); abort(); }\n";
+        out_ << "    if (cert.len > 0) memcpy(c, cert.ptr, cert.len);\n";
+        out_ << "    c[cert.len] = '\\0';\n";
+        out_ << "    char* k = (char*)malloc(key.len + 1);\n";
+        out_ << "    if (!k) { free(h); free(c); abort(); }\n";
+        out_ << "    if (key.len > 0) memcpy(k, key.ptr, key.len);\n";
+        out_ << "    k[key.len] = '\\0';\n";
+        out_ << "    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());\n";
+        out_ << "    if (!ctx) { free(h); free(c); free(k); return NULL; }\n";
+        out_ << "    if (SSL_CTX_use_certificate_file(ctx, c, SSL_FILETYPE_PEM) != 1 ||\n";
+        out_ << "        SSL_CTX_use_PrivateKey_file(ctx, k, SSL_FILETYPE_PEM) != 1) {\n";
+        out_ << "        SSL_CTX_free(ctx); free(h); free(c); free(k); return NULL;\n";
+        out_ << "    }\n";
+        out_ << "    free(c); free(k);\n";
+        out_ << "    struct addrinfo hints; memset(&hints, 0, sizeof(hints));\n";
+        out_ << "    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_flags = AI_PASSIVE;\n";
+        out_ << "    char portbuf[16];\n";
+        out_ << "    snprintf(portbuf, sizeof(portbuf), \"%lld\", (long long)port);\n";
+        out_ << "    struct addrinfo* res = NULL;\n";
+        out_ << "    if (getaddrinfo(h, portbuf, &hints, &res) != 0) { SSL_CTX_free(ctx); free(h); return NULL; }\n";
+        out_ << "    free(h);\n";
+        out_ << "    int fd = -1;\n";
+        out_ << "    for (struct addrinfo* it = res; it; it = it->ai_next) {\n";
+        out_ << "        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);\n";
+        out_ << "        if (fd < 0) continue;\n";
+        out_ << "        int one = 1;\n";
+        out_ << "        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));\n";
+        out_ << "        if (bind(fd, it->ai_addr, it->ai_addrlen) == 0 && listen(fd, 16) == 0) break;\n";
+        out_ << "        close(fd); fd = -1;\n";
+        out_ << "    }\n";
+        out_ << "    freeaddrinfo(res);\n";
+        out_ << "    if (fd < 0) { SSL_CTX_free(ctx); return NULL; }\n";
+        out_ << "    rime_tls_listener* l = (rime_tls_listener*)malloc(sizeof(rime_tls_listener));\n";
+        out_ << "    if (!l) { close(fd); SSL_CTX_free(ctx); return NULL; }\n";
+        out_ << "    l->ctx = ctx; l->fd = fd;\n";
+        out_ << "    return l;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED bool rime_tls_listener_is_open(rime_tls_listener* l) { return l != NULL && l->ctx != NULL && l->fd >= 0; }\n";
+        out_ << "static inline RIME_UNUSED int64_t rime_tls_listener_port(rime_tls_listener* l) {\n";
+        out_ << "    struct sockaddr_in sa; socklen_t sl = sizeof(sa);\n";
+        out_ << "    if (!l || l->fd < 0) return -1;\n";
+        out_ << "    if (getsockname(l->fd, (struct sockaddr*)&sa, &sl) != 0) return -1;\n";
+        out_ << "    return (int64_t)ntohs(sa.sin_port);\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED rime_tls* rime_tls_listener_accept(rime_tls_listener* l) {\n";
+        out_ << "    if (!l || !l->ctx || l->fd < 0) return NULL;\n";
+        out_ << "    int c = accept(l->fd, NULL, NULL);\n";
+        out_ << "    if (c < 0) return NULL;\n";
+        out_ << "    SSL* ssl = SSL_new(l->ctx);\n";
+        out_ << "    if (!ssl) { close(c); return NULL; }\n";
+        out_ << "    SSL_set_fd(ssl, c);\n";
+        out_ << "    if (SSL_accept(ssl) != 1) { SSL_free(ssl); close(c); return NULL; }\n";
+        out_ << "    rime_tls* t = (rime_tls*)malloc(sizeof(rime_tls));\n";
+        out_ << "    if (!t) { SSL_free(ssl); close(c); return NULL; }\n";
+        out_ << "    t->ssl = ssl; t->fd = c;\n";
+        out_ << "    return t;\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_tls_listener_close(rime_tls_listener* l) {\n";
+        out_ << "    if (!l) return;\n";
+        out_ << "    if (l->ctx) { SSL_CTX_free(l->ctx); l->ctx = NULL; }\n";
+        out_ << "    if (l->fd >= 0) { close(l->fd); l->fd = -1; }\n";
+        out_ << "}\n";
+        out_ << "static inline RIME_UNUSED void rime_tls_listener_free(rime_tls_listener* l) {\n";
+        out_ << "    if (!l) return;\n";
+        out_ << "    rime_tls_listener_close(l);\n";
+        out_ << "    free(l);\n";
+        out_ << "}\n";
         }
         out_ << "typedef struct rime_string { char* ptr; size_t len; size_t cap; } rime_string;\n";
         out_ << "static inline RIME_UNUSED rime_string* rime_string_new(void) {\n";
@@ -1104,13 +1178,19 @@ private:
                k == MirRvalueKind::UdpConnect ||
                k == MirRvalueKind::UdpSend ||
                k == MirRvalueKind::UdpSendTo ||
-               k == MirRvalueKind::UdpRecv;
+               k == MirRvalueKind::UdpRecv ||
+               k == MirRvalueKind::TlsConnect ||
+               k == MirRvalueKind::TlsConnectInsecure ||
+               k == MirRvalueKind::TlsSend ||
+               k == MirRvalueKind::TlsRecv ||
+               k == MirRvalueKind::TlsListen;
     }
 
     static bool rvalue_uses_c(MirRvalueKind k) {
         return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
                k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
-               k == MirRvalueKind::UdpSendTo;
+               k == MirRvalueKind::UdpSendTo ||
+               k == MirRvalueKind::TlsListen;
     }
 
     void emit_concurrency_runtime() {
@@ -1305,6 +1385,10 @@ private:
                     break;
                 case TypeKind::UdpSocket:
                     out_ << "    rime_udp_free(*(rime_udp_socket**)p);\n";
+                    break;
+                case TypeKind::TlsListener:
+                    out_ << "    rime_tls_listener_free(*(rime_tls_listener**)p);\n";
+                    break;
                     break;
                 case TypeKind::Vec:
                     out_ << "    rime_vec_free(*(rime_vec**)p);\n";
@@ -1594,7 +1678,8 @@ private:
                            st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                            st.kind == MirStmtKind::TcpFree || st.kind == MirStmtKind::TcpListenerFree ||
                            st.kind == MirStmtKind::UdpFree ||
-                           st.kind == MirStmtKind::TlsFree) {
+                           st.kind == MirStmtKind::TlsFree ||
+                           st.kind == MirStmtKind::TlsListenerFree) {
                     used_locals.insert(st.local);
                     read_locals.insert(st.local);
                 } else if (st.kind == MirStmtKind::Print || st.kind == MirStmtKind::ChanClose ||
@@ -1603,6 +1688,7 @@ private:
                            st.kind == MirStmtKind::TlsClose ||
                            st.kind == MirStmtKind::TcpListenerClose ||
                            st.kind == MirStmtKind::UdpClose ||
+                           st.kind == MirStmtKind::TlsListenerClose ||
                            st.kind == MirStmtKind::StringClear) {
                     mark_op(st.op);
                 }
@@ -1981,6 +2067,21 @@ private:
                              << ti.c_name << "){.is_some = false}; } }\n";
                         break;
                     }
+                    case MirRvalueKind::TlsListen:
+                        out_ << "    " << lhs_s << " = rime_tls_listen(" << fmt_op(rv.a) << ", "
+                             << fmt_op(rv.b) << ", " << fmt_op(rv.c) << ", "
+                             << (rv.fields.empty() ? std::string("(rime_str){0, 0}") : fmt_op(rv.fields[0].value))
+                             << ");\n";
+                        break;
+                    case MirRvalueKind::TlsListenerAccept:
+                        out_ << "    " << lhs_s << " = rime_tls_listener_accept(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::TlsListenerPort:
+                        out_ << "    " << lhs_s << " = rime_tls_listener_port(" << fmt_op(rv.a) << ");\n";
+                        break;
+                    case MirRvalueKind::TlsListenerIsOpen:
+                        out_ << "    " << lhs_s << " = rime_tls_listener_is_open(" << fmt_op(rv.a) << ");\n";
+                        break;
                     case MirRvalueKind::StringNew:
                         out_ << "    " << lhs_s << " = rime_string_new();\n";
                         break;
@@ -2267,6 +2368,12 @@ private:
                 break;
             case MirStmtKind::TlsFree:
                 out_ << "    rime_tls_free(" << local_name(st.local) << ");\n";
+                break;
+            case MirStmtKind::TlsListenerClose:
+                out_ << "    rime_tls_listener_close(" << fmt_op(st.op) << ");\n";
+                break;
+            case MirStmtKind::TlsListenerFree:
+                out_ << "    rime_tls_listener_free(" << local_name(st.local) << ");\n";
                 break;
             case MirStmtKind::StringPush:
                 out_ << "    rime_string_push(" << fmt_op(st.rhs.a) << ", " << fmt_op(st.rhs.b) << ");\n";

@@ -161,6 +161,10 @@ enum class MirRvalueKind : uint8_t {
     TlsIsOpen,        // t.is_open()
     TlsSend,          // t.send(data)
     TlsRecv,          // t.recv(max)
+    TlsListen,        // tls_listen(host, port, cert, key)
+    TlsListenerAccept, // l.accept()
+    TlsListenerPort,   // l.port()
+    TlsListenerIsOpen, // l.is_open()
     StringNew,
     StringFrom,
     StringLen,
@@ -248,6 +252,8 @@ enum class MirStmtKind : uint8_t {
     UdpFree,          // rime_udp_free(local)
     TlsClose,      // t.close()
     TlsFree,       // rime_tls_free(local)
+    TlsListenerClose, // l.close()
+    TlsListenerFree,  // rime_tls_listener_free(local)
     StringPush,    // s.push(data)
     StringPushChar,// s.push_char(c)
     StringClear,   // s.clear()

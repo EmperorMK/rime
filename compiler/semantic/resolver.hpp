@@ -41,6 +41,7 @@ enum class TypeKind : uint8_t {
     TcpListener, // bound and listening TCP socket handle
     TlsStream, // connected TLS client stream handle
     UdpSocket, // bound or connected UDP socket handle
+    TlsListener, // bound and listening TLS socket handle
     TypeParam,
     Function, // C function pointer type: fn(T1, T2) -> R
 };
@@ -227,6 +228,11 @@ enum class CallKind : uint8_t {
     TlsRecv,           // s.recv(max) -> str?
     TlsClose,          // s.close() -> ()
     TlsIsOpen,         // s.is_open() -> bool
+    TlsListen,          // tls_listen(host, port, cert, key) -> TlsListener
+    TlsListenerAccept, // l.accept() -> TlsStream
+    TlsListenerPort,    // l.port() -> i64
+    TlsListenerIsOpen,  // l.is_open() -> bool
+    TlsListenerClose,   // l.close() -> ()
 };
 
 struct ResolvedCall {
@@ -390,7 +396,9 @@ struct SemanticInfo {
     TypeId tcp_listener_type() const { return 22; }
     TypeId tls_stream_type() const { return 23; }
     TypeId cstr_type() const { return 24; }
+    TypeId cstr_type() const { return 24; }
     TypeId udp_socket_type() const { return 25; }
+    TypeId tls_listener_type() const { return 26; }
 
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;

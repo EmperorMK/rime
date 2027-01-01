@@ -1417,6 +1417,27 @@ private:
             return;
         }
 
+        if (rc.kind == CallKind::TlsListen) {
+            direct_effects_ |= static_cast<uint8_t>(EFF_IO | EFF_ALLOC);
+            for (uint32_t i = 0; i < n.list_len; ++i) analyze_expr(ast_.node_ids[n.list_start + i], false);
+            return;
+        }
+
+        if (rc.kind == CallKind::TlsListenerAccept) {
+            direct_effects_ |= static_cast<uint8_t>(EFF_IO | EFF_ALLOC);
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            return;
+        }
+
+        if (rc.kind == CallKind::TlsListenerIsOpen || rc.kind == CallKind::TlsListenerPort ||
+            rc.kind == CallKind::TlsListenerClose) {
+            direct_effects_ |= EFF_IO;
+            const auto& fa = ast_.nodes[n.a];
+            analyze_expr(fa.a, false);
+            return;
+        }
+
         if (rc.kind == CallKind::TlsIsOpen || rc.kind == CallKind::TlsSend ||
             rc.kind == CallKind::TlsRecv || rc.kind == CallKind::TlsClose) {
             direct_effects_ |= EFF_IO;

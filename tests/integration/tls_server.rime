@@ -1,0 +1,55 @@
+use std.process.{run_shell}
+
+fn serve(l: TlsListener) -> i32 {
+    let s = l.accept()
+    if s.is_open() {
+        match s.recv(256) {
+            Some(x) => {
+                println("server recv:")
+                println(x)
+            },
+            None => println("server recv none")
+        }
+        let sent = s.send("pong")
+        s.close()
+        if sent == 4 {
+            return 1
+        }
+        return 0
+    }
+    return 0
+}
+
+pub fn main() -> i32 {
+    let made = run_shell("openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/rime_tls_server_key.pem -out /tmp/rime_tls_server_cert.pem -days 1 -subj /CN=127.0.0.1 >/dev/null 2>&1")
+    println(made)
+    let l = tls_listen("127.0.0.1", 0, "/tmp/rime_tls_server_cert.pem", "/tmp/rime_tls_server_key.pem")
+    println(l.is_open())
+    let port = l.port()
+    println(port > 0)
+    scope sc {
+        let t = sc.spawn(serve(l))
+        let c = tls_connect_insecure("127.0.0.1", port)
+        let copen = c.is_open()
+        let sent = c.send("ping")
+        var reply = "none"
+        match c.recv(256) {
+            Some(y) => {
+                reply = y
+            },
+            None => {
+                reply = "none"
+            }
+        }
+        c.close()
+        let joined = t.join()
+        println(copen)
+        println(sent == 4)
+        println("client recv:")
+        println(reply)
+        println(joined == 1)
+    }
+    l.close()
+    println(l.is_open())
+    return 0
+}

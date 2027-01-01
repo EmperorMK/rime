@@ -211,6 +211,12 @@ for t in "${CASES[@]}"; do
             fi
             server="tls 43124"
             ;;
+        tls_server)
+            if [ "$HAVE_TLS" != 1 ]; then
+                skip "$t (TLS development libraries not available)"
+                continue
+            fi
+            ;;
     esac
 
     case "$server" in

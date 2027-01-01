@@ -2054,7 +2054,7 @@ bool is_pointer_local_kind(TypeKind k) {
            k == TypeKind::Args || k == TypeKind::File || k == TypeKind::String ||
            k == TypeKind::Vec || k == TypeKind::Slice || k == TypeKind::Map ||
            k == TypeKind::TcpStream || k == TypeKind::TcpListener ||
-           k == TypeKind::TlsStream || k == TypeKind::UdpSocket || k == TypeKind::CStr ||
+           k == TypeKind::TlsStream || k == TypeKind::UdpSocket || k == TypeKind::TlsListener || k == TypeKind::CStr ||
            k == TypeKind::Function;
 }
 
@@ -2586,6 +2586,7 @@ bool collect_leaf_classes_abi(const SemanticInfo& sem, Layouts& layouts, TypeId 
         case TypeKind::TcpListener:
         case TypeKind::TlsStream:
         case TypeKind::UdpSocket:
+        case TypeKind::TlsListener:
         case TypeKind::Channel:
         case TypeKind::AtomicI64:
         case TypeKind::Task:
@@ -2919,6 +2920,10 @@ void emit_elem_dtor_thunks(std::ostringstream& text, const MirProgram& mir,
                 break;
             case TypeKind::UdpSocket:
                 if (mir.uses_sockets) text << "    movq (%rdi), %rdi\n    jmp .Lrime_udp_free\n";
+                else text << "    ret\n";
+                break;
+            case TypeKind::TlsListener:
+                if (mir.uses_tls) text << "    movq (%rdi), %rdi\n    jmp .Lrime_tls_listener_free\n";
                 else text << "    ret\n";
                 break;
             case TypeKind::Vec:
@@ -3577,6 +3582,10 @@ private:
                     case MirRvalueKind::TlsIsOpen:
                     case MirRvalueKind::TlsSend:
                     case MirRvalueKind::TlsRecv:
+                    case MirRvalueKind::TlsListen:
+                    case MirRvalueKind::TlsListenerAccept:
+                    case MirRvalueKind::TlsListenerPort:
+                    case MirRvalueKind::TlsListenerIsOpen:
                         return 1;
                     default:
                         return 0;
@@ -3729,6 +3738,7 @@ private:
                 k == TypeKind::Map || k == TypeKind::TcpStream ||
                 k == TypeKind::TcpListener || k == TypeKind::TlsStream ||
                 k == TypeKind::UdpSocket ||
+                k == TypeKind::TlsListener ||
                 (k == TypeKind::Error && (loc.is_arena || loc.is_conc_scope))) {
                 // Region reference / arena handle / concurrency handle: a pointer
                 // (or a rime_scope value for concurrent scopes).
@@ -4750,6 +4760,15 @@ private:
                 text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
                 text_ << "    call .Lrime_tls_free\n";
                 return true;
+            case MirStmtKind::TlsListenerClose:
+                if (!eval_operand(st.op)) return false;
+                text_ << "    movq %rax, %rdi\n";
+                text_ << "    call .Lrime_tls_listener_close\n";
+                return true;
+            case MirStmtKind::TlsListenerFree:
+                text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
+                text_ << "    call .Lrime_tls_listener_free\n";
+                return true;
             default:
                 return fail("native backend: unsupported statement");
         }
@@ -5392,7 +5411,10 @@ private:
             case MirRvalueKind::TcpListenerIsOpen:
             case MirRvalueKind::TcpListenerPort:
             case MirRvalueKind::TcpAccept:
-            case MirRvalueKind::TlsIsOpen: {
+            case MirRvalueKind::TlsIsOpen:
+            case MirRvalueKind::TlsListenerIsOpen:
+            case MirRvalueKind::TlsListenerPort:
+            case MirRvalueKind::TlsListenerAccept: {
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, %rdi\n";
                 const char* helper = ".Lrime_tcp_is_open";
@@ -5400,6 +5422,9 @@ private:
                 else if (rv.kind == MirRvalueKind::TcpListenerPort) helper = ".Lrime_tcp_listener_port";
                 else if (rv.kind == MirRvalueKind::TcpAccept) helper = ".Lrime_tcp_accept";
                 else if (rv.kind == MirRvalueKind::TlsIsOpen) helper = ".Lrime_tls_is_open";
+                else if (rv.kind == MirRvalueKind::TlsListenerIsOpen) helper = ".Lrime_tls_listener_is_open";
+                else if (rv.kind == MirRvalueKind::TlsListenerPort) helper = ".Lrime_tls_listener_port";
+                else if (rv.kind == MirRvalueKind::TlsListenerAccept) helper = ".Lrime_tls_listener_accept";
                 text_ << "    call " << helper << "\n";
                 return true;
             }
@@ -5414,6 +5439,32 @@ private:
                       << (rv.kind == MirRvalueKind::TcpSend ? ".Lrime_tcp_send"
                                                               : ".Lrime_tls_send")
                       << "\n";
+                return true;
+            }
+            case MirRvalueKind::TlsListen: {
+                if (!eval_operand(rv.a)) return false;
+                text_ << "    movq %rax, " << mem(scratch_) << "\n";
+                text_ << "    movq %rdx, " << mem(scratch_ + 8) << "\n";
+                if (!eval_operand(rv.b)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 16) << "\n";
+                if (!eval_operand(rv.c)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 24) << "\n";
+                text_ << "    movq %rdx, " << mem(scratch_ + 32) << "\n";
+                if (rv.fields.empty()) return fail("native backend: tls_listen missing key path");
+                if (!eval_operand(rv.fields[0].value)) return false;
+                text_ << "    movq %rax, " << mem(scratch_ + 40) << "\n";
+                text_ << "    movq %rdx, " << mem(scratch_ + 48) << "\n";
+                text_ << "    movq " << mem(scratch_ + 0) << ", %rdi\n";
+                text_ << "    movq " << mem(scratch_ + 8) << ", %rsi\n";
+                text_ << "    movq " << mem(scratch_ + 16) << ", %rdx\n";
+                text_ << "    movq " << mem(scratch_ + 24) << ", %rcx\n";
+                text_ << "    movq " << mem(scratch_ + 32) << ", %r8\n";
+                text_ << "    movq " << mem(scratch_ + 40) << ", %r9\n";
+                text_ << "    subq $16, %rsp\n";
+                text_ << "    movq " << mem(scratch_ + 48) << ", %rax\n";
+                text_ << "    movq %rax, (%rsp)\n";
+                text_ << "    call .Lrime_tls_listen\n";
+                text_ << "    addq $16, %rsp\n";
                 return true;
             }
             case MirRvalueKind::TlsConnect:
@@ -7888,6 +7939,7 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
            k == MirRvalueKind::TlsConnectInsecure ||
            k == MirRvalueKind::TlsSend ||
            k == MirRvalueKind::TlsRecv ||
+           k == MirRvalueKind::TlsListen ||
            k == MirRvalueKind::VecGet ||
            k == MirRvalueKind::VecIndex ||
            k == MirRvalueKind::VecSet ||
@@ -7907,7 +7959,8 @@ bool native_rvalue_uses_b(MirRvalueKind k) {
 bool native_rvalue_uses_c(MirRvalueKind k) {
     return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
            k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
-           k == MirRvalueKind::UdpSendTo;
+           k == MirRvalueKind::UdpSendTo ||
+           k == MirRvalueKind::TlsListen;
 }
 
 // Applies `fn` to every operand read by a statement, mirroring the shared MIR
@@ -7937,6 +7990,7 @@ void native_for_each_stmt_read(Stmt& st, Fn&& fn) {
         case MirStmtKind::TcpListenerClose:
         case MirStmtKind::UdpClose:
         case MirStmtKind::TlsClose:
+        case MirStmtKind::TlsListenerClose:
             fn(st.op);
             return;
         case MirStmtKind::RegionWrite:
@@ -8003,6 +8057,8 @@ bool native_pure_rvalue(const MirRvalue& rv) {
         case MirRvalueKind::TlsConnectInsecure:
         case MirRvalueKind::TlsSend:
         case MirRvalueKind::TlsRecv:
+        case MirRvalueKind::TlsListen:
+        case MirRvalueKind::TlsListenerAccept:
             return false;
         case MirRvalueKind::Binary:
             // Avoid eliminating potentially trapping integer div/mod.
@@ -8120,7 +8176,8 @@ bool native_propagate_copy_move_alias_once(MirFn& fn, const SemanticInfo& sem) {
                        st.kind == MirStmtKind::FileFree || st.kind == MirStmtKind::StringFree ||
                        st.kind == MirStmtKind::VecFree || st.kind == MirStmtKind::SliceFree ||
                        st.kind == MirStmtKind::MapFree || st.kind == MirStmtKind::TcpFree ||
-                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree || st.kind == MirStmtKind::TlsFree) {
+                       st.kind == MirStmtKind::TcpListenerFree || st.kind == MirStmtKind::UdpFree || st.kind == MirStmtKind::TlsFree ||
+                       st.kind == MirStmtKind::TlsListenerFree) {
                 if (st.local < n) ++other_cnt[st.local];
             } else if (st.kind == MirStmtKind::RegionWrite) {
                 if (st.lhs.local < n) ++other_cnt[st.lhs.local];
@@ -8416,7 +8473,8 @@ bool native_forward_single_use_binary_once(MirFn& fn, const SemanticInfo& sem) {
                k == MirStmtKind::FileFree || k == MirStmtKind::StringFree ||
                k == MirStmtKind::VecFree || k == MirStmtKind::SliceFree ||
                k == MirStmtKind::MapFree || k == MirStmtKind::TcpFree ||
-               k == MirStmtKind::TcpListenerFree || k == MirStmtKind::UdpFree || k == MirStmtKind::TlsFree;
+               k == MirStmtKind::TcpListenerFree || k == MirStmtKind::UdpFree ||
+               k == MirStmtKind::TlsFree || k == MirStmtKind::TlsListenerFree;
     };
     struct ReadLoc { size_t bb = 0; size_t stmt = 0; };
     std::vector<int> writes(n, 0), reads(n, 0);
@@ -8760,7 +8818,8 @@ bool optimize_self_tail_recursion(MirProgram& prog, const SemanticInfo& sem) {
                                st.kind == MirStmtKind::TcpFree ||
                                st.kind == MirStmtKind::TcpListenerFree ||
                                st.kind == MirStmtKind::UdpFree ||
-                               st.kind == MirStmtKind::TlsFree) {
+                               st.kind == MirStmtKind::TlsFree ||
+                               st.kind == MirStmtKind::TlsListenerFree) {
                         if (st.local == r) ++writes;
                     }
                     native_for_each_stmt_read(st, [&](const MirOperand& o) {
@@ -12746,6 +12805,321 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    popq %rbx\n";
         text << "    popq %rbp\n";
         text << ".Lrime_tls_free_ret:\n";
+        text << "    ret\n";
+
+        // TLS server listener: {SSL_CTX* ctx at 0, int fd at 8}.
+        // listen(host ptr, host len, port, cert ptr, cert len, key ptr, key len)
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listen:\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    pushq %r15\n";
+        text << "    subq $88, %rsp\n";
+        text << "    movq %rdx, %r15\n";
+        text << "    movq %rcx, %r14\n";
+        text << "    movq %r9, 80(%rsp)\n";
+        text << "    movq 16(%rbp), %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movq %r8, %rbx\n";
+        text << "    call .Lrime_str_to_cstr\n";
+        text << "    movq %rax, %r12\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    movq %rbx, %rsi\n";
+        text << "    call .Lrime_str_to_cstr\n";
+        text << "    movq %rax, %r13\n";
+        text << "    movq 80(%rsp), %rdi\n";
+        text << "    movq 72(%rsp), %rsi\n";
+        text << "    call .Lrime_str_to_cstr\n";
+        text << "    movq %rax, %r14\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    call TLS_server_method@PLT\n";
+        text << "    movq %rax, %rdi\n";
+        text << "    call SSL_CTX_new@PLT\n";
+        text << "    movq %rax, %rbx\n";
+        text << "    testq %rbx, %rbx\n";
+        text << "    je .Lrime_tls_listen_fail\n";
+        text << "    movq %rbx, %rdi\n";
+        text << "    movq %r13, %rsi\n";
+        text << "    movl $1, %edx\n";
+        text << "    call SSL_CTX_use_certificate_file@PLT\n";
+        text << "    cmpl $1, %eax\n";
+        text << "    jne .Lrime_tls_listen_fail\n";
+        text << "    movq %rbx, %rdi\n";
+        text << "    movq %r14, %rsi\n";
+        text << "    movl $1, %edx\n";
+        text << "    call SSL_CTX_use_PrivateKey_file@PLT\n";
+        text << "    cmpl $1, %eax\n";
+        text << "    jne .Lrime_tls_listen_fail\n";
+        text << "    movq %rsp, %rdi\n";
+        text << "    xorl %esi, %esi\n";
+        text << "    movl $48, %edx\n";
+        text << "    call memset@PLT\n";
+        text << "    movl $1, 0(%rsp)\n";
+        text << "    movl $1, 8(%rsp)\n";
+        text << "    leaq 48(%rsp), %rdi\n";
+        text << "    movl $16, %esi\n";
+        text << "    leaq .Lfmt_i64(%rip), %rdx\n";
+        text << "    movq %r15, %rcx\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    call snprintf@PLT\n";
+        text << "    movq $0, 64(%rsp)\n";
+        text << "    movq %r12, %rdi\n";
+        text << "    leaq 48(%rsp), %rsi\n";
+        text << "    movq %rsp, %rdx\n";
+        text << "    leaq 64(%rsp), %rcx\n";
+        text << "    call getaddrinfo@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    jne .Lrime_tls_listen_fail\n";
+        text << "    movq 64(%rsp), %r15\n";
+        text << ".Lrime_tls_listen_loop:\n";
+        text << "    testq %r15, %r15\n";
+        text << "    je .Lrime_tls_listen_loop_done\n";
+        text << "    movl 4(%r15), %edi\n";
+        text << "    movl 8(%r15), %esi\n";
+        text << "    movl 12(%r15), %edx\n";
+        text << "    call socket@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    js .Lrime_tls_listen_next\n";
+        text << "    movslq %eax, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << "    movl $1, 80(%rsp)\n";
+        if (target_os != NativeTargetOS::Linux) {
+            text << "    movl $0xffff, %esi\n";
+            text << "    movl $4, %edx\n";
+        } else {
+            text << "    movl $1, %esi\n";
+            text << "    movl $2, %edx\n";
+        }
+        text << "    leaq 80(%rsp), %rcx\n";
+        text << "    movl $4, %r8d\n";
+        text << "    call setsockopt@PLT\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    movq " << (target_os == NativeTargetOS::Linux ? 24 : 32) << "(%r15), %rsi\n";
+        text << "    movl 16(%r15), %edx\n";
+        text << "    call bind@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    jne .Lrime_tls_listen_close\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    movl $16, %esi\n";
+        text << "    call listen@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    je .Lrime_tls_listen_loop_done\n";
+        text << ".Lrime_tls_listen_close:\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    call close@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << ".Lrime_tls_listen_next:\n";
+        text << "    movq 40(%r15), %r15\n";
+        text << "    jmp .Lrime_tls_listen_loop\n";
+        text << ".Lrime_tls_listen_loop_done:\n";
+        text << "    movq 64(%rsp), %rdi\n";
+        text << "    call freeaddrinfo@PLT\n";
+        text << "    movq 72(%rsp), %rax\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_tls_listen_fail\n";
+        text << "    movl $16, %edi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_tls_listen_malloc_fail\n";
+        text << "    movq %rbx, 0(%rax)\n";
+        text << "    movl 72(%rsp), %ecx\n";
+        text << "    movl %ecx, 8(%rax)\n";
+        text << "    movq %rax, %r15\n";
+        text << "    movq %r12, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq %r13, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq %r15, %rax\n";
+        text << "    jmp .Lrime_tls_listen_ret\n";
+        text << ".Lrime_tls_listen_malloc_fail:\n";
+        text << "    movl 72(%rsp), %edi\n";
+        text << "    call close@PLT\n";
+        text << "    movq $-1, %rax\n";
+        text << "    movq %rax, 72(%rsp)\n";
+        text << ".Lrime_tls_listen_fail:\n";
+        text << "    movq 72(%rsp), %rax\n";
+        text << "    testq %rax, %rax\n";
+        text << "    js .Lrime_tls_listen_fail_ctx\n";
+        text << "    movq %rax, %rdi\n";
+        text << "    call close@PLT\n";
+        text << ".Lrime_tls_listen_fail_ctx:\n";
+        text << "    testq %rbx, %rbx\n";
+        text << "    je .Lrime_tls_listen_fail_cstr\n";
+        text << "    movq %rbx, %rdi\n";
+        text << "    call SSL_CTX_free@PLT\n";
+        text << ".Lrime_tls_listen_fail_cstr:\n";
+        text << "    movq %r12, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq %r13, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    movq %r14, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    xorl %eax, %eax\n";
+        text << ".Lrime_tls_listen_ret:\n";
+        text << "    addq $88, %rsp\n";
+        text << "    popq %r15\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listener_is_open:\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_is_open_done\n";
+        text << "    cmpq $0, (%rdi)\n";
+        text << "    je .Lrime_tls_listener_is_open_done\n";
+        text << "    cmpl $0, 8(%rdi)\n";
+        text << "    jl .Lrime_tls_listener_is_open_done\n";
+        text << "    movl $1, %eax\n";
+        text << ".Lrime_tls_listener_is_open_done:\n";
+        text << "    ret\n";
+
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listener_port:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_port_err\n";
+        text << "    cmpl $0, 8(%rdi)\n";
+        text << "    jl .Lrime_tls_listener_port_err\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    subq $32, %rsp\n";
+        text << "    movl $16, 16(%rsp)\n";
+        text << "    movl 8(%rdi), %edi\n";
+        text << "    movq %rsp, %rsi\n";
+        text << "    leaq 16(%rsp), %rdx\n";
+        text << "    call getsockname@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    jne .Lrime_tls_listener_port_err_pop\n";
+        text << "    movzwl 2(%rsp), %eax\n";
+        text << "    rolw $8, %ax\n";
+        text << "    movzwl %ax, %eax\n";
+        text << "    addq $32, %rsp\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_tls_listener_port_err_pop:\n";
+        text << "    addq $32, %rsp\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_tls_listener_port_err:\n";
+        text << "    movq $-1, %rax\n";
+        text << "    ret\n";
+
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listener_accept:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_accept_null\n";
+        text << "    cmpq $0, (%rdi)\n";
+        text << "    je .Lrime_tls_listener_accept_null\n";
+        text << "    cmpl $0, 8(%rdi)\n";
+        text << "    jl .Lrime_tls_listener_accept_null\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    pushq %r13\n";
+        text << "    pushq %r14\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    xorq %r13, %r13\n";
+        text << "    movl 8(%rbx), %edi\n";
+        text << "    xorl %esi, %esi\n";
+        text << "    xorl %edx, %edx\n";
+        text << "    call accept@PLT\n";
+        text << "    testl %eax, %eax\n";
+        text << "    js .Lrime_tls_listener_accept_pop\n";
+        text << "    movl %eax, %r12d\n";
+        text << "    movq (%rbx), %rdi\n";
+        text << "    call SSL_new@PLT\n";
+        text << "    movq %rax, %r13\n";
+        text << "    testq %r13, %r13\n";
+        text << "    je .Lrime_tls_listener_accept_fail\n";
+        text << "    movq %r13, %rdi\n";
+        text << "    movl %r12d, %esi\n";
+        text << "    call SSL_set_fd@PLT\n";
+        text << "    movq %r13, %rdi\n";
+        text << "    call SSL_accept@PLT\n";
+        text << "    cmpl $1, %eax\n";
+        text << "    jne .Lrime_tls_listener_accept_fail\n";
+        text << "    movl $16, %edi\n";
+        text << "    call malloc@PLT\n";
+        text << "    testq %rax, %rax\n";
+        text << "    je .Lrime_tls_listener_accept_fail\n";
+        text << "    movq %r13, (%rax)\n";
+        text << "    movl %r12d, 8(%rax)\n";
+        text << "    jmp .Lrime_tls_listener_accept_pop\n";
+        text << ".Lrime_tls_listener_accept_fail:\n";
+        text << "    testq %r13, %r13\n";
+        text << "    je .Lrime_tls_listener_accept_fail_fd\n";
+        text << "    movq %r13, %rdi\n";
+        text << "    call SSL_free@PLT\n";
+        text << ".Lrime_tls_listener_accept_fail_fd:\n";
+        text << "    movl %r12d, %edi\n";
+        text << "    call close@PLT\n";
+        text << "    xorl %eax, %eax\n";
+        text << ".Lrime_tls_listener_accept_pop:\n";
+        text << "    popq %r14\n";
+        text << "    popq %r13\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << "    ret\n";
+        text << ".Lrime_tls_listener_accept_null:\n";
+        text << "    xorl %eax, %eax\n";
+        text << "    ret\n";
+
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listener_close:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_close_ret\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    movq (%rbx), %rdi\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_close_fd\n";
+        text << "    call SSL_CTX_free@PLT\n";
+        text << "    movq $0, (%rbx)\n";
+        text << ".Lrime_tls_listener_close_fd:\n";
+        text << "    cmpl $0, 8(%rbx)\n";
+        text << "    jl .Lrime_tls_listener_close_pop\n";
+        text << "    movl 8(%rbx), %edi\n";
+        text << "    call close@PLT\n";
+        text << "    movl $-1, 8(%rbx)\n";
+        text << ".Lrime_tls_listener_close_pop:\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_tls_listener_close_ret:\n";
+        text << "    ret\n";
+
+        text << "    .p2align 4\n";
+        text << ".Lrime_tls_listener_free:\n";
+        text << "    testq %rdi, %rdi\n";
+        text << "    je .Lrime_tls_listener_free_ret\n";
+        text << "    pushq %rbp\n";
+        text << "    movq %rsp, %rbp\n";
+        text << "    pushq %rbx\n";
+        text << "    pushq %r12\n";
+        text << "    movq %rdi, %rbx\n";
+        text << "    call .Lrime_tls_listener_close\n";
+        text << "    movq %rbx, %rdi\n";
+        text << "    call free@PLT\n";
+        text << "    popq %r12\n";
+        text << "    popq %rbx\n";
+        text << "    popq %rbp\n";
+        text << ".Lrime_tls_listener_free_ret:\n";
         text << "    ret\n";
     }
 

@@ -123,14 +123,20 @@ Nothing here is claimed as implemented elsewhere.
   leftover bytes in a caller-owned `String` and require Content-Length or
   chunked framing; close-delimited responses drain until EOF and cannot be
   followed by another response.
-- **TLS client is minimal:** `tls_connect(host, port)` and
+- **TLS is minimal:** `tls_connect(host, port)` and
   `tls_connect_insecure(host, port)` return a `TlsStream` handle with
   `.is_open()`, `.send(data) -> i64`, `.recv(max) -> str?` (runtime buffer,
   valid until the next receive), and `.close()`. Certificate verification is
   ON by default (`SSL_VERIFY_PEER` plus hostname checking against the system
   trust store); `tls_connect_insecure` disables it for self-signed test
-  servers only and is unsafe for production. Implemented on both the C99 and
-  native x86-64 backends, and there is no TLS server side.
+  servers only and is unsafe for production. `tls_listen(host, port,
+  cert_path, key_path)` returns a `TlsListener` handle with `.is_open()`,
+  `.port()` (the bound port, useful with port 0), `.accept() -> TlsStream`,
+  and `.close()`. Listener and stream handles are auto-closed at scope exit.
+  The listener owns the OpenSSL `SSL_CTX`, so it must outlive every accepted
+  `TlsStream`; each accepted stream owns only its `SSL*` and socket
+  descriptor. Implemented on the C99, native x86-64 and native AArch64
+  backends. There are no HTTPS server helpers in `std.http` yet.
 - **Generic and trait coverage is partial:** no associated types, no operator
   traits, no struct-pattern variants (enum variants carry at most one payload).
 - **C ABI:** `extern "C"` supports scalar types, `str`
@@ -151,7 +157,7 @@ Nothing here is claimed as implemented elsewhere.
   `tests/cross_matrix.sh`. Cross-linking TLS/OpenSSL requires arm64 OpenSSL
   development libraries in the cross sysroot; when they are present,
   `tests/aarch64_native.sh` runs the TLS cases under QEMU too, and otherwise
-  skips just those two cases.
+  skips just those TLS cases.
 - **Concurrency** is OS threads (`pthread`) with structured `scope`/`spawn`
   tasks. `async fn` and prefix `await` are implemented as an eager blocking
   MVP: `await f(args)` runs `f` as a scoped task and joins it immediately, and

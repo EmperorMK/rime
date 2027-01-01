@@ -95,6 +95,14 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
                     text << "    ret\n";
                 }
                 break;
+            case TypeKind::TlsListener:
+                if (mir.uses_tls) {
+                    text << "    ldr x0, [x0]\n";
+                    text << "    b .Lrime_tls_listener_free\n";
+                } else {
+                    text << "    ret\n";
+                }
+                break;
             case TypeKind::TcpStream:
                 text << "    ldr x0, [x0]\n";
                 text << "    b .Lrime_tcp_free\n";

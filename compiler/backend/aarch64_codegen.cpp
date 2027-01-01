@@ -647,10 +647,38 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             text_ << "    bl .Lrime_tls_connect\n";
             return store_handle();
         }
-        case MirRvalueKind::TlsIsOpen: {
+        case MirRvalueKind::TlsIsOpen:
+        case MirRvalueKind::TlsListenerIsOpen:
+        case MirRvalueKind::TlsListenerPort:
+        case MirRvalueKind::TlsListenerAccept: {
             handled = true;
             if (!eval_operand(rv.a)) return false;
-            text_ << "    bl .Lrime_tls_is_open\n";
+            const char* helper = ".Lrime_tls_is_open";
+            if (rv.kind == MirRvalueKind::TlsListenerIsOpen)
+                helper = ".Lrime_tls_listener_is_open";
+            else if (rv.kind == MirRvalueKind::TlsListenerPort)
+                helper = ".Lrime_tls_listener_port";
+            else if (rv.kind == MirRvalueKind::TlsListenerAccept)
+                helper = ".Lrime_tls_listener_accept";
+            text_ << "    bl " << helper << "\n";
+            return store_handle();
+        }
+        case MirRvalueKind::TlsListen: {
+            handled = true;
+            if (!eval_operand(rv.a)) return false;
+            store_scratch(0, "x0");
+            store_scratch(1, "x1");
+            if (!eval_operand(rv.b)) return false;
+            store_scratch(2, "x0");
+            if (!eval_operand(rv.c)) return false;
+            store_scratch(3, "x0");
+            store_scratch(4, "x1");
+            if (rv.fields.empty()) return fail("aarch64 native backend: tls_listen missing key path");
+            if (!eval_operand(rv.fields[0].value)) return false;
+            store_scratch(5, "x0");
+            store_scratch(6, "x1");
+            for (int i = 0; i <= 6; ++i) load_scratch(i, "x" + std::to_string(i));
+            text_ << "    bl .Lrime_tls_listen\n";
             return store_handle();
         }
         case MirRvalueKind::TlsSend: {
@@ -1426,6 +1454,17 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
             emit_addr_dist("x9", slot_[st.local]);
             text_ << "    ldr x0, [x9]\n";
             text_ << "    bl .Lrime_tls_free\n";
+            return true;
+        }
+        case MirStmtKind::TlsListenerClose: {
+            if (!eval_operand(st.op)) return false;
+            text_ << "    bl .Lrime_tls_listener_close\n";
+            return true;
+        }
+        case MirStmtKind::TlsListenerFree: {
+            emit_addr_dist("x9", slot_[st.local]);
+            text_ << "    ldr x0, [x9]\n";
+            text_ << "    bl .Lrime_tls_listener_free\n";
             return true;
         }
         case MirStmtKind::TcpClose: {

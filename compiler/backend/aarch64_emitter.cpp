@@ -51,7 +51,7 @@ static bool is_supported_value_kind(TypeKind k) {
         case TypeKind::Args: case TypeKind::File: case TypeKind::String:
         case TypeKind::Vec: case TypeKind::Slice: case TypeKind::Map:
         case TypeKind::TcpStream: case TypeKind::TcpListener:
-        case TypeKind::TlsStream: case TypeKind::UdpSocket: case TypeKind::Channel:
+        case TypeKind::TlsStream: case TypeKind::UdpSocket: case TypeKind::TlsListener: case TypeKind::Channel:
         case TypeKind::AtomicI64: case TypeKind::Task:
         case TypeKind::RegionRef: case TypeKind::Function:
             return true;

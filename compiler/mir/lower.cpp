@@ -95,7 +95,7 @@ private:
     std::vector<std::unordered_map<std::string, LocalId>> var_stacks_;
     std::unordered_map<NodeId, LocalId> region_arenas_;
     std::unordered_map<NodeId, LocalId> conc_scope_locals_;
-    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, Tcp, TcpListener, Udp, Tls, String, Vec, Slice, Map };
+    enum class CleanupKind : uint8_t { Arena, ConcScope, Channel, Atomic, File, Tcp, TcpListener, Udp, Tls, TlsListener, String, Vec, Slice, Map };
     struct CleanupEntry {
         CleanupKind kind = CleanupKind::Arena;
         LocalId local = kInvalidMirId;
@@ -222,6 +222,7 @@ private:
             case TypeKind::TcpListener: want = CleanupKind::TcpListener; break;
             case TypeKind::UdpSocket: want = CleanupKind::Udp; break;
             case TypeKind::TlsStream: want = CleanupKind::Tls; break;
+            case TypeKind::TlsListener: want = CleanupKind::TlsListener; break;
             case TypeKind::Vec: want = CleanupKind::Vec; break;
             case TypeKind::Map: want = CleanupKind::Map; break;
             case TypeKind::Channel: want = CleanupKind::Channel; break;
@@ -256,6 +257,7 @@ private:
             case CleanupKind::Tcp: st.kind = MirStmtKind::TcpFree; break;
             case CleanupKind::TcpListener: st.kind = MirStmtKind::TcpListenerFree; break;
             case CleanupKind::Udp: st.kind = MirStmtKind::UdpFree; break;
+            case CleanupKind::TlsListener: st.kind = MirStmtKind::TlsListenerFree; break;
             case CleanupKind::Tls: st.kind = MirStmtKind::TlsFree; break;
             case CleanupKind::String: st.kind = MirStmtKind::StringFree; break;
             case CleanupKind::Vec: st.kind = MirStmtKind::VecFree; break;
@@ -1832,10 +1834,40 @@ private:
             return MirOperand::copy({tmp, {}}, rc.result_type);
         }
 
+        if (rc.kind == CallKind::TlsListen) {
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TlsListen;
+            rv.a = lower_expr(ast_.node_ids[n.list_start]);
+            rv.b = lower_expr(ast_.node_ids[n.list_start + 1]);
+            rv.c = lower_expr(ast_.node_ids[n.list_start + 2]);
+            rv.fields.push_back({"key", lower_expr(ast_.node_ids[n.list_start + 3])});
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::TlsListener, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
         if (rc.kind == CallKind::UdpIsOpen || rc.kind == CallKind::UdpPort) {
             const auto& fa = ast_.nodes[n.a];
             MirRvalue rv;
             rv.kind = (rc.kind == CallKind::UdpIsOpen) ? MirRvalueKind::UdpIsOpen : MirRvalueKind::UdpPort;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            return assign_to_temp(std::move(rv), rc.result_type);
+        }
+
+        if (rc.kind == CallKind::TlsListenerIsOpen || rc.kind == CallKind::TlsListenerPort) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = (rc.kind == CallKind::TlsListenerIsOpen) ? MirRvalueKind::TlsListenerIsOpen
+                                                               : MirRvalueKind::TlsListenerPort;
             rv.a = lower_expr(fa.a);
             rv.type_id = rc.result_type;
             return assign_to_temp(std::move(rv), rc.result_type);
@@ -1877,6 +1909,33 @@ private:
             const auto& fa = ast_.nodes[n.a];
             MirStmt st;
             st.kind = MirStmtKind::UdpClose;
+            st.op = lower_expr(fa.a);
+            emit_stmt(std::move(st));
+            return make_unit_const();
+        }
+
+        if (rc.kind == CallKind::TlsListenerAccept) {
+            const auto& fa = ast_.nodes[n.a];
+            MirRvalue rv;
+            rv.kind = MirRvalueKind::TlsListenerAccept;
+            rv.a = lower_expr(fa.a);
+            rv.type_id = rc.result_type;
+            LocalId tmp = new_temp(rc.result_type);
+            MirStmt st;
+            st.kind = MirStmtKind::Assign;
+            st.lhs = {tmp, {}};
+            st.rhs = std::move(rv);
+            emit_stmt(std::move(st));
+            int ldepth = loop_stack_.empty() ? 0 : loop_stack_.back().depth;
+            active_cleanups_.push_back({CleanupKind::Tls, tmp, ldepth, block_depth_});
+            handle_origin_[tmp] = tmp;
+            return MirOperand::copy({tmp, {}}, rc.result_type);
+        }
+
+        if (rc.kind == CallKind::TlsListenerClose) {
+            const auto& fa = ast_.nodes[n.a];
+            MirStmt st;
+            st.kind = MirStmtKind::TlsListenerClose;
             st.op = lower_expr(fa.a);
             emit_stmt(std::move(st));
             return make_unit_const();
@@ -2793,6 +2852,8 @@ MirProgram lower_to_mir(const SourceFile& src,
                         break;
                     case MirStmtKind::TlsClose:
                     case MirStmtKind::TlsFree:
+                    case MirStmtKind::TlsListenerClose:
+                    case MirStmtKind::TlsListenerFree:
                         prog.uses_tls = true;
                         break;
                     default:
@@ -2821,6 +2882,10 @@ MirProgram lower_to_mir(const SourceFile& src,
                     case MirRvalueKind::TlsIsOpen:
                     case MirRvalueKind::TlsSend:
                     case MirRvalueKind::TlsRecv:
+                    case MirRvalueKind::TlsListen:
+                    case MirRvalueKind::TlsListenerAccept:
+                    case MirRvalueKind::TlsListenerPort:
+                    case MirRvalueKind::TlsListenerIsOpen:
                         prog.uses_tls = true;
                         break;
                     default:
