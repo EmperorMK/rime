@@ -36,9 +36,8 @@ int64_t decode_char_literal(const std::string& text) {
 
 class FnLowerer {
 public:
-    FnLowerer(const SourceFile& src, const AstArena& ast, const SemanticInfo& sem, uint32_t fn_idx,
-               bool direct_awaits)
-        : src_(src), ast_(ast), sem_(sem), fn_idx_(fn_idx), direct_awaits_(direct_awaits) {}
+    FnLowerer(const SourceFile& src, const AstArena& ast, const SemanticInfo& sem, uint32_t fn_idx)
+        : src_(src), ast_(ast), sem_(sem), fn_idx_(fn_idx) {}
 
     MirFn run() {
         const auto& sig = sem_.functions[fn_idx_];
@@ -59,6 +58,16 @@ public:
 
         cur_bb_ = fn_.add_block();
         fn_.entry = cur_bb_;
+
+        if (sig.is_async) {
+            future_scope_ = fn_.add_local("", 0, false, false, false, true, /*is_conc_scope=*/true);
+            MirStmt nst;
+            nst.kind = MirStmtKind::Assign;
+            nst.lhs = {future_scope_, {}};
+            nst.rhs.kind = MirRvalueKind::ScopeNew;
+            emit_stmt(std::move(nst));
+            active_cleanups_.push_back({CleanupKind::ConcScope, future_scope_, 0, 0});
+        }
 
         const auto& n = ast_.nodes[sig.decl_node];
         if (n.b != kInvalidId) {
@@ -89,7 +98,6 @@ private:
     const AstArena& ast_;
     const SemanticInfo& sem_;
     uint32_t fn_idx_;
-    bool direct_awaits_ = false;
     MirFn fn_;
     BlockId cur_bb_ = 0;
     Span cur_span_; // span of the statement currently being lowered
@@ -107,6 +115,8 @@ private:
     std::vector<CleanupEntry> active_cleanups_;
     std::unordered_map<LocalId, LocalId> handle_origin_; // var local -> owning ChanNew/AtomicNew temp
     int block_depth_ = 0;
+    bool lowering_awaited_call_ = false;
+    LocalId future_scope_ = kInvalidMirId;
     struct LoopCtx {
         BlockId break_bb = 0;
         BlockId cont_bb = 0;
@@ -1258,69 +1268,13 @@ private:
             }
         }
 
-        if (is_async_call && direct_awaits_) {
-            // With the pthread scheduler an immediately awaited async call does
-            // not need a separate scoped OS thread; run it inline on this stack.
-            return lower_expr(n.a);
-        }
-
         if (is_async_call) {
-            const auto& call_n = ast_.nodes[n.a];
-            const auto& csig = sem_.functions[target_fn];
-            TypeId task_t = 0;
-            auto tit = meta().await_task_types.find(id);
-            if (tit != meta().await_task_types.end()) task_t = tit->second;
-
-            LocalId scope_lid = fn_.add_local("", 0, false, false, false, true, true);
-            MirStmt nst;
-            nst.kind = MirStmtKind::Assign;
-            nst.lhs = {scope_lid, {}};
-            nst.rhs.kind = MirRvalueKind::ScopeNew;
-            emit_stmt(std::move(nst));
-
-            std::vector<MirOperand> sargs;
-            for (uint32_t i = 0; i < call_n.list_len; ++i) {
-                NodeId raw = ast_.node_ids[call_n.list_start + i];
-                const auto& an = ast_.nodes[raw];
-                NodeId arg_expr = (an.kind == NodeKind::ModeArg) ? an.a : raw;
-                bool is_inout = (an.kind == NodeKind::ModeArg && an.mode == ParamMode::Inout) ||
-                                 (i < csig.param_modes.size() && csig.param_modes[i] == ParamMode::Inout);
-                if (is_inout) sargs.push_back(addr_of_expr(arg_expr));
-                else sargs.push_back(lower_expr(arg_expr));
-            }
-
-            LocalId dest = new_temp(task_t);
-            MirStmt spawn;
-            spawn.kind = MirStmtKind::ScopeSpawn;
-            spawn.spawn_fn_idx = target_fn;
-            spawn.spawn_scope_local = scope_lid;
-            spawn.spawn_dest = dest;
-            spawn.spawn_args = std::move(sargs);
-            spawn.spawn_ret_type = csig.ret_type;
-            emit_stmt(std::move(spawn));
-
-            MirRvalue rv;
-            rv.kind = MirRvalueKind::TaskJoin;
-            rv.a = MirOperand::move_op({dest, {}}, task_t);
-            rv.type_id = result_t;
-            rv.elem_type = result_t;
-            MirOperand result_op = make_unit_const();
-            if (result_t == sem_.unit_type()) {
-                LocalId tmp = new_temp(sem_.unit_type());
-                MirStmt jst;
-                jst.kind = MirStmtKind::Assign;
-                jst.lhs = {tmp, {}};
-                jst.rhs = std::move(rv);
-                emit_stmt(std::move(jst));
-            } else {
-                result_op = assign_to_temp(std::move(rv), result_t);
-            }
-
-            MirStmt fst;
-            fst.kind = MirStmtKind::ScopeFree;
-            fst.local = scope_lid;
-            emit_stmt(std::move(fst));
-            return result_op;
+            // Awaiting an async call runs it on the current task; blocking
+            // operations inside it suspend this task under the custom schedulers.
+            lowering_awaited_call_ = true;
+            MirOperand result = lower_expr(n.a);
+            lowering_awaited_call_ = false;
+            return result;
         }
 
         MirOperand task_op = lower_expr(n.a);
@@ -1346,6 +1300,34 @@ private:
         auto cit = meta().calls.find(id);
         if (cit == meta().calls.end()) return make_unit_const();
         const auto& rc = cit->second;
+
+        if (rc.kind == CallKind::NormalFn && rc.target_id < sem_.functions.size() &&
+            sem_.functions[rc.target_id].is_async && !lowering_awaited_call_) {
+            const auto& call_n = ast_.nodes[id];
+            const auto& csig = sem_.functions[rc.target_id];
+            TypeId task_t = node_type(id);
+            std::vector<MirOperand> sargs;
+            for (uint32_t i = 0; i < call_n.list_len; ++i) {
+                NodeId raw = ast_.node_ids[call_n.list_start + i];
+                const auto& an = ast_.nodes[raw];
+                NodeId arg_expr = (an.kind == NodeKind::ModeArg) ? an.a : raw;
+                bool is_inout = (an.kind == NodeKind::ModeArg && an.mode == ParamMode::Inout) ||
+                                 (i < csig.param_modes.size() && csig.param_modes[i] == ParamMode::Inout);
+                if (is_inout) sargs.push_back(addr_of_expr(arg_expr));
+                else sargs.push_back(lower_expr(arg_expr));
+            }
+            LocalId dest = new_temp(task_t);
+            MirStmt spawn;
+            spawn.kind = MirStmtKind::ScopeSpawn;
+            spawn.spawn_fn_idx = rc.target_id;
+            spawn.spawn_scope_local = future_scope_;
+            spawn.spawn_dest = dest;
+            spawn.spawn_args = std::move(sargs);
+            spawn.spawn_ret_type = csig.ret_type;
+            spawn.spawn_lazy = true;
+            emit_stmt(std::move(spawn));
+            return read_place({dest, {}}, task_t);
+        }
 
         if (rc.kind == CallKind::BuiltinPrint || rc.kind == CallKind::BuiltinPrintln) {
             MirStmt st;
@@ -2760,8 +2742,7 @@ private:
 
 MirProgram lower_to_mir(const SourceFile& src,
                         const AstArena& ast,
-                        const SemanticInfo& sem,
-                        bool direct_awaits) {
+                        const SemanticInfo& sem) {
     MirProgram prog;
     prog.uses_concurrency = sem.uses_concurrency;
     // Protocol runtimes are emitted only when reachable code actually uses them;
@@ -2843,7 +2824,7 @@ MirProgram lower_to_mir(const SourceFile& src,
 
     for (uint32_t fi = 0; fi < static_cast<uint32_t>(sem.functions.size()); ++fi) {
         if (!reachable.count(fi)) continue;
-        FnLowerer fl(src, ast, sem, fi, direct_awaits);
+        FnLowerer fl(src, ast, sem, fi);
         prog.functions.push_back(fl.run());
     }
 

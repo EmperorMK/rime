@@ -2467,8 +2467,8 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    ret\n";
 
     // ---- Concurrency runtime ----
-    // task struct (48 bytes): 0 tid, 8 joined, 16 retbuf, 24 argblock,
-    // 32 fn_addr, 40 ret_kind
+    // task struct (56 bytes): 0 tid, 8 joined, 16 retbuf, 24 argblock,
+    // 32 fn_addr, 40 ret_kind, 48 started
     // thread_start(task*)
     text << "    .p2align 2\n";
     text << ".Lrime_thread_start:\n";
@@ -2522,7 +2522,7 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x19, x0\n";
     text << "    mov x20, x1\n";
     text << "    mov x0, #1\n";
-    text << "    mov x1, #48\n";
+    text << "    mov x1, #56\n";
     text << "    bl calloc\n";
     text << "    mov x21, x0\n";
     text << "    cbz x20, .Lrime_scope_register_no_ret\n";
@@ -2569,6 +2569,20 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    mov x29, sp\n";
     text << "    stp x19, x20, [sp, #-16]!\n";
     text << "    mov x19, x0\n";
+    text << "    ldr x1, [x19, #48]\n";
+    text << "    cbnz x1, .Lrime_task_join_started\n";
+    text << "    mov x0, x19\n";
+    text << "    mov x1, #0\n";
+    text << "    adrp x2, .Lrime_thread_start\n";
+    text << "    add x2, x2, :lo12:.Lrime_thread_start\n";
+    text << "    mov x3, x19\n";
+    text << "    bl pthread_create\n";
+    text << "    cbz w0, .Lrime_task_join_created\n";
+    text << "    bl abort\n";
+    text << ".Lrime_task_join_created:\n";
+    text << "    mov x1, #1\n";
+    text << "    str x1, [x19, #48]\n";
+    text << ".Lrime_task_join_started:\n";
     text << "    ldr x1, [x19, #8]\n";
     text << "    cbnz x1, .Lrime_task_join_done\n";
     text << "    ldr x0, [x19]\n";
@@ -2603,11 +2617,14 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    ldr x0, [x19]\n";
     text << "    ldr x0, [x0, x20, lsl #3]\n";
     text << "    mov x22, x0\n";
+    text << "    ldr x1, [x22, #48]\n";
+    text << "    cbz x1, .Lrime_scope_free_arg\n";
     text << "    bl .Lrime_task_join\n";
-    text << "    ldr x0, [x22, #16]\n";
-    text << "    cbz x0, .Lrime_scope_free_arg\n";
-    text << "    bl free\n";
     text << ".Lrime_scope_free_arg:\n";
+    text << "    ldr x0, [x22, #16]\n";
+    text << "    cbz x0, .Lrime_scope_free_argblock\n";
+    text << "    bl free\n";
+    text << ".Lrime_scope_free_argblock:\n";
     text << "    ldr x0, [x22, #24]\n";
     text << "    cbz x0, .Lrime_scope_free_task\n";
     text << "    bl free\n";

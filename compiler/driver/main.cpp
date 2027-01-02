@@ -1000,7 +1000,7 @@ int main(int argc, char** argv) {
     }
 
     // Phase 5: AST -> MIR -> Verify -> Optimize
-    rime::MirProgram mir = rime::lower_to_mir(src, ast, sem, scheduler_mode == "pthread");
+    rime::MirProgram mir = rime::lower_to_mir(src, ast, sem);
     mir.debug_info = debug_info;
     if (reproducible) {
         mir.source_path = fs::path(mir.source_path).filename().string();

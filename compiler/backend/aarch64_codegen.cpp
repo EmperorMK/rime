@@ -1377,14 +1377,19 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
             text_ << "    str x12, [x11, #40]\n";
             load_scratch(0, "x0");
             text_ << "    mov x3, x0\n";
-            text_ << "    mov x1, #0\n";
-            text_ << "    adrp x2, .Lrime_thread_start\n";
-            text_ << "    add x2, x2, :lo12:.Lrime_thread_start\n";
-            text_ << "    bl pthread_create\n";
-            const std::string ok_lbl = new_label("spawn_ok");
-            text_ << "    cbz w0, " << ok_lbl << "\n";
-            text_ << "    bl abort\n";
-            text_ << ok_lbl << ":\n";
+            if (!st.spawn_lazy) {
+                text_ << "    mov x1, #0\n";
+                text_ << "    adrp x2, .Lrime_thread_start\n";
+                text_ << "    add x2, x2, :lo12:.Lrime_thread_start\n";
+                text_ << "    bl pthread_create\n";
+                const std::string ok_lbl = new_label("spawn_ok");
+                text_ << "    cbz w0, " << ok_lbl << "\n";
+                text_ << "    bl abort\n";
+                text_ << ok_lbl << ":\n";
+                load_scratch(0, "x11");
+                text_ << "    mov x12, #1\n";
+                text_ << "    str x12, [x11, #48]\n";
+            }
             if (st.spawn_dest != kInvalidMirId) {
                 load_scratch(0, "x0");
                 emit_addr_dist("x11", slot_[st.spawn_dest]);

@@ -725,7 +725,8 @@ std::string dump_mir(const MirProgram& prog, const SemanticInfo& sem) {
                         os << ")";
                         break;
                     case MirStmtKind::ScopeSpawn:
-                        os << "_" << st.spawn_dest << " = scope_spawn(_" << st.spawn_scope_local << ", ";
+                        os << "_" << st.spawn_dest << " = " << (st.spawn_lazy ? "scope_defer(" : "scope_spawn(")
+                           << "_" << st.spawn_scope_local << ", ";
                         if (st.spawn_fn_idx < sem.functions.size()) os << sem.functions[st.spawn_fn_idx].name;
                         else os << "fn#" << st.spawn_fn_idx;
                         os << "(";

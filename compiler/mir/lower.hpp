@@ -10,7 +10,6 @@ namespace rime {
 // Lowers reachable concrete AST functions + OwnershipAnalyzer drop plans into flat-indexed MIR.
 MirProgram lower_to_mir(const SourceFile& src,
                         const AstArena& ast,
-                        const SemanticInfo& sem,
-                        bool direct_awaits = false);
+                        const SemanticInfo& sem);
 
 } // namespace rime

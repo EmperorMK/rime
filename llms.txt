@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 63 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (415 tests with clang, 380 without clang) plus committed native coverage sweeps gate every change in CI.
+Rime is early but measured: all 64 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (421 tests with clang, 385 without clang) plus committed native coverage sweeps gate every change in CI.
 
 ## Install
 
@@ -29,7 +29,7 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
 ## Guarantees
 
 - Native and C99 backends agree on stdout and exit code for every integration program.
-- The native x86-64 backend covers all 63 integration programs on Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2); the native AArch64 backend covers all 63 on Linux arm64 and macOS arm64 (tested in CI on ubuntu-24.04-arm, macos-latest arm64, and macos-15-intel, plus cross-build/QEMU for AArch64 and Mach-O/COFF assembly checks for all targets, including Windows AArch64).
+- The native x86-64 backend covers all 64 integration programs on Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2); the native AArch64 backend covers all 64 on Linux arm64 and macOS arm64 (tested in CI on ubuntu-24.04-arm, macos-latest arm64, and macos-15-intel, plus cross-build/QEMU for AArch64 and Mach-O/COFF assembly checks for all targets, including Windows AArch64).
 - The native coverage sweeps (tests/native_sweep.sh, tests/aarch64_native.sh, tests/macos_native.sh) must report zero declines and zero parity mismatches.
 - Zero runtime dependencies in the compiler; no garbage collector in generated programs.
 

@@ -322,6 +322,20 @@ TypeId Resolver::get_or_create_task(NodeId scope_node, TypeId elem) {
     return id;
 }
 
+TypeId Resolver::get_or_create_future(TypeId elem) {
+    if (elem == 0 || elem >= sem_.types.size()) return 0;
+    std::string key = "future:" + std::to_string(elem);
+    auto it = sem_.task_cache.find(key);
+    if (it != sem_.task_cache.end()) return it->second;
+
+    TypeId id = static_cast<TypeId>(sem_.types.size());
+    std::string disp = "Task<" + sem_.type_name(elem) + ">";
+    std::string cname = "rime_task*";
+    sem_.types.push_back({TypeKind::Task, disp, cname, kInvalidId, elem, kInvalidId, kInvalidId, {}});
+    sem_.task_cache[key] = id;
+    return id;
+}
+
 TypeId Resolver::get_or_create_channel(TypeId elem) {
     if (elem == 0 || elem >= sem_.types.size()) return 0;
     std::string key = std::to_string(elem);
@@ -1346,12 +1360,19 @@ void Resolver::check_stmt(NodeId id) {
             TypeId val_t = (n.a != kInvalidId) ? check_expr(n.a, current_ret_type_) : sem_.unit_type();
             if (val_t != 0 && sem_.types[val_t].kind == TypeKind::Task) {
                 NodeId snode = sem_.types[val_t].decl_id;
-                std::string sname = sem_.scope_names.count(snode) ? sem_.scope_names[snode] : "s";
-                diags_.error("E0502",
-                             "task handle '" + sem_.type_name(val_t) + "' cannot escape owning scope '" +
-                                 sname + "' via return",
-                             n.a != kInvalidId ? ast_.nodes[n.a].span : n.span,
-                             "call '.join()' on the task before exiting the scope");
+                if (snode == kInvalidId) {
+                    diags_.error("E0502",
+                                 "task handle '" + sem_.type_name(val_t) + "' cannot escape via return",
+                                 n.a != kInvalidId ? ast_.nodes[n.a].span : n.span,
+                                 "await or join the task before returning");
+                } else {
+                    std::string sname = sem_.scope_names.count(snode) ? sem_.scope_names[snode] : "s";
+                    diags_.error("E0502",
+                                 "task handle '" + sem_.type_name(val_t) + "' cannot escape owning scope '" +
+                                     sname + "' via return",
+                                 n.a != kInvalidId ? ast_.nodes[n.a].span : n.span,
+                                 "call '.join()' on the task before exiting the scope");
+                }
             } else if (val_t != 0 && current_ret_type_ != 0 && val_t != current_ret_type_) {
                 diags_.error("E0221",
                              "return type mismatch: expected '" + sem_.type_name(current_ret_type_) +
@@ -3093,9 +3114,29 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             }
             break;
         }
-        case NodeKind::Call:
+        case NodeKind::Call: {
             result = check_call(id, expected);
+            if (result != 0 && id != awaited_call_) {
+                auto cit = cur_meta().calls.find(id);
+                if (cit != cur_meta().calls.end() && cit->second.kind == CallKind::NormalFn &&
+                    cit->second.target_id < sem_.functions.size() &&
+                    sem_.functions[cit->second.target_id].is_async) {
+                    if (current_fn_idx_ == kInvalidId || !sem_.functions[current_fn_idx_].is_async) {
+                        diags_.error("E0509",
+                                     "'async' call is only allowed inside an 'async fn'",
+                                     ast_.nodes[id].span,
+                                     "add 'async' to the enclosing function declaration");
+                    }
+                    sem_.uses_concurrency = true;
+                    TypeId fut_t = get_or_create_future(sem_.functions[cit->second.target_id].ret_type);
+                    if (fut_t != 0) {
+                        cur_meta().node_types[id] = fut_t;
+                        result = fut_t;
+                    }
+                }
+            }
             break;
+        }
         case NodeKind::ArrayLit: {
             TypeId expected_elem = 0;
             if (expected != 0 && expected < sem_.types.size() && sem_.is_array(expected)) {
@@ -3422,24 +3463,6 @@ TypeId Resolver::check_expr(NodeId id, TypeId expected) {
             break;
         default:
             break;
-    }
-
-    if (n.kind == NodeKind::Call && id != awaited_call_) {
-        auto cit = cur_meta().calls.find(id);
-        if (cit != cur_meta().calls.end() && cit->second.kind == CallKind::NormalFn &&
-            cit->second.target_id < sem_.functions.size() &&
-            sem_.functions[cit->second.target_id].is_async) {
-            if (std::find(async_unawaited_reported_.begin(), async_unawaited_reported_.end(), id) ==
-                async_unawaited_reported_.end()) {
-                async_unawaited_reported_.push_back(id);
-                diags_.error("E0511",
-                             "call to async function '" +
-                                 sem_.functions[cit->second.target_id].name +
-                                 "' must be awaited",
-                             n.span,
-                             "write 'await <expr>'");
-            }
-        }
     }
 
     cur_meta().node_types[id] = result;

@@ -851,14 +851,21 @@ private:
                     }
                     // Task escape check: returning a Task<s, T> handle out of its scope
                     if (rt != 0 && sem_.types[rt].kind == TypeKind::Task) {
-                        std::string sname = sem_.scope_names.count(sem_.types[rt].decl_id)
-                                                ? sem_.scope_names[sem_.types[rt].decl_id]
-                                                : "s";
-                        diags_.error("E0502",
-                                     "task handle '" + sem_.type_name(rt) + "' cannot escape owning scope '" +
-                                         sname + "' via return",
-                                     ast_.nodes[n.a].span,
-                                     "call '.join()' on the task before exiting the scope");
+                        if (sem_.types[rt].decl_id == kInvalidId) {
+                            diags_.error("E0502",
+                                         "task handle '" + sem_.type_name(rt) + "' cannot escape via return",
+                                         ast_.nodes[n.a].span,
+                                         "await or join the task before returning");
+                        } else {
+                            std::string sname = sem_.scope_names.count(sem_.types[rt].decl_id)
+                                                    ? sem_.scope_names[sem_.types[rt].decl_id]
+                                                    : "s";
+                            diags_.error("E0502",
+                                         "task handle '" + sem_.type_name(rt) + "' cannot escape owning scope '" +
+                                             sname + "' via return",
+                                         ast_.nodes[n.a].span,
+                                         "call '.join()' on the task before exiting the scope");
+                        }
                     }
                     // If returning a local droppable variable directly, transfer ownership instead of dropping it
                     PlacePath rp = extract_place(n.a);

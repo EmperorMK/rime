@@ -10,12 +10,13 @@
 > (`--workers=N`, default 2, range 1..256) using stackful contexts (`ucontext`
 > on POSIX, fibers on Windows) and channel/join wait queues. Native x86-64 and
 > AArch64 backends remain on pthread and reject custom scheduler modes. `async fn`
-> and prefix `await` are implemented as an eager MVP: under the default pthread
-> scheduler `await f(args)` executes `f` inline on the caller's stack, while
-> under `--scheduler=coop` and `workers` it runs `f` as a scoped task and joins
-> it; `await task` joins an existing `Task` in all modes. Lazy futures,
-> suspension points, stackless state machines, and the M:N work-stealing
-> scheduler remain future work. In scheduler mode, blocking C99
+> and prefix `await` run directly on the current task: `await f(args)` executes
+> `f` inline on the caller's stack under the pthread scheduler or on the current
+> scheduler task under `--scheduler=coop` and `workers`, and `await task` joins
+> an existing `Task`. A non-awaited call to an `async fn` returns a lazy
+> `Task<T>` future that does not execute until awaited or joined. Stackless
+> state-machine lowering, suspension points beyond blocking runtime operations,
+> and the M:N work-stealing scheduler remain future work. In scheduler mode, blocking C99
 > file/stdin/socket/TLS operations are isolated through a worker pool; native
 > receive buffers use per-thread storage from the companion C runtime
 > (`rime --emit-native-runtime`). See `KNOWN_LIMITATIONS.md`.

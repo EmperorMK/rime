@@ -1,0 +1,16 @@
+// Lazy async futures: calls do not run until awaited or joined.
+async fn produce(n: i32) -> i32 {
+    println(n)
+    return n * 10
+}
+
+pub async fn main() -> i32 {
+    let a = produce(1)
+    let b = produce(2)
+    println("made")
+    println(await b)
+    println(a.join())
+    let _unused = produce(3)
+    println("done")
+    return 0
+}

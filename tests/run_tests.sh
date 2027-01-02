@@ -107,6 +107,7 @@ run_integration "handle_alias_ok"      tests/integration/handle_alias_ok.rime   
 run_integration "scope_spawn"        tests/integration/scope_spawn.rime        $'45150\n33\n77\nfalse\ntrue'  "$RIME"
 run_integration "channel_atomic"     tests/integration/channel_atomic.rime     $'210\n4000'                    "$RIME"
 run_integration "async_await"        tests/integration/async_await.rime        $'42\n20\nasync unit\n42\n7\n33'  "$RIME"
+run_integration "lazy_async"         tests/integration/lazy_async.rime         $'made\n2\n20\n1\n10\ndone' "$RIME"
 run_integration "native_io_threads"  tests/integration/native_io_threads.rime  $'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue' "$RIME"
 run_integration "modules_stdlib"     tests/integration/modules_stdlib.rime     $'10\n3\n9\n8\ntrue\nfalse\n10\n15\n1024' "$RIME"
 run_integration "pkg_visibility"      tests/integration/pkg_vis_use.rime        $'10' "$RIME"
@@ -430,7 +431,7 @@ run_negative "spawn_inner_region_ref"  tests/adversarial_concurrency/spawn_inner
 run_negative "pure_async_violation"    tests/adversarial_concurrency/pure_async_violation.rime    "E0433" "$RIME_SAN"
 run_negative "await_outside_async"     tests/negative/await_outside_async.rime                     "E0509" "$RIME_SAN"
 run_negative "await_non_async"         tests/negative/await_non_async.rime                         "E0510" "$RIME_SAN"
-run_negative "unawaited_async"         tests/negative/unawaited_async.rime                         "E0511" "$RIME_SAN"
+run_negative "unawaited_async"         tests/negative/unawaited_async.rime                         "E0502" "$RIME_SAN"
 run_negative "async_in_pure"           tests/negative/async_in_pure.rime                           "E0433" "$RIME_SAN"
 run_negative "spawn_bad_expr"          tests/adversarial_concurrency/spawn_bad_expr.rime          "E0505" "$RIME_SAN"
 
@@ -1787,7 +1788,7 @@ if "$RIME" --emit-asm "$TMP_P7/inout.rime" > "$TMP_P7/inout.s" 2>/dev/null \
 else
     fail "native inout parameters match C backend"
 fi
-for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn async_await file_io string_dynamic vec_core; do
+for t in structs_enums generics_traits option_result_try modules_stdlib ownership_disjoint regions_drop channel_atomic scope_spawn async_await lazy_async file_io string_dynamic vec_core; do
     if "$RIME" --emit-asm "tests/integration/$t.rime" > "$TMP_P7/$t.s" 2>/dev/null \
        && "${CC:-cc}" "$TMP_P7/$t.s" "$NATIVE_RT" -pthread -o "$TMP_P7/${t}_native" 2>/dev/null \
        && [ "$("$TMP_P7/${t}_native")" = "$("$RIME" run "tests/integration/$t.rime")" ]; then
@@ -2118,7 +2119,7 @@ else
     fail "strict C (gcc -pedantic -Werror) stdin runtime"
 fi
 
-for t in hello arith_control channel_atomic scope_spawn async_await native_io_threads modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
+for t in hello arith_control channel_atomic scope_spawn async_await lazy_async native_io_threads modules_stdlib cli_args file_io string_dynamic match_cleanup str_slice str_find str_methods str_prefix str_trim_parse http_parse http_server http_keepalive http_pipeline json_parse json_array json_unescape json_build std_io stdlib_os stdlib_breadth vec_dynamic vec_stdlib vec_core map_basic map_stdlib container_drop slice_lifetime mod_ns_main; do
     "$RIME" --emit-c "tests/integration/$t.rime" > "$TMP_P7/${t}_strict.c" 2>/dev/null
     if "${CC:-cc}" -std=c99 -Wall -Wextra -pedantic -Werror "$TMP_P7/${t}_strict.c" \
            -o "$TMP_P7/${t}_strict_cc" -pthread -lm 2>/dev/null \
@@ -2167,6 +2168,7 @@ SCOPE_SPAWN_EXPECTED=$'45150\n33\n77\nfalse\ntrue'
 CHANNEL_ATOMIC_EXPECTED=$'210\n4000'
 STRESS_EXPECTED=$'2001000\n20000'
 ASYNC_AWAIT_EXPECTED=$'42\n20\nasync unit\n42\n7\n33'
+LAZY_ASYNC_EXPECTED=$'made\n2\n20\n1\n10\ndone'
 BLOCKING_EXPECTED=$'1\n7'
 SCHED_ASYNC_EXPECTED=$'42'
 
@@ -2178,6 +2180,8 @@ run_scheduler "scope_spawn --scheduler=workers --workers=2" tests/integration/sc
 run_scheduler "channel_atomic --scheduler=workers --workers=2" tests/integration/channel_atomic.rime "$CHANNEL_ATOMIC_EXPECTED" --scheduler=workers --workers=2
 run_scheduler "async_await --scheduler=coop" tests/integration/async_await.rime "$ASYNC_AWAIT_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "async_await --scheduler=workers --workers=1" tests/integration/async_await.rime "$ASYNC_AWAIT_EXPECTED" --scheduler=workers --workers=1
+run_scheduler "lazy_async --scheduler=coop" tests/integration/lazy_async.rime "$LAZY_ASYNC_EXPECTED" --scheduler=coop --scheduler-seed=1
+run_scheduler "lazy_async --scheduler=workers --workers=1" tests/integration/lazy_async.rime "$LAZY_ASYNC_EXPECTED" --scheduler=workers --workers=1
 run_scheduler "scheduler async await --scheduler=coop" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "scheduler async await --scheduler=workers --workers=1" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=workers --workers=1
 run_scheduler "scheduler blocking accept --scheduler=coop" tests/scheduler_blocking.rime "$BLOCKING_EXPECTED" --scheduler=coop --scheduler-seed=1

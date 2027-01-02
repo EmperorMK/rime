@@ -2082,7 +2082,7 @@ void emit_concurrency_runtime(std::ostringstream& text) {
     text << "    movq %rdi, %rbx\n";
     text << "    movq %rsi, %r12\n";
     text << "    movl $1, %edi\n";
-    text << "    movl $24, %esi\n";
+    text << "    movl $40, %esi\n";
     text << "    call calloc@PLT\n";
     text << "    testq %rax, %rax\n";
     text << "    jne .Lsr_t_ok\n";
@@ -2145,7 +2145,20 @@ void emit_concurrency_runtime(std::ostringstream& text) {
     text << "    testq %rbx, %rbx\n";
     text << "    je .Ltj_null\n";
     text << "    cmpl $0, 8(%rbx)\n";
-    text << "    je .Ltj_ret\n";
+    text << "    jne .Ltj_started\n";
+    text << "    cmpq $0, 24(%rbx)\n";
+    text << "    je .Ltj_started\n";
+    text << "    movq %rbx, %rdi\n";
+    text << "    xorl %esi, %esi\n";
+    text << "    movq 24(%rbx), %rdx\n";
+    text << "    movq 32(%rbx), %rcx\n";
+    text << "    call pthread_create@PLT\n";
+    text << "    testl %eax, %eax\n";
+    text << "    je .Ltj_created\n";
+    text << "    call abort@PLT\n";
+    text << ".Ltj_created:\n";
+    text << "    movl $1, 8(%rbx)\n";
+    text << ".Ltj_started:\n";
     text << "    cmpl $0, 12(%rbx)\n";
     text << "    jne .Ltj_ret\n";
     text << "    movq 0(%rbx), %rdi\n";
@@ -2179,8 +2192,19 @@ void emit_concurrency_runtime(std::ostringstream& text) {
     text << "    jae .Lsf_done\n";
     text << "    movq 0(%rbx), %rax\n";
     text << "    movq 0(%rax,%r12,8), %r13\n";
+    text << "    cmpl $0, 8(%r13)\n";
+    text << "    jne .Lsf_do_join\n";
+    text << "    cmpq $0, 24(%r13)\n";
+    text << "    je .Lsf_do_join\n";
+    text << "    movq 32(%r13), %rdi\n";
+    text << "    testq %rdi, %rdi\n";
+    text << "    je .Lsf_after_join\n";
+    text << "    call free@PLT\n";
+    text << "    jmp .Lsf_after_join\n";
+    text << ".Lsf_do_join:\n";
     text << "    movq %r13, %rdi\n";
     text << "    call .Lrime_task_join\n";
+    text << ".Lsf_after_join:\n";
     text << "    movq 16(%r13), %rdi\n";
     text << "    call free@PLT\n";
     text << "    movq %r13, %rdi\n";
@@ -4594,17 +4618,25 @@ private:
                     text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
                     arg_off += bytes;
                 }
-                text_ << "    movq " << mem(scratch_) << ", %rdi\n";
-                text_ << "    xorl %esi, %esi\n";
-                text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rdx\n";
-                text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
-                text_ << "    call pthread_create@PLT\n";
-                text_ << "    testl %eax, %eax\n";
-                text_ << "    je " << l_ok << "\n";
-                text_ << "    call abort@PLT\n";
-                text_ << l_ok << ":\n";
-                text_ << "    movq " << mem(scratch_) << ", %rax\n";
-                text_ << "    movl $1, 8(%rax)\n";
+                if (st.spawn_lazy) {
+                    text_ << "    movq " << mem(scratch_) << ", %rax\n";
+                    text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rcx\n";
+                    text_ << "    movq %rcx, 24(%rax)\n";
+                    text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                    text_ << "    movq %rcx, 32(%rax)\n";
+                } else {
+                    text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                    text_ << "    xorl %esi, %esi\n";
+                    text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rdx\n";
+                    text_ << "    movq " << mem(scratch_ + 8) << ", %rcx\n";
+                    text_ << "    call pthread_create@PLT\n";
+                    text_ << "    testl %eax, %eax\n";
+                    text_ << "    je " << l_ok << "\n";
+                    text_ << "    call abort@PLT\n";
+                    text_ << l_ok << ":\n";
+                    text_ << "    movq " << mem(scratch_) << ", %rax\n";
+                    text_ << "    movl $1, 8(%rax)\n";
+                }
                 if (st.spawn_dest != kInvalidMirId)
                     text_ << "    movq %rax, " << mem(slot_[st.spawn_dest]) << "\n";
                 return true;

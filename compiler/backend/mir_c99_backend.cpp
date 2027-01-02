@@ -1530,6 +1530,7 @@ struct rime_task {
     int wake_pending;
     int started;
     int joined;
+    int lazy_pending;
     void* ctx; /* reserved for replacing ucontext with a stackless context */
 #if defined(_WIN32)
     LPVOID fiber;
@@ -1920,6 +1921,7 @@ static inline RIME_UNUSED void rime_scope_spawn(rime_scope* s, rime_task* t, voi
     (void)s;
     t->fn = fn;
     t->arg = arg;
+    t->lazy_pending = 0;
     rime_task_prepare(t);
     pthread_mutex_lock(&g_rime_sched.mu);
     t->started = 1;
@@ -1928,10 +1930,24 @@ static inline RIME_UNUSED void rime_scope_spawn(rime_scope* s, rime_task* t, voi
     pthread_mutex_unlock(&g_rime_sched.mu);
 }
 
+static inline RIME_UNUSED void rime_scope_defer(rime_task* t, void* (*fn)(void*), void* arg) {
+    t->fn = fn;
+    t->arg = arg;
+    t->lazy_pending = 1;
+}
+
 static inline RIME_UNUSED void* rime_task_join(rime_task* t) {
     if (!t) return NULL;
     for (;;) {
         pthread_mutex_lock(&g_rime_sched.mu);
+        if (t->lazy_pending && !t->started) {
+            t->lazy_pending = 0;
+            void* (*fn)(void*) = t->fn;
+            void* arg = t->arg;
+            pthread_mutex_unlock(&g_rime_sched.mu);
+            rime_scope_spawn(t->scope, t, fn, arg);
+            continue;
+        }
         if (t->state == RIME_TASK_DONE && !t->running) {
             t->joined = 1;
             void* ret = t->ret_ptr;
@@ -1961,7 +1977,13 @@ static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {
     for (size_t i = 0; i < s->len; i++) {
         rime_task* t = s->tasks[i];
         if (!t) continue;
-        rime_task_join(t);
+        if (t->lazy_pending && !t->started) {
+            free(t->arg);
+            t->arg = NULL;
+            t->lazy_pending = 0;
+        } else {
+            rime_task_join(t);
+        }
         free(t->ret_ptr);
 #if defined(_WIN32)
         if (t->fiber) DeleteFiber(t->fiber);
@@ -2127,6 +2149,9 @@ static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
              << "    pthread_t thread;\n"
              << "    int started;\n"
              << "    int joined;\n"
+             << "    int lazy_pending;\n"
+             << "    void* (*fn)(void*);\n"
+             << "    void* arg;\n"
              << "    void* ret_ptr;\n"
              << "} rime_task;\n"
              << "typedef struct {\n"
@@ -2161,16 +2186,32 @@ static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
              << "    return t;\n"
              << "}\n"
              << "static inline RIME_UNUSED void* rime_task_join(rime_task* t) {\n"
+             << "    if (t && t->lazy_pending && !t->started) {\n"
+             << "        t->lazy_pending = 0;\n"
+             << "        if (pthread_create(&t->thread, NULL, t->fn, t->arg) != 0) abort();\n"
+             << "        t->started = 1;\n"
+             << "    }\n"
              << "    if (t && t->started && !t->joined) {\n"
              << "        pthread_join(t->thread, NULL);\n"
              << "        t->joined = 1;\n"
              << "    }\n"
              << "    return t ? t->ret_ptr : NULL;\n"
              << "}\n"
+             << "static inline RIME_UNUSED void rime_scope_defer(rime_task* t, void* (*fn)(void*), void* arg) {\n"
+             << "    t->fn = fn;\n"
+             << "    t->arg = arg;\n"
+             << "    t->lazy_pending = 1;\n"
+             << "}\n"
              << "static inline RIME_UNUSED void rime_scope_free(rime_scope* s) {\n"
              << "    for (size_t i = 0; i < s->len; ++i) {\n"
              << "        rime_task* t = s->tasks[i];\n"
-             << "        rime_task_join(t);\n"
+             << "        if (t->lazy_pending && !t->started) {\n"
+             << "            free(t->arg);\n"
+             << "            t->arg = NULL;\n"
+             << "            t->lazy_pending = 0;\n"
+             << "        } else {\n"
+             << "            rime_task_join(t);\n"
+             << "        }\n"
              << "        free(t->ret_ptr);\n"
              << "        free(t);\n"
              << "    }\n"
@@ -2651,6 +2692,9 @@ static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
             } else if (l.type_id != sem_.unit_type() && l.type_id != 0) {
                 if (sem_.types[l.type_id].kind == TypeKind::Task && !read_locals.count(l.id)) continue;
                 out_ << "    " << c_decl(l.type_id, local_name(l.id)) << " = {0};\n";
+                if (sem_.types[l.type_id].kind == TypeKind::Task) {
+                    out_ << "    (void)" << local_name(l.id) << ";\n";
+                }
             }
         }
         // Write-only locals (their value is never read) get an explicit use so
@@ -3237,7 +3281,9 @@ static inline RIME_UNUSED void rime_atomic_i64_free(rime_atomic_i64* a) {
                 for (size_t i = 0; i < st.spawn_args.size(); ++i) {
                     out_ << "      _sa->a" << i << " = " << fmt_op(st.spawn_args[i]) << ";\n";
                 }
-                if (scheduler_mode_ == SchedulerMode::Pthread) {
+                if (st.spawn_lazy) {
+                    out_ << "      rime_scope_defer(_t, _rm_spawn_fn_" << sid << ", _sa);\n";
+                } else if (scheduler_mode_ == SchedulerMode::Pthread) {
                     out_ << "      if (pthread_create(&_t->thread, NULL, _rm_spawn_fn_" << sid << ", _sa) != 0) abort();\n"
                          << "      _t->started = 1;\n";
                 } else {

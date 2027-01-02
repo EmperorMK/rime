@@ -169,11 +169,14 @@ Nothing here is claimed as implemented elsewhere.
   Windows) plus channel/join wait queues. Scheduler modes cannot be combined
   with `--native`, `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`, and
   the native x86-64/AArch64 backends stay on the pthread runtime. `async fn`
-  and prefix `await` are implemented as an eager MVP: under the default pthread
-  scheduler `await f(args)` executes `f` inline on the caller's stack, while
-  under `--scheduler=coop` and `workers` it runs `f` as a scoped task and joins
-  it; `await task` joins an existing `Task` in all modes. Lazy futures,
-  suspension points, and stackless state machines are not implemented. In
+  and prefix `await` are implemented without a separate task per await:
+  `await f(args)` executes `f` on the current task (inline on the caller's stack
+  under pthread, or on the current scheduler task under `--scheduler=coop` and
+  `workers`), and `await task` joins an existing `Task`. A non-awaited call to
+  an `async fn` returns a lazy `Task<T>` future; the function does not run until
+  the future is awaited or joined, and an unused future is discarded without
+  running. Stackless state-machine lowering, suspension points beyond blocking
+  runtime operations, and the M:N work-stealing scheduler are not implemented. In
   scheduler mode, C99 file/stdin reads/writes and TCP, UDP, and TLS
   connect/listen/accept/send/receive operations are dispatched through a
   four-worker blocking pool, and the C99 receive helpers use per-thread and
@@ -282,7 +285,7 @@ aggregates:
   Linux, macOS, and Windows integration suites.
 - Unsupported constructs fail with a codegen diagnostic instead of miscompiling
   (under `--native` build/run the driver falls back to C99 with a note; explicit
-  `--emit-asm` reports the error). All 63 runnable integration programs compile natively
+  `--emit-asm` reports the error). All 64 runnable integration programs compile natively
   with zero declines; known remaining declines are constructs the C99 backend
   also rejects (for example `unit` and unit-only struct fields).
   Printing an aggregate (`Option`, `Result`, struct) with `println` fails with
@@ -323,7 +326,7 @@ aggregates:
   str aggregate fields, projected returns, region constant allocation/write,
   enum/cstr/function-pointer/handle printing, unit `Result` ABI and identity
   casts, plus driver-level checks for `rime run --native` and `rime build
-  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 63 runnable
+  --native`). On Linux x86-64, macOS x86-64, and Windows x86-64 (MSYS2), all 64 runnable
   `tests/integration/*.rime` programs compile natively with zero declines and
   match the C backend through both `--emit-asm` and `rime run --native`.
 
@@ -337,7 +340,7 @@ backend on Linux aarch64 and macOS arm64 hosts, is available on Linux via
 `--native --arch aarch64` (use `--cc aarch64-linux-gnu-gcc` to cross-build),
 and via `--emit-asm --arch aarch64 --os linux|macos`.
 
-- Full integration parity: all 63 runnable `tests/integration/*.rime` programs
+- Full integration parity: all 64 runnable `tests/integration/*.rime` programs
   compile natively with zero declines and match C99 stdout and exit codes.
   Coverage includes scalars, `str`, floats, structs, enums, `Option`/`Result`,
   projections, `inout`, regions with allocation/free, `Drop` and container

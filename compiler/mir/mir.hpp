@@ -284,6 +284,7 @@ struct MirStmt {
     LocalId spawn_dest = kInvalidMirId;
     std::vector<MirOperand> spawn_args;
     TypeId spawn_ret_type = 0;
+    bool spawn_lazy = false;
 
     // Source location (byte-offset span into the .rime source); empty for synthetic stmts.
     Span span;

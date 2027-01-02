@@ -439,7 +439,6 @@ private:
     std::vector<uint32_t> pending_fn_checks_;
     uint32_t current_fn_idx_ = kInvalidId;
     NodeId awaited_call_ = kInvalidId;
-    std::vector<NodeId> async_unawaited_reported_;
     mutable bool fn_lookup_ambiguous_ = false;
     // Module scope for const initializer pre-evaluation (check_const);
     // kInvalidId means use the calling function's module as usual.
@@ -454,6 +453,7 @@ private:
     TypeId get_or_create_result(TypeId ok_t, TypeId err_t);
     TypeId get_or_create_region_ref(NodeId region_node, TypeId elem);
     TypeId get_or_create_task(NodeId scope_node, TypeId elem);
+    TypeId get_or_create_future(TypeId elem);
     TypeId get_or_create_channel(TypeId elem);
     TypeId get_or_create_vec(TypeId elem);
     TypeId get_or_create_slice(TypeId elem);
