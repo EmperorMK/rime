@@ -167,8 +167,9 @@ Nothing here is claimed as implemented elsewhere.
   (`--workers=N`, default 2, range 1..256). Both use stackful contexts
   (`ucontext` on POSIX, Windows fibers via `CreateFiber`/`SwitchToFiber` on
   Windows) plus channel/join wait queues. Scheduler modes cannot be combined
-  with `--native`, `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`, and
-  the native x86-64/AArch64 backends stay on the pthread runtime. `async fn`
+  with `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`. The native
+  x86-64/AArch64 backends stay on the pthread runtime; passing `--native` with
+  a custom scheduler prints a note and uses the portable C99 scheduler runtime. `async fn`
   and prefix `await` are implemented without a separate task per await:
   `await f(args)` executes `f` on the current task (inline on the caller's stack
   under pthread, or on the current scheduler task under `--scheduler=coop` and

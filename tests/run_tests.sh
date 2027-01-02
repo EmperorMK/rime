@@ -2182,6 +2182,14 @@ run_scheduler "async_await --scheduler=coop" tests/integration/async_await.rime 
 run_scheduler "async_await --scheduler=workers --workers=1" tests/integration/async_await.rime "$ASYNC_AWAIT_EXPECTED" --scheduler=workers --workers=1
 run_scheduler "lazy_async --scheduler=coop" tests/integration/lazy_async.rime "$LAZY_ASYNC_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "lazy_async --scheduler=workers --workers=1" tests/integration/lazy_async.rime "$LAZY_ASYNC_EXPECTED" --scheduler=workers --workers=1
+
+if SCHED_NATIVE_OUT="$(timeout 60 "$RIME" run tests/scheduler_async.rime --native --scheduler=coop --scheduler-seed=1 2>&1)" \
+   && [[ "$SCHED_NATIVE_OUT" == *"note: --scheduler=coop uses the portable C99 runtime; --native codegen is disabled"* ]] \
+   && [[ "$SCHED_NATIVE_OUT" == *"42"* ]]; then
+    pass "scheduler with --native uses the portable C99 runtime"
+else
+    fail "scheduler with --native got [$SCHED_NATIVE_OUT]"
+fi
 run_scheduler "scheduler async await --scheduler=coop" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "scheduler async await --scheduler=workers --workers=1" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=workers --workers=1
 run_scheduler "scheduler blocking accept --scheduler=coop" tests/scheduler_blocking.rime "$BLOCKING_EXPECTED" --scheduler=coop --scheduler-seed=1

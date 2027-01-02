@@ -741,11 +741,17 @@ int main(int argc, char** argv) {
         std::cerr << "error: --workers requires --scheduler=workers\n";
         return 1;
     }
-    if (custom_scheduler &&
-        (native_backend || legacy_c99 || library_static || library_shared || cmd == "--emit-asm")) {
+    if (custom_scheduler && (legacy_c99 || library_static || library_shared || cmd == "--emit-asm")) {
         std::cerr << "error: --scheduler=" << scheduler_mode
-                  << " is only supported by the C99 backend and cannot be combined with --native, --emit-asm, --legacy-c99, --lib or --shared\n";
+                  << " is only supported by the C99 backend and cannot be combined with --emit-asm, --legacy-c99, --lib or --shared\n";
         return 1;
+    }
+    if (custom_scheduler && native_backend) {
+        if (native_explicit) {
+            std::cerr << "note: --scheduler=" << scheduler_mode
+                      << " uses the portable C99 runtime; --native codegen is disabled\n";
+        }
+        native_backend = false;
     }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";

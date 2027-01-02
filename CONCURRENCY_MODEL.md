@@ -9,7 +9,8 @@
 > deterministic with `--scheduler-seed=N`) and `--scheduler=workers`
 > (`--workers=N`, default 2, range 1..256) using stackful contexts (`ucontext`
 > on POSIX, fibers on Windows) and channel/join wait queues. Native x86-64 and
-> AArch64 backends remain on pthread and reject custom scheduler modes. `async fn`
+> AArch64 backends remain on pthread; passing `--native` with a custom scheduler
+> prints a note and uses the portable C99 scheduler runtime. `async fn`
 > and prefix `await` run directly on the current task: `await f(args)` executes
 > `f` inline on the caller's stack under the pthread scheduler or on the current
 > scheduler task under `--scheduler=coop` and `workers`, and `await task` joins
