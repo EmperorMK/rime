@@ -824,15 +824,16 @@ int main(int argc, char** argv) {
         out_path = executable_path(out_path);
     }
 
-    // Debug builds on Linux and macOS use the host native backend by default;
-    // it falls back to C99 automatically for constructs it does not support
-    // yet. Other hosts use the portable C99 backend by default. An explicit
-    // --cc/CC selects the portable C99 path, --legacy-c99 forces C99, and
-    // release builds keep C99 unless --native.
+    // Debug and Release builds on supported hosts use the native backend by
+    // default; it falls back to C99 automatically for constructs it does not
+    // support yet. Other hosts use the portable C99 backend by default. An
+    // explicit --cc/CC selects the portable C99 path, --no-native selects it
+    // for a single build, --legacy-c99 forces C99, and custom schedulers or
+    // library builds use the C99 runtime.
     if ((kNativeX86_64Supported || kNativeAArch64Supported) &&
         !native_backend && !no_native && !legacy_c99 && !custom_scheduler &&
         !library_static && !library_shared && !cc_explicit &&
-        profile != rime::OptProfile::Release && (cmd == "build" || cmd == "run")) {
+        (cmd == "build" || cmd == "run")) {
         native_backend = true;
     }
     if (native_backend && native_arch.empty() &&

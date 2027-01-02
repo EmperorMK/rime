@@ -15,7 +15,7 @@ Prebuilt Linux x86-64, Linux arm64, macOS arm64, macOS x86-64, and Windows x86-6
 ## CLI
 
     rime init [dir]              scaffold a package
-    rime build|run|check [path] compile (Debug: native on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64/MSYS2, otherwise C99; Release: C99)
+    rime build|run|check [path] compile (Debug and Release: native on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64/MSYS2, otherwise C99)
     rime emit c|h|asm [file]     emit C source, C header, or assembly
     rime fmt|lint|doc|test       format, lint, document, run tests
     rime publish [dir] [--registry <url|dir>] [--token <token>]

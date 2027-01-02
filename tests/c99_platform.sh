@@ -56,9 +56,10 @@ check_run_default() {
     local name="$1"
     local file="$2"
     local expected="$3"
+    shift 3
     local got rc
     set +e
-    got="$("$RIME" run "$file" 2>&1)"
+    got="$("$RIME" run "$file" "$@" 2>&1)"
     rc=$?
     set -e
     if [ "$rc" -eq 0 ] && [ "$got" = "$expected" ]; then
@@ -136,9 +137,11 @@ HTTP_PIPELINE_EXPECTED=$'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n3\ntrue\n/one
 SCOPE_SPAWN_EXPECTED=$'45150\n33\n77\nfalse\ntrue'
 CHANNEL_ATOMIC_EXPECTED=$'210\n4000'
 
-# Default backend selection: native on Linux x86-64 and Linux aarch64, portable C99 elsewhere.
+# Default backend selection: native on supported hosts for Debug and Release, portable C99 elsewhere.
 check_run_default "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
 check_run_default "http_parse" tests/integration/http_parse.rime "$HTTP_EXPECTED"
+check_run_default "hello --release" tests/integration/hello.rime "$HELLO_EXPECTED" --release
+check_run_default "hello --release --no-native" tests/integration/hello.rime "$HELLO_EXPECTED" --release --no-native
 
 check_run "hello" tests/integration/hello.rime "$HELLO_EXPECTED"
 check_run "vec_index" tests/integration/vec_index.rime "$VEC_EXPECTED"
