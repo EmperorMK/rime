@@ -2191,11 +2191,18 @@ run_scheduler "lazy_async --scheduler=coop" tests/integration/lazy_async.rime "$
 run_scheduler "lazy_async --scheduler=workers --workers=1" tests/integration/lazy_async.rime "$LAZY_ASYNC_EXPECTED" --scheduler=workers --workers=1
 
 if SCHED_NATIVE_OUT="$(timeout 60 "$RIME" run tests/scheduler_async.rime --native --scheduler=coop --scheduler-seed=1 2>&1)" \
-   && [[ "$SCHED_NATIVE_OUT" == *"note: --scheduler=coop uses the portable C99 runtime; --native codegen is disabled"* ]] \
-   && [[ "$SCHED_NATIVE_OUT" == *"42"* ]]; then
-    pass "scheduler with --native uses the portable C99 runtime"
+   && [[ "$SCHED_NATIVE_OUT" == "42" ]] \
+   && [[ "$SCHED_NATIVE_OUT" != *"portable C99 runtime"* ]]; then
+    pass "scheduler with --native uses the shared native scheduler"
 else
     fail "scheduler with --native got [$SCHED_NATIVE_OUT]"
+fi
+if SCHED_FALLBACK_OUT="$(timeout 60 "$RIME" run tests/scheduler_blocking.rime --native --scheduler=coop --scheduler-seed=1 2>&1)" \
+   && [[ "$SCHED_FALLBACK_OUT" == *"note: --scheduler=coop with blocking I/O uses the portable C99 runtime; --native codegen is disabled"* ]] \
+   && [[ "$SCHED_FALLBACK_OUT" == *$'1\n7'* ]]; then
+    pass "scheduler with --native falls back to C99 for blocking I/O"
+else
+    fail "scheduler with --native blocking fallback got [$SCHED_FALLBACK_OUT]"
 fi
 run_scheduler "scheduler async await --scheduler=coop" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=coop --scheduler-seed=1
 run_scheduler "scheduler async await --scheduler=workers --workers=1" tests/scheduler_async.rime "$SCHED_ASYNC_EXPECTED" --scheduler=workers --workers=1
@@ -2217,7 +2224,7 @@ else
     fail "scheduler deterministic seed repeats exact output (first [$STRESS_DET_A], second [$STRESS_DET_B])"
 fi
 
-if SCHED_CONF_OUT="$(bash tests/scheduler_conformance.sh "$RIME" 2>&1)"; then
+if SCHED_CONF_OUT="$(RIME_REQUIRE_NATIVE_SCHEDULER=1 bash tests/scheduler_conformance.sh "$RIME" 2>&1)"; then
     pass "scheduler conformance suite (C99/native, pthread/coop/workers)"
 else
     fail "scheduler conformance suite: $SCHED_CONF_OUT"

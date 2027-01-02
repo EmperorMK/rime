@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compiler/backend/mir_backend.hpp"
+#include "compiler/backend/runtime_options.hpp"
 #include "compiler/backend/native_debug.hpp"
 
 #include <cstdint>
@@ -52,7 +53,8 @@ public:
               std::ostringstream& text, std::ostringstream& rodata,
               std::map<std::string, std::string>& str_labels,
               size_t& str_counter, const MirProgram& prog,
-              NativeTargetOS target_os = NativeTargetOS::Linux);
+              NativeTargetOS target_os = NativeTargetOS::Linux,
+              SchedulerMode scheduler_mode = SchedulerMode::Pthread);
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -121,6 +123,7 @@ private:
     size_t& str_counter_;
     NativeTargetOS target_os_;
     const MirProgram& prog_;
+    SchedulerMode sched_ = SchedulerMode::Pthread;
     uint32_t last_loc_line_ = 0;
     uint32_t last_loc_col_ = 0;
 

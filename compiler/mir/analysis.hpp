@@ -113,4 +113,10 @@ struct MirFnAnalysis {
 
 MirFnAnalysis analyze_mir(const MirFn& fn);
 
+// True when any live MIR instruction uses an operation that the C99 scheduler
+// isolates through its blocking worker pool (file/stdin/socket/TLS I/O). The
+// native scheduler currently uses this to fall back to C99 until native
+// blocking adapters are implemented.
+bool mir_program_uses_blocking_io(const MirProgram& prog);
+
 } // namespace rime

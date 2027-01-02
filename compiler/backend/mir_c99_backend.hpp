@@ -1,19 +1,13 @@
 #pragma once
 
 #include "compiler/backend/mir_backend.hpp"
+#include "compiler/backend/runtime_options.hpp"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace rime {
-
-// Task scheduling strategy for the generated C99 runtime.
-enum class SchedulerMode {
-    Pthread,      // Existing one OS thread per spawned task.
-    Cooperative,  // Deterministic single-threaded cooperative executor.
-    Workers,      // Bounded worker pool (M:N) cooperative executor.
-};
 
 // One function-granular translation unit for incremental compilation.
 struct MirC99Unit {

@@ -161,30 +161,33 @@ Nothing here is claimed as implemented elsewhere.
   `tests/aarch64_native.sh` runs the TLS cases under QEMU too, and otherwise
   skips just those TLS cases.
 - **Concurrency** defaults to one OS thread (`pthread`) per spawned task, not the
-  planned M:N scheduler. The C99 backend has an experimental, opt-in scheduler:
-  `--scheduler=coop` (single-threaded cooperative executor with
-  `--scheduler-seed=N` ready-queue ordering) and `--scheduler=workers`
-  (`--workers=N`, default 2, range 1..256). Both use stackful contexts
-  (`ucontext` on POSIX, Windows fibers via `CreateFiber`/`SwitchToFiber` on
-  Windows) plus channel/join wait queues. Scheduler modes cannot be combined
-  with `--emit-asm`, `--legacy-c99`, `--lib` or `--shared`. The native
-  x86-64/AArch64 backends stay on the pthread runtime; passing `--native` with
-  a custom scheduler prints a note and uses the portable C99 scheduler runtime. `async fn`
-  and prefix `await` are implemented without a separate task per await:
-  `await f(args)` executes `f` on the current task (inline on the caller's stack
-  under pthread, or on the current scheduler task under `--scheduler=coop` and
-  `workers`), and `await task` joins an existing `Task`. A non-awaited call to
-  an `async fn` returns a lazy `Task<T>` future; the function does not run until
-  the future is awaited or joined, and an unused future is discarded without
-  running. Stackless state-machine lowering, suspension points beyond blocking
-  runtime operations, and the M:N work-stealing scheduler are not implemented. In
-  scheduler mode, C99 file/stdin reads/writes and TCP, UDP, and TLS
-  connect/listen/accept/send/receive operations are dispatched through a
-  four-worker blocking pool, and the C99 receive helpers use per-thread and
-  per-task buffers instead of process-global statics. Native x86-64/AArch64
-  receive helpers now use per-thread buffers from the companion C runtime
-  (`rime --emit-native-runtime`) instead of process-global statics; concurrent
-  native blocking I/O is covered by `tests/integration/native_io_threads.rime`.
+  planned M:N scheduler. An experimental, opt-in scheduler is available on both
+  the C99 and native backends: `--scheduler=coop` (single-threaded cooperative
+  executor with `--scheduler-seed=N` ready-queue ordering) and
+  `--scheduler=workers` (`--workers=N`, default 2, range 1..256). Both use
+  stackful contexts (`ucontext` on POSIX, Windows fibers via
+  `CreateFiber`/`SwitchToFiber` on Windows), ready/join/channel wait queues,
+  and a shared scheduler core in `compiler/backend/scheduler_runtime.hpp`.
+  Scheduler modes cannot be combined with `--emit-asm`, `--legacy-c99`, `--lib`
+  or `--shared`. Native x86-64 and AArch64 use the shared core for
+  task/scope/channel operations. File/stdin reads/writes and TCP, UDP, and TLS
+  connect/listen/accept/send/receive operations are still isolated through the
+  C99 four-worker blocking pool; on native backends, a custom scheduler program
+  that uses blocking I/O falls back to the C99 runtime until native blocking
+  adapters land. `async fn` and prefix `await` are implemented without a separate
+  task per await: `await f(args)` executes `f` on the current task (inline on the
+  caller's stack under pthread, or on the current scheduler task under
+  `--scheduler=coop` and `workers`), and `await task` joins an existing `Task`.
+  A non-awaited call to an `async fn` returns a lazy `Task<T>` future; the
+  function does not run until the future is awaited or joined, and an unused
+  future is discarded without running. Stackless state-machine lowering,
+  suspension points beyond blocking runtime operations, and the M:N work-stealing
+  scheduler are not implemented. Native receive helpers use per-thread buffers
+  from the companion C runtime (`rime --emit-native-runtime`) instead of
+  process-global statics; concurrent native blocking I/O is covered by
+  `tests/integration/native_io_threads.rime`. `tests/scheduler_conformance.sh`
+  runs the same scheduler contract against both runtimes; in custom scheduler
+  mode native non-blocking cases are required not to fall back to C99.
 - **No LLVM/Cranelift release backend:** codegen is provided by the direct
   native GNU-as emitters (x86-64 and AArch64) and the MIR C99 backend;
   Cranelift/LLVM backends are not implemented.

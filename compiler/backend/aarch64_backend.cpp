@@ -34,7 +34,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
     for (const MirFn& fn : mir.functions) {
         if (fn.is_extern) continue;
         a64::FnEmitter emitter(fn, sem, layouts, text, rodata, str_labels,
-                                str_counter, mir, target_os);
+                                str_counter, mir, target_os, scheduler_mode);
         emitter.emit();
         if (!emitter.ok()) {
             out.ok = false;
@@ -117,7 +117,7 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
                 break;
             case TypeKind::Channel:
                 text << "    ldr x0, [x0]\n";
-                text << "    b .Lrime_chan_free\n";
+                text << "    b " << (scheduler_mode != SchedulerMode::Pthread ? "rime_chan_free" : ".Lrime_chan_free") << "\n";
                 break;
             case TypeKind::AtomicI64:
                 text << "    ldr x0, [x0]\n";
@@ -166,6 +166,64 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
             return out;
         }
 
+        const bool unit_main = (main_sig.ret_type == sem.unit_type() ||
+                                  main_sig.ret_type == 0);
+        if (scheduler_mode != SchedulerMode::Pthread) {
+            auto emit_imm = [&](const char* reg, uint64_t value) {
+                bool first = true;
+                for (int shift = 0; shift < 64; shift += 16) {
+                    uint16_t part = static_cast<uint16_t>((value >> shift) & 0xFFFFULL);
+                    if (part == 0) continue;
+                    text << (first ? "    movz " : "    movk ") << reg << ", #" << part;
+                    if (shift != 0) text << ", lsl #" << shift;
+                    text << "\n";
+                    first = false;
+                }
+                if (first) text << "    mov " << reg << ", #0\n";
+            };
+            text << "    .p2align 2\n";
+            text << ".Lrime_sched_root:\n";
+            text << "    stp x29, x30, [sp, #-16]!\n";
+            text << "    mov x29, sp\n";
+            text << "    sub sp, sp, #32\n";
+            text << "    adrp x9, .Lrime_args\n";
+            text << "    add x9, x9, :lo12:.Lrime_args\n";
+            text << "    str xzr, [sp]\n";
+            text << "    str xzr, [sp, #8]\n";
+            text << "    str xzr, [sp, #16]\n";
+            if (takes_args) text << "    str x9, [sp]\n";
+            text << "    mov x0, sp\n";
+            text << "    add x1, sp, #16\n";
+            text << "    bl " << main_sig.c_name << "\n";
+            if (unit_main) text << "    mov x0, #0\n";
+            text << "    add sp, sp, #32\n";
+            text << "    mov sp, x29\n";
+            text << "    ldp x29, x30, [sp], #16\n";
+            text << "    ret\n";
+
+            text << "    .p2align 2\n";
+            text << "    .globl main\n";
+            text << "    .type main, @function\n";
+            text << "main:\n";
+            text << "    stp x29, x30, [sp, #-16]!\n";
+            text << "    mov x29, sp\n";
+            text << "    adrp x9, .Lrime_args\n";
+            text << "    add x9, x9, :lo12:.Lrime_args\n";
+            text << "    sxtw x10, w0\n";
+            text << "    str x10, [x9]\n";
+            text << "    str x1, [x9, #8]\n";
+            const uint64_t mode_value = scheduler_mode == SchedulerMode::Cooperative ? 1ULL : 2ULL;
+            const uint64_t workers = scheduler_workers == 0 ? 2ULL : scheduler_workers;
+            emit_imm("x0", mode_value);
+            emit_imm("x1", workers);
+            emit_imm("x2", scheduler_seed);
+            text << "    bl rime_sched_init\n";
+            text << "    adrp x0, .Lrime_sched_root\n";
+            text << "    add x0, x0, :lo12:.Lrime_sched_root\n";
+            text << "    bl rime_sched_run\n";
+            text << "    ldp x29, x30, [sp], #16\n";
+            text << "    ret\n";
+        } else {
         text << "    .p2align 2\n";
         text << "    .globl main\n";
         text << "    .type main, @function\n";
@@ -182,14 +240,14 @@ CodegenOutput AArch64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    mov x0, sp\n";
         text << "    add x1, sp, #16\n";
         text << "    bl " << main_sig.c_name << "\n";
-        if (main_sig.ret_type == sem.unit_type() ||
-            main_sig.ret_type == 0) {
+        if (unit_main) {
             text << "    mov x0, #0\n";
         }
         text << "    add sp, sp, #32\n";
         text << "    mov sp, x29\n";
         text << "    ldp x29, x30, [sp], #16\n";
         text << "    ret\n";
+        }
     }
 
     text << "    .section .rodata\n";

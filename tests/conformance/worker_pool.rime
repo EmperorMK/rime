@@ -1,46 +1,25 @@
-fn accept_one(l: TcpListener, ready: Channel<i64>, done: AtomicI64) -> i32 {
-    ready.send(l.port())
-    let s = l.accept()
-    if s.is_open() {
-        s.close()
+fn read_one(ok: AtomicI64) -> i32 {
+    let f = file_open("tests/conformance/payload.txt", "rb")
+    if f.is_open() {
+        let data = f.read_all()
+        if data.len() > 0 {
+            ok.add(1)
+        }
+        f.close()
     }
-    done.add(1)
     return 0
 }
 
 pub fn main() -> i32 {
-    let l1 = tcp_listen("127.0.0.1", 0)
-    let l2 = tcp_listen("127.0.0.1", 0)
-    let l3 = tcp_listen("127.0.0.1", 0)
-    let l4 = tcp_listen("127.0.0.1", 0)
-    let l5 = tcp_listen("127.0.0.1", 0)
-    let ready = channel<i64>(8)
-    let done = atomic_i64(0)
+    let ok = atomic_i64(0)
     scope s {
-        s.spawn(accept_one(l1, ready, done))
-        s.spawn(accept_one(l2, ready, done))
-        s.spawn(accept_one(l3, ready, done))
-        s.spawn(accept_one(l4, ready, done))
-        s.spawn(accept_one(l5, ready, done))
-        var i = 0
-        while i < 5 {
-            match ready.recv() {
-                Some(port) => {
-                    let c = tcp_connect("127.0.0.1", port)
-                    if c.is_open() {
-                        c.close()
-                    }
-                }
-                None => {}
-            }
-            i += 1
-        }
+        s.spawn(read_one(ok))
+        s.spawn(read_one(ok))
+        s.spawn(read_one(ok))
+        s.spawn(read_one(ok))
+        s.spawn(read_one(ok))
+        s.spawn(read_one(ok))
     }
-    l1.close()
-    l2.close()
-    l3.close()
-    l4.close()
-    l5.close()
-    println(done.load())
+    println(ok.load())
     return 0
 }

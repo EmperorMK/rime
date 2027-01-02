@@ -406,4 +406,47 @@ MirFnAnalysis analyze_mir(const MirFn& fn) {
     return out;
 }
 
+bool mir_program_uses_blocking_io(const MirProgram& prog) {
+    auto blocking = [](MirRvalueKind k) {
+        switch (k) {
+            case MirRvalueKind::StdinReadLine:
+            case MirRvalueKind::StdinReadAll:
+            case MirRvalueKind::FileOpen:
+            case MirRvalueKind::FileReadLine:
+            case MirRvalueKind::FileReadAll:
+            case MirRvalueKind::FileWrite:
+            case MirRvalueKind::FileSeek:
+            case MirRvalueKind::FileTell:
+            case MirRvalueKind::TcpConnect:
+            case MirRvalueKind::TcpSend:
+            case MirRvalueKind::TcpRecv:
+            case MirRvalueKind::TcpListen:
+            case MirRvalueKind::TcpAccept:
+            case MirRvalueKind::UdpBind:
+            case MirRvalueKind::UdpConnect:
+            case MirRvalueKind::UdpSend:
+            case MirRvalueKind::UdpSendTo:
+            case MirRvalueKind::UdpRecv:
+            case MirRvalueKind::TlsConnect:
+            case MirRvalueKind::TlsConnectInsecure:
+            case MirRvalueKind::TlsSend:
+            case MirRvalueKind::TlsRecv:
+            case MirRvalueKind::TlsListen:
+            case MirRvalueKind::TlsListenerAccept:
+                return true;
+            default:
+                return false;
+        }
+    };
+    for (const MirFn& fn : prog.functions) {
+        for (const MirBasicBlock& bb : fn.blocks) {
+            if (!bb.alive) continue;
+            for (const MirStmt& st : bb.stmts) {
+                if (st.kind == MirStmtKind::Assign && blocking(st.rhs.kind)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace rime

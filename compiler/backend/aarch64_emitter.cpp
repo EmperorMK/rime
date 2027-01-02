@@ -199,10 +199,11 @@ FnEmitter::FnEmitter(const MirFn& fn, const SemanticInfo& sem, Layouts& layouts,
                        std::ostringstream& text, std::ostringstream& rodata,
                        std::map<std::string, std::string>& str_labels,
                        size_t& str_counter, const MirProgram& prog,
-                       NativeTargetOS target_os)
+                       NativeTargetOS target_os,
+                       SchedulerMode scheduler_mode)
     : fn_(fn), sem_(sem), layouts_(layouts), text_(text), rodata_(rodata),
       str_labels_(str_labels), str_counter_(str_counter), target_os_(target_os),
-      prog_(prog) {}
+      prog_(prog), sched_(scheduler_mode) {}
 
 bool FnEmitter::fail(const std::string& msg) {
     if (ok_) {

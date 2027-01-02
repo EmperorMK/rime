@@ -324,7 +324,7 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
         case MirRvalueKind::TaskJoin: {
             handled = true;
             if (!eval_operand(rv.a)) return false;
-            text_ << "    bl .Lrime_task_join\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_task_join" : ".Lrime_task_join") << "\n";
             TypeKind tk = kind_of(rv.type_id);
             if (tk == TypeKind::Unit) {
                 text_ << "    mov x0, #0\n";
@@ -362,7 +362,7 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             if (!eval_operand(rv.a)) return false;
             text_ << "    mov x1, x0\n";
             emit_mov_imm("x0", static_cast<uint64_t>(elem_size));
-            text_ << "    bl .Lrime_chan_new\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_chan_new" : ".Lrime_chan_new") << "\n";
             return store_handle();
         }
         case MirRvalueKind::ChanSend: {
@@ -372,7 +372,7 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             if (!assign_operand_to_argblock(rv.b.type_id, 0, rv.b)) return false;
             load_scratch(0, "x0");
             emit_addr_dist("x1", arg_base_);
-            text_ << "    bl .Lrime_chan_send\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_chan_send" : ".Lrime_chan_send") << "\n";
             return store_handle();
         }
         case MirRvalueKind::ChanRecv: {
@@ -387,7 +387,7 @@ bool FnEmitter::emit_container_intrinsic_assign(const MirStmt& st, bool& handled
             emit_add_imm("x11", static_cast<int>(layouts_.option_value_offset(lt)));
             text_ << "    mov x1, x11\n";
             load_scratch(0, "x0");
-            text_ << "    bl .Lrime_chan_recv\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_chan_recv" : ".Lrime_chan_recv") << "\n";
             const std::string end_lbl = new_label("chanrecv_end");
             text_ << "    cbz x0, " << end_lbl << "\n";
             if (!emit_place_addr(st.lhs, "x11")) return false;
@@ -1358,7 +1358,7 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
             }
             emit_addr_dist("x0", slot_[st.spawn_scope_local]);
             emit_mov_imm("x1", static_cast<uint64_t>(ret_size));
-            text_ << "    bl .Lrime_scope_register\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_scope_register" : ".Lrime_scope_register") << "\n";
             store_scratch(0, "x0");
             emit_mov_imm("x0", 1);
             emit_mov_imm("x1", static_cast<uint64_t>(arg_total));
@@ -1376,19 +1376,26 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
             emit_mov_imm("x12", static_cast<uint64_t>(ret_kind));
             text_ << "    str x12, [x11, #40]\n";
             load_scratch(0, "x0");
-            text_ << "    mov x3, x0\n";
-            if (!st.spawn_lazy) {
-                text_ << "    mov x1, #0\n";
+            if (sched_ != SchedulerMode::Pthread) {
+                text_ << "    mov x1, #" << (st.spawn_lazy ? 1 : 0) << "\n";
                 text_ << "    adrp x2, .Lrime_thread_start\n";
                 text_ << "    add x2, x2, :lo12:.Lrime_thread_start\n";
-                text_ << "    bl pthread_create\n";
-                const std::string ok_lbl = new_label("spawn_ok");
-                text_ << "    cbz w0, " << ok_lbl << "\n";
-                text_ << "    bl abort\n";
-                text_ << ok_lbl << ":\n";
-                load_scratch(0, "x11");
-                text_ << "    mov x12, #1\n";
-                text_ << "    str x12, [x11, #48]\n";
+                text_ << "    bl rime_sched_aarch64_task\n";
+            } else {
+                text_ << "    mov x3, x0\n";
+                if (!st.spawn_lazy) {
+                    text_ << "    mov x1, #0\n";
+                    text_ << "    adrp x2, .Lrime_thread_start\n";
+                    text_ << "    add x2, x2, :lo12:.Lrime_thread_start\n";
+                    text_ << "    bl pthread_create\n";
+                    const std::string ok_lbl = new_label("spawn_ok");
+                    text_ << "    cbz w0, " << ok_lbl << "\n";
+                    text_ << "    bl abort\n";
+                    text_ << ok_lbl << ":\n";
+                    load_scratch(0, "x11");
+                    text_ << "    mov x12, #1\n";
+                    text_ << "    str x12, [x11, #48]\n";
+                }
             }
             if (st.spawn_dest != kInvalidMirId) {
                 load_scratch(0, "x0");
@@ -1405,18 +1412,18 @@ bool FnEmitter::emit_stmt(const MirStmt& st) {
         }
         case MirStmtKind::ScopeFree: {
             emit_addr_dist("x0", slot_[st.local]);
-            text_ << "    bl .Lrime_scope_free\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_scope_free" : ".Lrime_scope_free") << "\n";
             return true;
         }
         case MirStmtKind::ChanClose: {
             if (!eval_operand(st.op)) return false;
-            text_ << "    bl .Lrime_chan_close\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_chan_close" : ".Lrime_chan_close") << "\n";
             return true;
         }
         case MirStmtKind::ChanFree: {
             emit_addr_dist("x9", slot_[st.local]);
             text_ << "    ldr x0, [x9]\n";
-            text_ << "    bl .Lrime_chan_free\n";
+            text_ << "    bl " << (sched_ != SchedulerMode::Pthread ? "rime_chan_free" : ".Lrime_chan_free") << "\n";
             return true;
         }
         case MirStmtKind::AtomicStore: {

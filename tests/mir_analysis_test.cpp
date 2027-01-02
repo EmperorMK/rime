@@ -420,6 +420,21 @@ void test_atomic_container_and_fields() {
     check_set(res.blocks[blk].stmts[5].uses, {c}, "struct literal field uses c");
 }
 
+void test_blocking_io_detection() {
+    MirProgram prog;
+    check(!mir_program_uses_blocking_io(prog), "empty program has no blocking io");
+    MirFn fn;
+    BlockId b = fn.add_block();
+    MirStmt st;
+    st.kind = MirStmtKind::Assign;
+    st.rhs.kind = MirRvalueKind::ChanSend;
+    fn.blocks[b].stmts.push_back(st);
+    prog.functions.push_back(fn);
+    check(!mir_program_uses_blocking_io(prog), "channel operations are not blocking io");
+    prog.functions[0].blocks[b].stmts[0].rhs.kind = MirRvalueKind::TcpAccept;
+    check(mir_program_uses_blocking_io(prog), "tcp accept is blocking io");
+}
+
 } // namespace
 
 int main() {
@@ -430,6 +445,7 @@ int main() {
     test_address_taken_call();
     test_projection_drop_spawn();
     test_atomic_container_and_fields();
+    test_blocking_io_detection();
     if (g_failures != 0) {
         std::cerr << g_failures << " MIR analysis check(s) failed\n";
         return 1;

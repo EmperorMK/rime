@@ -3,23 +3,25 @@
 > **Language:** Rime (`0.1.0-stable`)  
 > **Status:** Phase 1 Specification — Draft (Implementation begins Phase 6)
 >
-> **Current implementation note:** concurrency defaults to the pthread runtime
-> in the C99 backend. An experimental opt-in scheduler slice is available in
-> `compiler/backend/mir_c99_backend.cpp`: `--scheduler=coop` (single-threaded,
-> deterministic with `--scheduler-seed=N`) and `--scheduler=workers`
-> (`--workers=N`, default 2, range 1..256) using stackful contexts (`ucontext`
-> on POSIX, fibers on Windows) and channel/join wait queues. Native x86-64 and
-> AArch64 backends remain on pthread; passing `--native` with a custom scheduler
-> prints a note and uses the portable C99 scheduler runtime. `async fn`
-> and prefix `await` run directly on the current task: `await f(args)` executes
-> `f` inline on the caller's stack under the pthread scheduler or on the current
-> scheduler task under `--scheduler=coop` and `workers`, and `await task` joins
-> an existing `Task`. A non-awaited call to an `async fn` returns a lazy
-> `Task<T>` future that does not execute until awaited or joined. Stackless
-> state-machine lowering, suspension points beyond blocking runtime operations,
-> and the M:N work-stealing scheduler remain future work. In scheduler mode, blocking C99
-> file/stdin/socket/TLS operations are isolated through a worker pool; native
-> receive buffers use per-thread storage from the companion C runtime
+> **Current implementation note:** concurrency defaults to the pthread runtime.
+> The shared cooperative/worker scheduler core lives in
+> `compiler/backend/scheduler_runtime.hpp` and is emitted by both the C99 and
+> native runtimes: `--scheduler=coop` (single-threaded, deterministic with
+> `--scheduler-seed=N`) and `--scheduler=workers` (`--workers=N`, default 2,
+> range 1..256) use stackful contexts (`ucontext` on POSIX, fibers on Windows),
+> ready/wait queues, join waiters, and channel blocking. Native x86-64 and
+> AArch64 backends use the shared scheduler core for task/scope/channel
+> operations. Blocking file/stdin/socket/TLS operations are still isolated
+> through the C99 worker pool; on native backends a custom scheduler that uses
+> blocking I/O falls back to the C99 runtime until native blocking adapters are
+> implemented. `async fn` and prefix `await` run directly on the current task:
+> `await f(args)` executes `f` inline on the caller's stack under the pthread
+> scheduler or on the current scheduler task under `--scheduler=coop` and
+> `workers`, and `await task` joins an existing `Task`. A non-awaited call to an
+> `async fn` returns a lazy `Task<T>` future that does not execute until awaited
+> or joined. Stackless state-machine lowering, suspension points beyond blocking
+> runtime operations, and the M:N work-stealing scheduler remain future work.
+> Native receive buffers use per-thread storage from the companion C runtime
 > (`rime --emit-native-runtime`). See `KNOWN_LIMITATIONS.md`.
 
 ---
@@ -119,7 +121,7 @@ The current C99 runtime starts four blocking workers on first use. Shutdown and 
 
 ### 5.3 Current native task layouts
 
-Native backends currently emit pthread runtimes with backend-specific layouts. These layouts must be unified, or replaced by runtime accessors, before a shared scheduler consumes them.
+In pthread mode, native backends currently emit pthread runtimes with backend-specific layouts. In custom scheduler mode, both native backends use the shared `rime_task` layout declared in `compiler/backend/scheduler_runtime.hpp`; it reserves offsets 16 (`ret_ptr`), 24 (`argblock`), 32 (`fn_addr`), 40 (`ret_kind`), and 48 (`started`) for native trampolines and stores scheduler state after those compatibility fields.
 
 | Runtime | Type | Size | Fields |
 | --- | --- | --- | --- |
@@ -141,6 +143,6 @@ Native backends currently emit pthread runtimes with backend-specific layouts. T
 
 ### 5.5 Conformance contract
 
-`tests/scheduler_conformance.sh` runs the same programs through the C99 and native backends under pthread, cooperative, and worker scheduler modes. It covers async await, blocking accept, channel stress, lazy futures, channel closure with suspended receivers, scope teardown with unfinished children, worker-pool saturation, lazy early return, and deterministic seed repeatability. Setting `RIME_REQUIRE_NATIVE_SCHEDULER=1` makes a native custom-scheduler fallback note a failure, so the suite can gate the future native scheduler milestone.
+`tests/scheduler_conformance.sh` runs the same programs through the C99 and native backends under pthread, cooperative, and worker scheduler modes. It covers async await, blocking accept, channel stress, lazy futures, channel closure with suspended receivers, scope teardown with unfinished children, worker-pool saturation, lazy early return, and deterministic seed repeatability. Setting `RIME_REQUIRE_NATIVE_SCHEDULER=1` makes a native custom-scheduler fallback note a failure for non-blocking cases; blocking-I/O cases are allowed to use the C99 fallback until native blocking adapters land.
 
 Multiple source-level waiters joining the same `Task` are not currently expressible because `Task<T>` is affine and joining moves the handle. Cancellation is currently a cooperative flag rather than an interrupt for blocked operations; both will need explicit ABI decisions if their semantics change.

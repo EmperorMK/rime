@@ -2920,7 +2920,8 @@ std::vector<TypeId> collect_elem_dtor_types(const MirProgram& mir, const Semanti
 // Emits a per-type element destructor taking a pointer to the element slot in
 // %rdi. Tail-jumps so the callee sees normal call stack alignment.
 void emit_elem_dtor_thunks(std::ostringstream& text, const MirProgram& mir,
-                           const SemanticInfo& sem, const std::vector<TypeId>& types) {
+                           const SemanticInfo& sem, const std::vector<TypeId>& types,
+                           SchedulerMode scheduler_mode) {
     for (TypeId t : types) {
         const auto& ti = sem.types[t];
         text << "    .p2align 4\n";
@@ -2959,7 +2960,9 @@ void emit_elem_dtor_thunks(std::ostringstream& text, const MirProgram& mir,
                 text << "    movq (%rdi), %rdi\n    jmp .Lrime_map_free\n";
                 break;
             case TypeKind::Channel:
-                text << "    movq (%rdi), %rdi\n    jmp .Lrime_chan_free\n";
+                text << "    movq (%rdi), %rdi\n    jmp "
+                     << (scheduler_mode != SchedulerMode::Pthread ? "rime_chan_free" : ".Lrime_chan_free")
+                     << "\n";
                 break;
             case TypeKind::AtomicI64:
                 text << "    movq (%rdi), %rdi\n    jmp free@PLT\n";
@@ -2993,11 +2996,12 @@ public:
               size_t& str_counter, size_t& local_label,
               const std::map<const MirStmt*, uint32_t>& spawn_ids,
               const MirProgram& prog,
-              NativeTargetOS target_os)
+              NativeTargetOS target_os,
+              SchedulerMode scheduler_mode = SchedulerMode::Pthread)
         : fn_(fn), sem_(sem), layouts_(layouts), text_(text),
           rodata_(rodata), str_labels_(str_labels), str_counter_(str_counter),
           local_label_(local_label), spawn_ids_(spawn_ids), prog_(prog),
-          target_os_(target_os) {}
+          target_os_(target_os), sched_(scheduler_mode) {}
 
     bool ok() const { return ok_; }
     const std::string& error() const { return error_; }
@@ -4220,7 +4224,7 @@ private:
                     } else {
                         text_ << "    leaq " << mem(off + voff) << ", %rsi\n";
                     }
-                    text_ << "    call .Lrime_chan_recv\n";
+                    text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_chan_recv@PLT" : ".Lrime_chan_recv") << "\n";
                     if (via_ptr) {
                         text_ << "    movq " << mem(scratch_) << ", %r11\n";
                         text_ << "    movb %al, " << off << "(%r11)\n";
@@ -4323,7 +4327,7 @@ private:
                     is_aggregate_kind(kind(st.rhs.type_id))) {
                     if (!eval_operand(st.rhs.a)) return false;
                     text_ << "    movq %rax, %rdi\n";
-                    text_ << "    call .Lrime_task_join\n";
+                    text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_task_join@PLT" : ".Lrime_task_join") << "\n";
                     text_ << "    movq %rax, %r10\n";
                     int off = 0; TypeId t = 0; bool via_ptr = false;
                     if (!resolve_place(st.lhs, off, t, via_ptr)) return false;
@@ -4549,7 +4553,7 @@ private:
                 const std::string l_ok = ".Lspawn_ok_" + std::to_string(sid) + "_" + std::to_string(local_label_++);
                 text_ << "    leaq " << mem(slot_[st.spawn_scope_local]) << ", %rdi\n";
                 text_ << "    movq $" << ret_size << ", %rsi\n";
-                text_ << "    call .Lrime_scope_register\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_scope_register@PLT" : ".Lrime_scope_register") << "\n";
                 text_ << "    movq %rax, " << mem(scratch_) << "\n";
                 text_ << "    movq $" << arg_total << ", %rdi\n";
                 text_ << "    call malloc@PLT\n";
@@ -4625,7 +4629,13 @@ private:
                     text_ << "    movq %rax, " << arg_off << "(%rcx)\n";
                     arg_off += bytes;
                 }
-                if (st.spawn_lazy) {
+                if (sched_ != SchedulerMode::Pthread) {
+                    text_ << "    movq " << mem(scratch_) << ", %rdi\n";
+                    text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rsi\n";
+                    text_ << "    movq " << mem(scratch_ + 8) << ", %rdx\n";
+                    text_ << "    call " << (st.spawn_lazy ? "rime_scope_defer@PLT" : "rime_sched_start@PLT") << "\n";
+                    text_ << "    movq " << mem(scratch_) << ", %rax\n";
+                } else if (st.spawn_lazy) {
                     text_ << "    movq " << mem(scratch_) << ", %rax\n";
                     text_ << "    leaq .Lrime_spawn_fn_" << sid << "(%rip), %rcx\n";
                     text_ << "    movq %rcx, 24(%rax)\n";
@@ -4653,16 +4663,16 @@ private:
                 return true;
             case MirStmtKind::ScopeFree:
                 text_ << "    leaq " << mem(slot_[st.local]) << ", %rdi\n";
-                text_ << "    call .Lrime_scope_free\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_scope_free@PLT" : ".Lrime_scope_free") << "\n";
                 return true;
             case MirStmtKind::ChanClose:
                 if (!eval_operand(st.op)) return false;
                 text_ << "    movq %rax, %rdi\n";
-                text_ << "    call .Lrime_chan_close\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_chan_close@PLT" : ".Lrime_chan_close") << "\n";
                 return true;
             case MirStmtKind::ChanFree:
                 text_ << "    movq " << mem(slot_[st.local]) << ", %rdi\n";
-                text_ << "    call .Lrime_chan_free\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_chan_free@PLT" : ".Lrime_chan_free") << "\n";
                 return true;
             case MirStmtKind::AtomicStore:
                 if (!eval_operand(st.rhs.a)) return false;
@@ -5057,7 +5067,7 @@ private:
             case MirRvalueKind::TaskJoin: {
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, %rdi\n";
-                text_ << "    call .Lrime_task_join\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_task_join@PLT" : ".Lrime_task_join") << "\n";
                 const TypeKind tk = kind(rv.type_id);
                 if (tk == TypeKind::Unit) {
                     text_ << "    xorl %eax, %eax\n";
@@ -5110,7 +5120,7 @@ private:
                 if (!eval_operand(rv.a)) return false;
                 text_ << "    movq %rax, %rsi\n";
                 text_ << "    movq $" << elem_size << ", %rdi\n";
-                text_ << "    call .Lrime_chan_new\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_chan_new@PLT" : ".Lrime_chan_new") << "\n";
                 return true;
             }
             case MirRvalueKind::ChanSend: {
@@ -5119,7 +5129,7 @@ private:
                 if (!emit_value_into(rv.b.type_id, scratch_ + 8, false, rv.b)) return false;
                 text_ << "    movq " << mem(scratch_) << ", %rdi\n";
                 text_ << "    leaq " << mem(scratch_ + 8) << ", %rsi\n";
-                text_ << "    call .Lrime_chan_send\n";
+                text_ << "    call " << (sched_ != SchedulerMode::Pthread ? "rime_chan_send@PLT" : ".Lrime_chan_send") << "\n";
                 return true;
             }
             case MirRvalueKind::ChanRecv:
@@ -6886,6 +6896,7 @@ private:
     const std::map<const MirStmt*, uint32_t>& spawn_ids_;
     const MirProgram& prog_;
     NativeTargetOS target_os_ = NativeTargetOS::Linux;
+    SchedulerMode sched_ = SchedulerMode::Pthread;
     uint32_t last_loc_line_ = 0;
     uint32_t last_loc_col_ = 0;
     std::vector<int> slot_;
@@ -9066,7 +9077,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         }
     }
     for (const MirFn& fn : work.functions) {
-        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids, work, target_os);
+        FnEmitter e(fn, sem, layouts, text, rodata, str_labels, str_counter, local_label, spawn_ids, work, target_os, scheduler_mode);
         e.emit();
         if (!e.ok()) {
             out.ok = false;
@@ -9082,6 +9093,84 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         const FnSig& main_sig = sem.functions[work.entry_fn_idx];
         const bool takes_args = main_sig.param_types.size() == 1 &&
                                  sem.types[main_sig.param_types[0]].kind == TypeKind::Args;
+        const bool unit_main = (main_sig.ret_type == sem.unit_type() || main_sig.ret_type == 0);
+        if (scheduler_mode != SchedulerMode::Pthread) {
+            text << "    .p2align 4\n";
+            text << ".Lrime_sched_root:\n";
+            if (target_os == NativeTargetOS::Windows) {
+                text << "    pushq %rbp\n";
+                text << "    movq %rsp, %rbp\n";
+                text << "    subq $208, %rsp\n";
+                for (int i = 6; i <= 15; ++i)
+                    text << "    movdqu %xmm" << i << ", " << (32 + (i - 6) * 16) << "(%rsp)\n";
+                text << "    movq %rdi, 192(%rsp)\n";
+                text << "    movq %rsi, 200(%rsp)\n";
+                if (takes_args) text << "    leaq .Lrime_args(%rip), %rdi\n";
+                text << "    call " << main_sig.c_name << "\n";
+                if (unit_main) text << "    xorl %eax, %eax\n";
+                for (int i = 6; i <= 15; ++i)
+                    text << "    movdqu " << (32 + (i - 6) * 16) << "(%rsp), %xmm" << i << "\n";
+                text << "    movq 192(%rsp), %rdi\n";
+                text << "    movq 200(%rsp), %rsi\n";
+                text << "    addq $208, %rsp\n";
+                text << "    leave\n";
+                text << "    ret\n";
+            } else {
+                text << "    pushq %rbp\n";
+                text << "    movq %rsp, %rbp\n";
+                if (takes_args) text << "    leaq .Lrime_args(%rip), %rdi\n";
+                text << "    call " << main_sig.c_name << "\n";
+                if (unit_main) text << "    xorl %eax, %eax\n";
+                text << "    movslq %eax, %rax\n";
+                text << "    leave\n";
+                text << "    ret\n";
+            }
+
+            text << "    .globl main\n";
+            text << "    .type main, @function\n";
+            text << "main:\n";
+            if (target_os == NativeTargetOS::Windows) {
+                text << "    pushq %rbp\n";
+                text << "    movq %rsp, %rbp\n";
+                text << "    subq $208, %rsp\n";
+                for (int i = 6; i <= 15; ++i)
+                    text << "    movdqu %xmm" << i << ", " << (32 + (i - 6) * 16) << "(%rsp)\n";
+                text << "    movq %rdi, 192(%rsp)\n";
+                text << "    movq %rsi, 200(%rsp)\n";
+                if (takes_args) {
+                    text << "    leaq .Lrime_args(%rip), %rax\n";
+                    text << "    movslq %ecx, %rcx\n";
+                    text << "    movq %rcx, (%rax)\n";
+                    text << "    movq %rdx, 8(%rax)\n";
+                }
+            } else {
+                text << "    pushq %rbp\n";
+                text << "    movq %rsp, %rbp\n";
+                if (takes_args) {
+                    text << "    leaq .Lrime_args(%rip), %rax\n";
+                    text << "    movslq %edi, %rcx\n";
+                    text << "    movq %rcx, (%rax)\n";
+                    text << "    movq %rsi, 8(%rax)\n";
+                }
+            }
+            const int mode_value = scheduler_mode == SchedulerMode::Cooperative ? 1 : 2;
+            const unsigned workers = scheduler_workers == 0 ? 2u : scheduler_workers;
+            text << "    movl $" << mode_value << ", %edi\n";
+            text << "    movq $" << workers << ", %rsi\n";
+            text << "    movabsq $" << scheduler_seed << ", %rdx\n";
+            text << "    call rime_sched_init@PLT\n";
+            text << "    leaq .Lrime_sched_root(%rip), %rdi\n";
+            text << "    call rime_sched_run@PLT\n";
+            if (target_os == NativeTargetOS::Windows) {
+                for (int i = 6; i <= 15; ++i)
+                    text << "    movdqu " << (32 + (i - 6) * 16) << "(%rsp), %xmm" << i << "\n";
+                text << "    movq 192(%rsp), %rdi\n";
+                text << "    movq 200(%rsp), %rsi\n";
+                text << "    addq $208, %rsp\n";
+            }
+            text << "    leave\n";
+            text << "    ret\n";
+        } else {
         text << "    .globl main\n";
         text << "    .type main, @function\n";
         text << "main:\n";
@@ -9102,7 +9191,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
                 text << "    movq %rax, %rdi\n";
             }
             text << "    call " << main_sig.c_name << "\n";
-            if (main_sig.ret_type == sem.unit_type() || main_sig.ret_type == 0) {
+            if (unit_main) {
                 text << "    xorl %eax, %eax\n";
             }
             for (int i = 6; i <= 15; ++i) {
@@ -9126,11 +9215,12 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
         text << "    call " << main_sig.c_name << "\n";
         // Unit-returning mains must not leak the callee's %eax as the exit
         // status; only value-returning mains pass their result through.
-        if (main_sig.ret_type == sem.unit_type() || main_sig.ret_type == 0) {
+        if (unit_main) {
             text << "    xorl %eax, %eax\n";
         }
         text << "    leave\n";
         text << "    ret\n";
+        }
         }
     }
 
@@ -11488,7 +11578,7 @@ CodegenOutput X86_64Backend::emit_mir_for_target(const MirProgram& mir,
     text << "    ret\n";
 
     if (!elem_dtor_types.empty())
-        emit_elem_dtor_thunks(text, mir, sem, elem_dtor_types);
+        emit_elem_dtor_thunks(text, mir, sem, elem_dtor_types, scheduler_mode);
 
     if (mir.uses_sockets) {
         // TCP stream/listener runtime.

@@ -7,6 +7,7 @@
 #include "compiler/diagnostics/diagnostics.hpp"
 #include "compiler/diagnostics/diagnostic_catalog.hpp"
 #include "compiler/lexer/lexer.hpp"
+#include "compiler/mir/analysis.hpp"
 #include "compiler/mir/lower.hpp"
 #include "compiler/mir/mir.hpp"
 #include "compiler/mir/opt.hpp"
@@ -520,7 +521,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "--emit-native-runtime") {
-        std::cout << rime::native_runtime_c_source();
+        std::cout << rime::native_runtime_c_source(false);
         return 0;
     }
     if (cmd == "doctor" || cmd == "--doctor") {
@@ -743,15 +744,8 @@ int main(int argc, char** argv) {
     }
     if (custom_scheduler && (legacy_c99 || library_static || library_shared || cmd == "--emit-asm")) {
         std::cerr << "error: --scheduler=" << scheduler_mode
-                  << " is only supported by the C99 backend and cannot be combined with --emit-asm, --legacy-c99, --lib or --shared\n";
+                  << " is not yet supported with --emit-asm, --legacy-c99, --lib or --shared\n";
         return 1;
-    }
-    if (custom_scheduler && native_backend) {
-        if (native_explicit) {
-            std::cerr << "note: --scheduler=" << scheduler_mode
-                      << " uses the portable C99 runtime; --native codegen is disabled\n";
-        }
-        native_backend = false;
     }
     if ((library_static || library_shared) && cmd != "build" && cmd != "--emit-c") {
         std::cerr << "error: --lib/--shared require 'rime build' or 'rime --emit-c'\n";
@@ -831,7 +825,7 @@ int main(int argc, char** argv) {
     // for a single build, --legacy-c99 forces C99, and custom schedulers or
     // library builds use the C99 runtime.
     if ((kNativeX86_64Supported || kNativeAArch64Supported) &&
-        !native_backend && !no_native && !legacy_c99 && !custom_scheduler &&
+        !native_backend && !no_native && !legacy_c99 &&
         !library_static && !library_shared && !cc_explicit &&
         (cmd == "build" || cmd == "run")) {
         native_backend = true;
@@ -909,6 +903,8 @@ int main(int argc, char** argv) {
                             "|dbg=" + std::string(debug_info ? "1" : "0") +
                             "|repro=" + std::string(reproducible ? "1" : "0") +
                             "|prof=" + std::string(profile_build ? "1" : "0") +
+                            "|sched=" + scheduler_mode + ":" + std::to_string(scheduler_workers) +
+                            ":" + std::to_string(scheduler_seed) +
                             "|v=" + kCacheKeyVersion + "|exe=" + compiler_fingerprint(argv[0]);
         for (const std::string& lib : link_libs) key += "|l=" + lib;
         for (const auto& dep : manifest.dependencies) {
@@ -1048,6 +1044,13 @@ int main(int argc, char** argv) {
     }
 
     const bool emit_asm = (cmd == "--emit-asm");
+    if (custom_scheduler && native_backend && rime::mir_program_uses_blocking_io(mir)) {
+        if (native_explicit) {
+            std::cerr << "note: --scheduler=" << scheduler_mode
+                      << " with blocking I/O uses the portable C99 runtime; --native codegen is disabled\n";
+        }
+        native_backend = false;
+    }
     // Manifest builds can be compiled function-by-function so unchanged functions
     // reuse cached object files (link-only incremental rebuilds). Opt-in via
     // RIME_FN_CACHE=1: measured on this host it does not yet pay off for small
@@ -1061,20 +1064,30 @@ int main(int argc, char** argv) {
     rime::CodegenOutput cg;
     rime::MirC99Split split;
     bool gen_native = native_backend;
+    auto apply_native_scheduler = [&](auto& backend) {
+        if (scheduler_mode == "coop") backend.scheduler_mode = rime::SchedulerMode::Cooperative;
+        else if (scheduler_mode == "workers") backend.scheduler_mode = rime::SchedulerMode::Workers;
+        backend.scheduler_workers = scheduler_workers;
+        backend.scheduler_seed = scheduler_seed;
+    };
     if (emit_asm) {
         if (use_aarch64_native) {
             rime::AArch64Backend backend;
+            apply_native_scheduler(backend);
             cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         } else {
             rime::X86_64Backend backend;
+            apply_native_scheduler(backend);
             cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         }
     } else if (native_backend) {
         if (use_aarch64_native) {
             rime::AArch64Backend backend;
+            apply_native_scheduler(backend);
             cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         } else {
             rime::X86_64Backend backend;
+            apply_native_scheduler(backend);
             cg = backend.emit_mir_for_target(mir, sem, profile, target_os);
         }
         if (!cg.ok) {
@@ -1150,7 +1163,7 @@ int main(int argc, char** argv) {
         std::cerr << "error: failed to write intermediate file\n";
         return 1;
     }
-    if (gen_native && !write_file(native_rt_path.string(), rime::native_runtime_c_source())) {
+    if (gen_native && !write_file(native_rt_path.string(), rime::native_runtime_c_source(custom_scheduler))) {
         std::cerr << "error: failed to write native runtime file\n";
         return 1;
     }
