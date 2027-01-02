@@ -2667,9 +2667,9 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << ".Lrime_atomic_add:\n";
     text << "    mov x2, x1\n";
     text << ".Lrime_atomic_add_retry:\n";
-    text << "    ldxr x3, [x0]\n";
+    text << "    ldaxr x3, [x0]\n";
     text << "    add x3, x3, x2\n";
-    text << "    stxr w4, x3, [x0]\n";
+    text << "    stlxr w4, x3, [x0]\n";
     text << "    cbnz w4, .Lrime_atomic_add_retry\n";
     text << "    mov x0, x3\n";
     text << "    ret\n";
@@ -2685,10 +2685,10 @@ void emit_aarch64_runtime(std::ostringstream& text, bool uses_tls,
     text << "    .p2align 2\n";
     text << ".Lrime_chan_lock:\n";
     text << ".Lrime_chan_lock_retry:\n";
-    text << "    ldxr w1, [x0]\n";
+    text << "    ldaxr w1, [x0]\n";
     text << "    cbnz w1, .Lrime_chan_lock_wait\n";
     text << "    mov w1, #1\n";
-    text << "    stxr w2, w1, [x0]\n";
+    text << "    stlxr w2, w1, [x0]\n";
     text << "    cbnz w2, .Lrime_chan_lock_retry\n";
     text << "    ret\n";
     text << ".Lrime_chan_lock_wait:\n";

@@ -14,6 +14,9 @@ inline std::string native_runtime_c_source(bool include_scheduler = false) {
 #if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
+#if defined(__APPLE__) && defined(__clang__)
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
