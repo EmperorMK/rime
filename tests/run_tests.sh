@@ -2217,5 +2217,11 @@ else
     fail "scheduler deterministic seed repeats exact output (first [$STRESS_DET_A], second [$STRESS_DET_B])"
 fi
 
+if SCHED_CONF_OUT="$(bash tests/scheduler_conformance.sh "$RIME" 2>&1)"; then
+    pass "scheduler conformance suite (C99/native, pthread/coop/workers)"
+else
+    fail "scheduler conformance suite: $SCHED_CONF_OUT"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

@@ -2066,7 +2066,8 @@ bool is_aggregate_type_kind(TypeKind k) {
 
 // Emits the pthread-based runtime used by native concurrency operations.
 // Layouts mirror the C99 backend runtime on x86-64 Linux/glibc:
-//   rime_task  (24): 0 pthread_t thread, 8 int started, 12 int joined, 16 void* ret_ptr
+//   rime_task  (40): 0 pthread_t thread, 8 int started, 12 int joined, 16 void* ret_ptr,
+//                     24 void* (*fn)(void*), 32 void* arg
 //   rime_scope (32): 0 rime_task** tasks, 8 size_t len, 16 size_t cap, 24 int cancelled
 //   rime_chan (192): 0 u8* buf, 8 elem_size, 16 cap, 24 head, 32 tail, 40 count,
 //                     48 int closed, 56 pthread_mutex_t(40), 96 cond(48), 144 cond(48)

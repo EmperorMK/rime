@@ -94,6 +94,8 @@ jobs:
         run: make -j2
       - name: Native AArch64 backend checks
         run: bash tests/aarch64_native.sh ./build/rime
+      - name: Scheduler conformance
+        run: bash tests/scheduler_conformance.sh ./build/rime
 
   native-macos:
     name: Native macOS (${{ matrix.name }})
@@ -112,6 +114,8 @@ jobs:
         run: make -j2
       - name: Native macOS backend checks
         run: bash tests/macos_native.sh ./build/rime
+      - name: Scheduler conformance
+        run: bash tests/scheduler_conformance.sh ./build/rime
 
   native-windows:
     runs-on: windows-latest
@@ -129,6 +133,9 @@ jobs:
       - name: Native Windows backend checks
         shell: msys2 {0}
         run: bash tests/windows_native.sh ./build/rime
+      - name: Scheduler conformance
+        shell: msys2 {0}
+        run: bash tests/scheduler_conformance.sh ./build/rime
 
   release-build:
     strategy:

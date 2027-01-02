@@ -2,7 +2,7 @@
 
 > A systems programming language with a zero-dependency C++20 compiler, direct native x86-64 and AArch64 backends, and a C99 fallback backend used as a differential parity oracle. Memory-safe by ownership, no garbage collector, single-binary toolchain.
 
-Rime is early but measured: all 64 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (423 tests with clang, 387 without clang) plus committed native coverage sweeps gate every change in CI.
+Rime is early but measured: all 64 integration programs run natively with zero declines on Linux x86-64, Linux arm64, macOS x86-64, macOS arm64, and Windows x86-64 (MSYS2), all backends produce identical stdout and exit codes with zero parity mismatches, and the full test suite (424 tests with clang, 388 without clang) plus committed native coverage sweeps gate every change in CI.
 
 ## Install
 

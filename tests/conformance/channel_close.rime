@@ -1,0 +1,36 @@
+fn drain(ch: Channel<i32>, id: i32) -> i32 {
+    var sum = 0
+    loop {
+        match ch.recv() {
+            Some(v) => {
+                sum += v
+            }
+            None => {
+                break
+            }
+        }
+    }
+    return sum * 10 + id
+}
+
+fn produce(ch: Channel<i32>) -> i32 {
+    ch.send(1)
+    ch.send(2)
+    ch.close()
+    return 0
+}
+
+pub fn main() -> i32 {
+    let ch = channel<i32>(1)
+    var r1 = 0
+    var r2 = 0
+    scope s {
+        let t1 = s.spawn(drain(ch, 1))
+        let t2 = s.spawn(drain(ch, 2))
+        s.spawn(produce(ch))
+        r1 = t1.join()
+        r2 = t2.join()
+    }
+    println(r1 + r2)
+    return 0
+}

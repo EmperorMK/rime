@@ -1,0 +1,18 @@
+async fn work() -> i32 {
+    println("work")
+    return 1
+}
+
+async fn helper(flag: bool) -> i32 {
+    let t = work()
+    if flag {
+        return 5
+    }
+    return await t
+}
+
+pub async fn main() -> i32 {
+    println(await helper(true))
+    println(await helper(false))
+    return 0
+}
