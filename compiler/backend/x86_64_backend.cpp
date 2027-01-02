@@ -1,5 +1,6 @@
 #include "compiler/backend/x86_64_backend.hpp"
 #include "compiler/backend/native_debug.hpp"
+#include "compiler/mir/analysis.hpp"
 #include "compiler/mir/opt.hpp"
 
 #include <algorithm>
@@ -3356,6 +3357,9 @@ private:
         promoted_.clear();
         promoted_floats_.clear();
         if (prog_.debug_info) return;
+        // Shared MIR analysis marks every local whose address is taken, including
+        // spawn captures and inout call arguments, so promotion never aliases one.
+        MirFnAnalysis fn_analysis = analyze_mir(fn_);
         // Natural loop nesting depth of each block: blocks in a CFG cycle have
         // depth >= 1 and nested loops get higher depth. Accesses in deeper
         // loops are weighted more when choosing promoted locals, because a
@@ -3650,6 +3654,7 @@ private:
             for (const MirLocal& loc : fn_.locals) {
                 if (local_reg_[loc.id] != -1) continue;
                 if (loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                if (fn_analysis.address_taken.test(loc.id)) continue;
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::I64 && k != TypeKind::U64 &&
                     k != TypeKind::Isize && k != TypeKind::Usize) continue;
@@ -3711,6 +3716,7 @@ private:
             for (const MirLocal& loc : fn_.locals) {
                 if (float_local_reg_[loc.id] != -1) continue;
                 if (loc.is_inout || loc.is_arena || loc.is_conc_scope) continue;
+                if (fn_analysis.address_taken.test(loc.id)) continue;
                 TypeKind k = kind(loc.type_id);
                 if (k != TypeKind::F32 && k != TypeKind::F64) continue;
                 if (cnt[loc.id] < 2) continue;

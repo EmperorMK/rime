@@ -1,4 +1,5 @@
 #include "compiler/mir/opt.hpp"
+#include "compiler/mir/analysis.hpp"
 
 #include <queue>
 #include <unordered_map>
@@ -78,61 +79,11 @@ bool is_pure_rvalue(const MirRvalue& rv) {
     }
 }
 
-bool rvalue_uses_a(MirRvalueKind k) {
-    return k != MirRvalueKind::RegionNew &&
-           k != MirRvalueKind::StructLit &&
-           k != MirRvalueKind::ScopeNew &&
-           k != MirRvalueKind::ScopeIsCancelled &&
-           k != MirRvalueKind::StdinReadLine &&
-           k != MirRvalueKind::StdinReadAll &&
-           k != MirRvalueKind::StringNew;
-}
+bool rvalue_uses_a(MirRvalueKind k) { return mir_rvalue_uses_a(k); }
 
-bool rvalue_uses_b(MirRvalueKind k) {
-    return k == MirRvalueKind::Binary ||
-           k == MirRvalueKind::ChanSend ||
-           k == MirRvalueKind::AtomicAdd ||
-           k == MirRvalueKind::ArgsGet ||
-           k == MirRvalueKind::ArgsIndex ||
-           k == MirRvalueKind::FileOpen ||
-           k == MirRvalueKind::FileWrite ||
-           k == MirRvalueKind::FileSeek ||
-           k == MirRvalueKind::TcpConnect ||
-           k == MirRvalueKind::TcpSend ||
-           k == MirRvalueKind::TcpRecv ||
-           k == MirRvalueKind::TcpListen ||
-           k == MirRvalueKind::UdpBind ||
-           k == MirRvalueKind::UdpConnect ||
-           k == MirRvalueKind::UdpSend ||
-           k == MirRvalueKind::UdpSendTo ||
-           k == MirRvalueKind::UdpRecv ||
-           k == MirRvalueKind::TlsConnect ||
-           k == MirRvalueKind::TlsConnectInsecure ||
-           k == MirRvalueKind::TlsSend ||
-           k == MirRvalueKind::TlsRecv ||
-           k == MirRvalueKind::TlsListen ||
-           k == MirRvalueKind::VecGet ||
-           k == MirRvalueKind::VecIndex ||
-           k == MirRvalueKind::VecSet ||
-           k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice ||
-           k == MirRvalueKind::StrFind ||
-           k == MirRvalueKind::StrRFind ||
-           k == MirRvalueKind::StrContains ||
-           k == MirRvalueKind::StrStartsWith ||
-           k == MirRvalueKind::StrEndsWith ||
-           k == MirRvalueKind::SliceGet ||
-           k == MirRvalueKind::MapGet ||
-           k == MirRvalueKind::MapContains ||
-           k == MirRvalueKind::MapRemove;
-}
+bool rvalue_uses_b(MirRvalueKind k) { return mir_rvalue_uses_b(k); }
 
-bool rvalue_uses_c(MirRvalueKind k) {
-    return k == MirRvalueKind::VecSet || k == MirRvalueKind::VecSlice ||
-           k == MirRvalueKind::StrSlice || k == MirRvalueKind::FileSeek ||
-           k == MirRvalueKind::UdpSendTo ||
-           k == MirRvalueKind::TlsListen;
-}
+bool rvalue_uses_c(MirRvalueKind k) { return mir_rvalue_uses_c(k); }
 
 void mark_operand_reads(const MirOperand& op, std::unordered_set<LocalId>& used) {
     if (op.kind == MirOperandKind::Copy || op.kind == MirOperandKind::Move || op.kind == MirOperandKind::AddrOf) {

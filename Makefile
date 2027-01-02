@@ -8,6 +8,7 @@ SRCS     := compiler/diagnostics/diagnostics.cpp \
             compiler/semantic/resolver.cpp \
             compiler/ownership/ownership.cpp \
             compiler/mir/mir.cpp \
+            compiler/mir/analysis.cpp \
             compiler/mir/lower.cpp \
             compiler/mir/opt.cpp \
             compiler/backend/c99_backend.cpp \

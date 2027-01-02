@@ -452,6 +452,13 @@ echo "=== Phase 7 tooling checks (init / cache / test / fmt / lint / doc / lsp) 
 TMP_P7="$(mktemp -d /tmp/rime_p7_XXXXXX)"
 trap 'rm -rf "$TMP_P7" "$CACHE_TMP"' EXIT
 
+if "${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -I. compiler/mir/analysis.cpp tests/mir_analysis_test.cpp -o "$TMP_P7/mir_analysis_test" >/dev/null 2>&1 \
+   && "$TMP_P7/mir_analysis_test" >/dev/null; then
+    pass "MIR analysis unit tests"
+else
+    fail "MIR analysis unit tests"
+fi
+
 VERSION_OUT="$("$RIME" --version 2>&1)"
 VERSION_ALIAS_OUT="$("$RIME" version 2>&1)"
 if [[ "$VERSION_OUT" == *"rime 0.1.0-stable"* ]] \
